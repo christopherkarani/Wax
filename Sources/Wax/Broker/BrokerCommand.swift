@@ -53,6 +53,8 @@ package enum BrokerCommand: Sendable, Equatable {
     case corpusSearch(CorpusSearch)
     case memoryMaintain(MemoryMaintain)
     case forget(Forget)
+    /// Browse durable memory for the local viewer. Control-only: not an MCP tool.
+    case memoryList(MemoryList)
     /// Readiness probe. Answered without waiting for running commands, so a
     /// broker busy with a long one is not taken for a mute one.
     case ping
@@ -165,6 +167,20 @@ package enum BrokerCommand: Sendable, Equatable {
     /// recall and search; its bytes stay in the file until compaction).
     package struct Forget: Sendable, Equatable {
         package var memoryID: MemoryID
+    }
+
+    /// Page through active durable memories, newest first. `query` is a
+    /// case-insensitive substring filter over the memory text, not ranked search.
+    package struct MemoryList: Sendable, Equatable {
+        package static let defaultLimit = 100
+        package static let maxLimit = 500
+
+        package var query: String?
+        package var project: String?
+        package var memoryType: String?
+        package var host: String?
+        package var limit: Int = MemoryList.defaultLimit
+        package var offset: Int = 0
     }
 
     package struct Stats: Sendable, Equatable {
@@ -384,6 +400,8 @@ package enum BrokerCommand: Sendable, Equatable {
             return .memoryMaintain(try MemoryMaintain.decode(args))
         case "forget":
             return .forget(try Forget.decode(args))
+        case "memory_list":
+            return .memoryList(try MemoryList.decode(args))
         case "ping":
             return .ping
         default:

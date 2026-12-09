@@ -90,6 +90,9 @@ struct WaxMCPServerCommand: ParsableCommand {
     @Option(name: .customLong("http-auth-token"), help: "Bearer token every HTTP request must send once set, loopback included; required for non-loopback binds (fallback: WAX_MCP_HTTP_AUTH_TOKEN).")
     var httpAuthToken: String?
 
+    @Flag(name: .customLong("no-http-viewer"), help: "Do not serve the local memory viewer at /viewer when --transport http is used.")
+    var noHTTPViewer = false
+
     mutating func run() throws {
         signal(SIGPIPE, SIG_IGN)
         let command = self
@@ -219,6 +222,7 @@ struct WaxMCPServerCommand: ParsableCommand {
                     maxRequestBodyBytes: httpMaxBodyBytes,
                     authToken: normalizedHTTPAuthToken()
                 ),
+                viewer: noHTTPViewer ? nil : MCPMemoryViewer(brokerConfiguration: brokerConfiguration),
                 onTransportTeardown: MCPTransportTeardown.makeHTTPCallback(
                     configuration: brokerConfiguration
                 ),
@@ -240,6 +244,9 @@ struct WaxMCPServerCommand: ParsableCommand {
                 for source in signalSources { source.cancel() }
             }
             writeStderr("wax-mcp HTTP listening on http://\(httpHost):\(httpPort)\(httpEndpoint)")
+            if !noHTTPViewer {
+                writeStderr("wax-mcp memory viewer at http://\(httpHost):\(httpPort)\(MCPMemoryViewer.pagePath)")
+            }
             try await app.start()
 
         default:

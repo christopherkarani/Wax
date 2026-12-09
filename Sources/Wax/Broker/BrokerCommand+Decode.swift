@@ -253,6 +253,34 @@ extension BrokerCommand.Forget {
     }
 }
 
+extension BrokerCommand.MemoryList {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        func trimmed(_ key: String) throws -> String? {
+            guard let raw = try args.optionalString(key)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !raw.isEmpty
+            else { return nil }
+            return raw
+        }
+        let limit = try args.optionalInt("limit") ?? Self.defaultLimit
+        guard (1...Self.maxLimit).contains(limit) else {
+            throw BrokerValidationError.invalid("limit must be between 1 and \(Self.maxLimit)")
+        }
+        let offset = try args.optionalInt("offset") ?? 0
+        guard offset >= 0 else {
+            throw BrokerValidationError.invalid("offset must be a non-negative integer")
+        }
+        return Self(
+            query: try trimmed("query"),
+            project: try trimmed("project"),
+            memoryType: try trimmed("memory_type"),
+            host: try trimmed("host"),
+            limit: limit,
+            offset: offset
+        )
+    }
+}
+
 extension BrokerCommand.Stats {
     package static func decode(_ args: BrokerArguments) throws -> Self {
         Self(sessionID: try BrokerCommand.parseOptionalSessionID(args))

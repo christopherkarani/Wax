@@ -316,7 +316,7 @@ package actor AgentBrokerService {
              .markdownSync, .entityUpsert, .entityResolve, .factRetract, .shutdown,
              .sessionSynthesize, .knowledgeCapture, .sessionOpen, .compactContext,
              .markdownExport, .factsQuery, .memoryPromote, .promote, .factAssert,
-             .corpusSearch, .memoryMaintain, .forget, .ping:
+             .corpusSearch, .memoryMaintain, .forget, .memoryList, .ping:
             return false
         }
     }
@@ -435,6 +435,9 @@ package actor AgentBrokerService {
                 shouldExit = false
             case .forget(let command):
                 payload = try await forget(command)
+                shouldExit = false
+            case .memoryList(let command):
+                payload = try await memoryList(command)
                 shouldExit = false
             case .ping:
                 payload = .object(["status": .string("ok")])

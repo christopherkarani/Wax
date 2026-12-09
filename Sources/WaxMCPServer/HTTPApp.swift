@@ -61,6 +61,7 @@ actor MCPHTTPApplication {
     private let serverFactory: ServerFactory
     private let onTransportTeardown: TransportTeardown?
     private let validationPipeline: (any HTTPRequestValidationPipeline)?
+    private let viewer: MCPMemoryViewer?
     private var channel: Channel?
     private var sessions: [String: SessionContext] = [:]
     /// In-flight session creations (initialize or stale-id recovery) keyed by
@@ -86,11 +87,13 @@ actor MCPHTTPApplication {
     init(
         configuration: Configuration = Configuration(),
         validationPipeline: (any HTTPRequestValidationPipeline)? = nil,
+        viewer: MCPMemoryViewer? = nil,
         onTransportTeardown: TransportTeardown? = nil,
         serverFactory: @escaping ServerFactory,
         logger: Logger? = nil
     ) {
         self.configuration = configuration
+        self.viewer = viewer
         self.serverFactory = serverFactory
         self.onTransportTeardown = onTransportTeardown
         self.validationPipeline = validationPipeline
@@ -170,7 +173,9 @@ actor MCPHTTPApplication {
         Set(sessions.keys)
     }
 
-    func handleHTTPRequest(_ request: HTTPRequest) async -> HTTPResponse {
+    /// Loopback Host/Origin policy, then the bearer-token policy when
+    /// `checkBearerToken`. Returns the rejection, or nil to admit the request.
+    private func admissionRejection(_ request: HTTPRequest, checkBearerToken: Bool = true) -> HTTPResponse? {
         if !HTTPAuthPolicy.requiresAuthentication(host: configuration.host),
            !HTTPAuthPolicy.isSafeLoopbackRequest(
                hostHeader: request.header("host"),
@@ -181,7 +186,8 @@ actor MCPHTTPApplication {
                 .invalidRequest("Forbidden: non-local Host or Origin on loopback endpoint")
             )
         }
-        if HTTPAuthPolicy.requiresBearerToken(host: configuration.host, configuredToken: configuration.authToken),
+        if checkBearerToken,
+           HTTPAuthPolicy.requiresBearerToken(host: configuration.host, configuredToken: configuration.authToken),
            !HTTPAuthPolicy.isAuthorized(
                requestToken: request.header("authorization"),
                configuredToken: configuration.authToken
@@ -191,6 +197,27 @@ actor MCPHTTPApplication {
                 .invalidRequest("Unauthorized: missing or invalid bearer token"),
                 extraHeaders: ["WWW-Authenticate": "Bearer"]
             )
+        }
+        return nil
+    }
+
+    /// Serves the memory viewer when `path` is one of its routes; nil otherwise.
+    func handleViewerRequest(path: String, request: HTTPRequest) async -> HTTPResponse? {
+        guard let viewer, path != configuration.endpoint, MCPMemoryViewer.handles(path: path) else {
+            return nil
+        }
+        if let rejection = admissionRejection(
+            request,
+            checkBearerToken: MCPMemoryViewer.requiresBearerToken(path: path)
+        ) {
+            return rejection
+        }
+        return await viewer.handle(path: path, request: request)
+    }
+
+    func handleHTTPRequest(_ request: HTTPRequest) async -> HTTPResponse {
+        if let rejection = admissionRejection(request) {
+            return rejection
         }
 
         let sessionID = request.header(HTTPHeaderName.sessionID)
