@@ -128,6 +128,13 @@ python3 -I $S/longmemeval_qa.py score --data ... --judgements judge.responses.js
 
 `llm_run.py` is resumable: re-run the same command to retry failed requests.
 
+`reader --prompt wax` swaps LongMemEval's CoT prompt for one type-agnostic prompt that asks the
+reader to check every session, list distinct items before counting, prefer the latest session when
+a fact changed, do date arithmetic from session dates, ground recommendations in the user's stated
+preferences, and say when the history does not hold the answer. It never sees the gold question
+type, so it does not lean on labels a deployed memory would not have. The judge prompts are
+unchanged. The default stays `--prompt official`, so earlier rows reproduce as they were.
+
 ## 3. LoCoMo
 
 ```bash
@@ -142,6 +149,12 @@ python3 -I $S/locomo.py reader --data $DATA/locomo/locomo10.json --gold $RUNS/lo
 ```
 
 Categories 1-4 only (1,540 questions); category 5 has no gold answer.
+
+`reader --prompt wax` lets the reader reason briefly over the dated turns and end with
+`Final answer: ...`; the judge and token F1 see only the text after that marker. `--neighbors N`
+also shows the N turns before and after each retrieved turn from the same session, so the reader
+sees passages instead of single lines. Both are opt-in (defaults `--prompt mem0`, `--neighbors 0`);
+report the reader and the context size with any row that uses them.
 
 `prepare` gives each turn its session date as `observed_at`, so `retrieve` resolves relative
 dates in it (`--relative-dates off` keeps the raw turns). To show the reader the stored,

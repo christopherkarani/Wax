@@ -15,7 +15,8 @@ Steps:
   prepare   --data locomo10.json --jobs jobs.jsonl --gold gold.jsonl
   recall    --gold gold.jsonl --ranked ranked.jsonl          (evidence-turn recall@k)
   reader    --data locomo10.json --gold gold.jsonl --context {retrieval,full}
-            [--ranked ranked.jsonl --top-k 30 [--hit-text]] --out reader.requests.jsonl
+            [--ranked ranked.jsonl --top-k 30 [--hit-text] [--neighbors N]] [--prompt mem0|wax]
+            --out reader.requests.jsonl
             (--hit-text: each turn's text as Wax stored it, from `wax-bench --emit-text`)
   judge     --gold gold.jsonl --hypotheses reader.responses.jsonl --out judge.requests.jsonl
   score     --gold gold.jsonl --hypotheses reader.responses.jsonl --judgements judge.responses.jsonl
@@ -36,6 +37,34 @@ READER_SYSTEM = (
     "Avoid using subjects in your answer."
 )
 READER_PROMPT = "\n# Question: \n{question}\n\n# Context: \n{context}\n\n# Short answer:\n"
+
+# Wax reader (--prompt wax): reason over the dated turns first, then a short final answer. The
+# judge and F1 see only the text after "Final answer:" (see final_answer), so answers stay short.
+WAX_READER_SYSTEM = (
+    "You answer questions about a long conversation between two people, using only the conversation "
+    "excerpts provided. Each line is '<session date> | <speaker>: <text>'."
+)
+WAX_READER_PROMPT = (
+    "# Question:\n{question}\n\n# Context:\n{context}\n\n"
+    "# Instructions:\n"
+    "1. Quote the lines that bear on the question. The answer may need facts from several lines or sessions; "
+    "combine them.\n"
+    "2. For time questions, resolve relative words (\"yesterday\", \"last week\", \"next month\") against the "
+    "session date of the line they appear in, and give an absolute date, month or year.\n"
+    "3. If the question asks what someone would likely do, like or be, infer it from what they said about "
+    "themselves.\n"
+    "4. Use words from the conversation where possible.\n"
+    "Think briefly, then end with one line: \"Final answer: <shortest complete answer>\".\n"
+)
+READERS = {"mem0": (READER_SYSTEM, READER_PROMPT), "wax": (WAX_READER_SYSTEM, WAX_READER_PROMPT)}
+
+
+def final_answer(response: str) -> str:
+    """The text after the last "Final answer:" marker, or the whole response if there is none."""
+    match = list(re.finditer(r"final answer\s*:\s*", response, flags=re.IGNORECASE))
+    if not match:
+        return response.strip()
+    return response[match[-1].end():].strip().strip("*").strip()
 
 ACCURACY_PROMPT = """
 Your task is to label an answer to a question as ’CORRECT’ or ’WRONG’. You will be given the following data:
@@ -188,14 +217,25 @@ def reader(args: argparse.Namespace) -> None:
             turns = turns_by_conv[entry["conv"]]
             if args.context == "retrieval":
                 keep = set(ranked[entry["qid"]][: args.top_k])
+                if args.neighbors:
+                    # Add the turns around each hit, as a reader would see a passage, not a line.
+                    position = {turn["id"]: index for index, turn in enumerate(turns)}
+                    for turn_id in list(keep):
+                        if turn_id not in position:
+                            continue
+                        index = position[turn_id]
+                        for other in turns[max(0, index - args.neighbors): index + args.neighbors + 1]:
+                            if other["date"] == turns[index]["date"]:
+                                keep.add(other["id"])
                 # Chronological order, as the turns appeared in the conversation.
                 selected = [turn for turn in turns if turn["id"] in keep]
             else:
                 selected = turns
-            prompt = READER_PROMPT.format(
+            system, template = READERS[args.prompt]
+            prompt = template.format(
                 question=entry["question"], context=context_lines(selected, hit_text.get(entry["qid"]))
             )
-            out.write(json.dumps({"id": entry["qid"], "system": READER_SYSTEM, "prompt": prompt}) + "\n")
+            out.write(json.dumps({"id": entry["qid"], "system": system, "prompt": prompt}) + "\n")
 
 
 def judge(args: argparse.Namespace) -> None:
@@ -206,7 +246,8 @@ def judge(args: argparse.Namespace) -> None:
                 continue
             entry = gold[hypothesis["id"]]
             prompt = ACCURACY_PROMPT.format(
-                question=entry["question"], gold_answer=entry["answer"], generated_answer=hypothesis["response"]
+                question=entry["question"], gold_answer=entry["answer"],
+                generated_answer=final_answer(hypothesis["response"]),
             )
             out.write(json.dumps({"id": hypothesis["id"], "prompt": prompt}) + "\n")
 
@@ -243,7 +284,7 @@ def score(args: argparse.Namespace) -> None:
             continue
         bucket = by_category[entry["category"]]
         bucket["j"].append(judge_label(judgements[qid]["response"]))
-        bucket["f1"].append(token_f1(hypotheses[qid]["response"], entry["answer"]))
+        bucket["f1"].append(token_f1(final_answer(hypotheses[qid]["response"]), entry["answer"]))
     all_j = [value for bucket in by_category.values() for value in bucket["j"]]
     all_f1 = [value for bucket in by_category.values() for value in bucket["f1"]]
     report = {
@@ -284,6 +325,10 @@ def main() -> None:
     p.add_argument("--ranked")
     p.add_argument("--top-k", type=int, default=30)
     p.add_argument("--hit-text", action="store_true")
+    p.add_argument("--prompt", choices=sorted(READERS), default="mem0",
+                   help="mem0: Mem0's short-answer RAG prompt (default). wax: brief reasoning, then a final answer.")
+    p.add_argument("--neighbors", type=int, default=0,
+                   help="with --context retrieval: also show N turns before and after each hit, same session")
     p.add_argument("--out", required=True)
     p = sub.add_parser("judge")
     p.add_argument("--gold", required=True)

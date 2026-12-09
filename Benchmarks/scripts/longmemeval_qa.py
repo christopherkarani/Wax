@@ -11,6 +11,7 @@ Follows the official LongMemEval code:
 Steps:
   reader  --data longmemeval_s_cleaned.json --context {retrieval,full,oracle}
           [--ranked wax-session.ranked.jsonl --top-k 5] [--oracle-data longmemeval_oracle.json]
+          [--prompt official|wax]
           --out reader.requests.jsonl
   judge   --data ... --hypotheses reader.responses.jsonl --out judge.requests.jsonl
   score   --data ... --judgements judge.responses.jsonl [--json-out metrics.json]
@@ -27,6 +28,29 @@ COT_TEMPLATE = (
     "then reason over the information to get the answer.\n\n\nHistory Chats:\n\n{}\n\nCurrent Date: {}\n"
     "Question: {}\nAnswer (step by step):"
 )
+
+# Wax reader prompt (--prompt wax). One prompt for every question: it never sees the gold
+# question type, so it is fair to compare with systems that do not know the type either.
+WAX_TEMPLATE = (
+    "I will give you several history chats between you and a user, each with its session date. Answer the "
+    "question using only these chats.\n\n"
+    "Work in this order:\n"
+    "1. Quote every passage that bears on the question, with its session date. Check every session: facts "
+    "asked about together are often spread across several sessions.\n"
+    "2. If the question asks how many, how much in total, or which ones, list each distinct item once "
+    "(merge mentions of the same item) before you count or add.\n"
+    "3. If a fact changed over time, the most recent session wins; say what it changed from.\n"
+    "4. For dates and durations, work from the session dates and the current date below, and show the "
+    "arithmetic. Resolve words like \"yesterday\" or \"last week\" against the date of the session they "
+    "appear in.\n"
+    "5. If the question asks for a recommendation or suggestion, base it on the user's own stated "
+    "preferences, habits and circumstances from the chats, and name them.\n"
+    "6. If the chats do not contain the information needed, say that the question cannot be answered from "
+    "the chat history and say what is missing. Do not guess.\n\n"
+    "History Chats:\n\n{}\n\nCurrent Date: {}\nQuestion: {}\n"
+    "End with a line that starts with \"Final answer:\".\nAnswer (step by step):"
+)
+READER_TEMPLATES = {"official": COT_TEMPLATE, "wax": WAX_TEMPLATE}
 
 JUDGE_DEFAULT = (
     "I will give you a question, a correct answer, and a response from a model. Please answer yes if the response "
@@ -129,7 +153,7 @@ def reader(args: argparse.Namespace) -> None:
                         if len(session_ids) == args.top_k:
                             break
                     chunks = [by_id[session_id] for session_id in session_ids]
-            prompt = COT_TEMPLATE.format(history_string(chunks), question["question_date"], question["question"])
+            prompt = READER_TEMPLATES[args.prompt].format(history_string(chunks), question["question_date"], question["question"])
             out.write(json.dumps({"id": question["question_id"], "prompt": prompt}) + "\n")
 
 
@@ -183,6 +207,11 @@ def main() -> None:
     reader_parser.add_argument("--ranked")
     reader_parser.add_argument("--top-k", type=int, default=5)
     reader_parser.add_argument("--oracle-data")
+    reader_parser.add_argument(
+        "--prompt", choices=sorted(READER_TEMPLATES), default="official",
+        help="official: LongMemEval's CoT prompt (default). wax: one type-agnostic prompt with "
+        "aggregation, update, date and abstention steps.",
+    )
     reader_parser.add_argument("--out", required=True)
     judge_parser = sub.add_parser("judge")
     judge_parser.add_argument("--data", required=True)
