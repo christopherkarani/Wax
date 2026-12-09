@@ -41,7 +41,7 @@ Then wire the **host**, not a new prompt:
 
 | Host | What to do |
 |------|------------|
-| Claude Code | `swift run --traits MCPServer wax-cli mcp install --scope user` then `claude install-skill ~/.local/share/waxmcp/skills/wax-mcp` |
+| Claude Code | Plugin (MCP server + SessionStart prime + this skill): `claude plugin marketplace add christopherkarani/Wax --sparse .claude-plugin Resources/claude-plugin` then `claude plugin install wax@wax-plugins`. Without the plugin: `wax-cli mcp install --scope user` |
 | Codex | `wax-cli mcp install` prints the stdio block (writes it with `--write-toml-config`) + copies the skill; manual: HTTP URL in `~/.codex/config.toml` |
 | Cursor | `wax-cli mcp install` merges the stdio entry automatically; manual: HTTP URL in `~/.cursor/mcp.json` + paste `references/project-rules.md` |
 | Hermes | Native `memory.provider: wax-memory` only (`npx -y waxmcp@latest install-hermes-plugin`). Never `plugins.enabled`. Never also `mcp_servers.wax`; do not also register generic MCP or this generic skill. Call `wax_remember` / `wax_recall` / `wax_stats` with no Wax UUID. |
@@ -87,12 +87,15 @@ hermes plugins doctor wax-memory
 those doctors fail to register or import, reinstall the plugin. Do not add
 `wax-memory` to `plugins.enabled`.
 
+Claude Code plugin: `/plugin` shows load errors; `/mcp` shows `plugin:wax:wax`.
+The launcher prints which binaries it resolved:
+
 ```bash
-# Claude skill (if wax-cli install did not auto-register)
-claude install-skill ~/.local/share/waxmcp/skills/wax-mcp
-# or from source
-claude install-skill https://github.com/christopherkarani/Wax/tree/main/Resources/skills/public/wax-mcp
+~/.claude/plugins/cache/wax-plugins/wax/*/scripts/wax-plugin which
 ```
+
+Without the plugin, the skill lives at `~/.claude/skills/wax-mcp`
+(copy `~/.local/share/waxmcp/skills/wax-mcp` there).
 
 ## References
 

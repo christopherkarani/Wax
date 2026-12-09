@@ -1,0 +1,23 @@
+{
+  "description": "Wax memory: stage the Wax runtime in the background, then prime each session with recalled memory. Every Wax hook is one `wax-plugin hook <role>` line on its event.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" ensure-runtime",
+            "async": true,
+            "timeout": 600
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook prime",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

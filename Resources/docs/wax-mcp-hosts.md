@@ -95,7 +95,18 @@ Expect `serverInfo.name = wax-mcp`. Then pick a host below. Restart that host af
 
 ## Claude Code
 
-`wax-cli mcp install` is the host registrar. The npm launcher (`waxmcp.js`) serves MCP; it does **not** implement `mcp install --scope`.
+The Claude Code plugin is the one-step install: MCP server, SessionStart prime,
+and the `wax-mcp` skill.
+
+```bash
+claude plugin marketplace add christopherkarani/Wax --sparse .claude-plugin Resources/claude-plugin
+claude plugin install wax@wax-plugins
+```
+
+See [Resources/claude-plugin/wax/README.md](../claude-plugin/wax/README.md) for
+how it finds the runtime and how to move off `wax-cli mcp install`.
+
+Without the plugin, `wax-cli mcp install` is the host registrar. The npm launcher (`waxmcp.js`) serves MCP; it does **not** implement `mcp install --scope`.
 
 From a checkout:
 
@@ -109,14 +120,14 @@ That command registers every detected host (Claude Code, Muse Code, Cursor, Code
 2. Runs `claude mcp add wax` (stdio against the staged binary)
 3. Merges the same stdio entry into Muse settings, Cursor `mcp.json`, and OpenCode `opencode.json`; prints the Codex/Grok TOML snippet (writes it with `--write-toml-config`)
 4. Stages `~/.local/share/waxmcp/skills/wax-mcp`
-5. Best-effort skill install per host (`claude install-skill`, `muse skills install`, Codex skill copy)
+5. Best-effort skill install per host (copy into `~/.claude/skills`, `muse skills install`, Codex skill copy)
 
 If you already run the shared HTTP server, skip stdio and add the URL instead:
 
 ```bash
 claude mcp remove -s user wax || true
 claude mcp add wax -t http -s user -- http://127.0.0.1:3000/mcp
-claude install-skill ~/.local/share/waxmcp/skills/wax-mcp
+mkdir -p ~/.claude/skills && cp -R ~/.local/share/waxmcp/skills/wax-mcp ~/.claude/skills/
 ```
 
 Confirm: `claude mcp get wax` and a new Claude session that can see `remember`,
