@@ -11,7 +11,7 @@ package enum RememberAssembly {
     package static let compactRememberKeys: Set<String> = [
         "status", "committed", "memory_id", "frame_id", "scope",
         "content_bytes", "content_sha8", "echo", "echo_truncated",
-        "project", "repo",
+        "project", "repo", "superseded", "supersede_error",
     ]
 
     /// First 8 hex chars of the content SHA-256. Callers verify the echo

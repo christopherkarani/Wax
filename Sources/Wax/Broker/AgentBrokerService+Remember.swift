@@ -19,6 +19,12 @@ extension AgentBrokerService {
             nowMs: BrokerClock.nowMs()
         )
         try validateDurableWriteContent(content: command.content, metadata: metadata)
+        // Check the correction target before writing, so a bad memory_id does not
+        // leave a new memory behind with the old one still active.
+        var supersedeTarget: UInt64?
+        if let supersedes = command.supersedes {
+            supersedeTarget = try await retirableDurableFrameID(supersedes, verb: "supersede")
+        }
         let memory = try await memory(for: sessionID)
         if let stampSessionID {
             try await refreshSessionManifest(stampSessionID)
@@ -38,13 +44,19 @@ extension AgentBrokerService {
             }
         }
 
-        return try await completeRemember(
+        let payload = try await completeRemember(
             memory: memory,
             content: command.content,
             metadata: metadata,
             sessionID: sessionID,
             echoedSessionID: stampSessionID,
             inferredScope: inferredScope
+        )
+        guard let supersedeTarget else { return payload }
+        return await applyExplicitSupersede(
+            target: supersedeTarget,
+            rememberPayload: payload,
+            memory: memory
         )
     }
 

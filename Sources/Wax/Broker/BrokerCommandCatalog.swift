@@ -24,7 +24,7 @@ package enum BrokerCommandCatalog {
         package var toolNames: [String] {
             switch self {
             case .daily:
-                return ["remember", "recall", "stats"]
+                return ["remember", "recall", "forget", "stats"]
             case .legacy:
                 return [
                     "session_open",
@@ -317,7 +317,23 @@ package enum BrokerCommandCatalog {
                     description: "Checkout honesty. intent (default for decision/constraint) is not shipped on this tree. landed only when the named type exists on this HEAD.",
                     enumValues: ["intent", "landed"]
                 ),
+                Argument(
+                    "supersedes", .string,
+                    description: "Optional durable memory_id (from recall) that this memory corrects or replaces. The old memory leaves recall once this one commits. Durable writes only; locked memories are refused.",
+                    maxLength: BrokerLimits.maxMemoryIDBytes
+                ),
                 cwd,
+            ]
+        ),
+        Entry(
+            canonicalName: "forget",
+            summary: "Retire one durable memory by memory_id when it is wrong, obsolete, or the user asks to forget it. Every agent sharing this store stops seeing it in recall and search. To replace it with a corrected version, call remember with supersedes instead. Locked memories are refused.",
+            arguments: [
+                Argument(
+                    "memory_id", .string, required: true,
+                    description: "Durable memory_id from recall or remember, e.g. durable:42.",
+                    maxLength: BrokerLimits.maxMemoryIDBytes
+                ),
             ]
         ),
         Entry(
@@ -866,6 +882,7 @@ package enum BrokerCommandCatalog {
             row("memory_get"),
             row("remember"),
             row("recall"),
+            row("forget"),
             row("search"),
             row("session_synthesize"),
             row("memory_promote"),

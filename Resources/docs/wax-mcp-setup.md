@@ -46,7 +46,7 @@ tool policy. Do not put a playbook in the prime envelope.
 
 | Layer | When it applies | What it teaches |
 |-------|-----------------|-----------------|
-| MCP `instructions` + tool descriptions | Every connected host | How to call remember / recall / stats |
+| MCP `instructions` + tool descriptions | Every connected host | How to call remember / recall / forget / stats |
 | SessionStart prime (`wire-hooks`) | Opt-in hosts | Recalled person + project context |
 | `wax-mcp` skill | Install / doctor / rewire only | Host setup. Do not load at session start |
 | Project rules (`CLAUDE.md` / `AGENTS.md`) | Pointer only | Follow live MCP server instructions |
@@ -137,7 +137,7 @@ swift run --traits MCPServer wax-cli mcp serve
 
 - `WAX_MCP_FEATURE_LICENSE=0` (default): license validation disabled
 - `WAX_MCP_FEATURE_LICENSE=1`: enable `LicenseValidator`
-- `WAX_MCP_TOOLS=daily` (default): `tools/list` is `remember`, `recall`, `stats`
+- `WAX_MCP_TOOLS=daily` (default): `tools/list` is `remember`, `recall`, `forget`, `stats`
 - `WAX_MCP_TOOLS=legacy`: previous eight-tool catalog (`session_open` … `session_resume`)
 - `WAX_MCP_TOOLS=full`: list aliases, graph, and admin tools
 - `WAX_MCP_AUTO_SESSION=0`: restore explicit-open (no transport auto-session)
@@ -148,8 +148,8 @@ swift run --traits MCPServer wax-cli mcp serve
 
 ## MCP tool highlights
 
-- Default coding loop: `remember`, `recall`, `stats`. The server auto-opens one transport-scoped session. Do not invent a `session_id`. Do not start with `handoff_latest` then `session_start`.
-- Daily `tools/list`: `remember`, `recall`, `stats`. Set `WAX_MCP_TOOLS=legacy` for `session_open`, `session_close`, `memory_get`, `compact_context`, `session_resume`. Set `WAX_MCP_TOOLS=full` for aliases, graph, and admin tools.
+- Default coding loop: `remember`, `recall`, `forget`, `stats`. The server auto-opens one transport-scoped session. Do not invent a `session_id`. Do not start with `handoff_latest` then `session_start`.
+- Daily `tools/list`: `remember`, `recall`, `forget`, `stats`. Set `WAX_MCP_TOOLS=legacy` for `session_open`, `session_close`, `memory_get`, `compact_context`, `session_resume`. Set `WAX_MCP_TOOLS=full` for aliases, graph, and admin tools.
 - Recall is self-contained. Omitted `scope` is current-project after project/repo resolution. Empty project recall is a miss — pass `scope=global` only when you intend the whole local store (person facts). Global is not an authorization boundary. Supplying both `project` and `repo` requires both exact tags.
 - Session scoping on reads: `recall` accepts `session_id` (merges that session with durable memory under project scope)
 - Writes: `remember` — `memory_type` selects the horizon; durable types stay durable even if `session_id` is present; pass `cwd` when roots are not advertised

@@ -5,7 +5,7 @@ import Wax
 
 /// MCP `tools/list` profiles.
 ///
-/// - `daily`: coding loop — `remember`, `recall`, `stats`
+/// - `daily`: coding loop — `remember`, `recall`, `forget`, `stats`
 /// - `legacy`: previous eight-tool playbook
 /// - `full`: complete public catalog
 ///

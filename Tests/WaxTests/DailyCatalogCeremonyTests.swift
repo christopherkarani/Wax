@@ -5,7 +5,7 @@ import Testing
 /// Absence checks throw — Swift Testing 0.99 can pass `#expect(contains == false)`.
 @Suite
 struct DailyCatalogCeremonyTests {
-    @Test(arguments: ["remember", "recall", "stats"])
+    @Test(arguments: ["remember", "recall", "forget", "stats"])
     func dailyToolSummaryOmitsSessionOpen(_ name: String) throws {
         let entry = try #require(BrokerCommandCatalog.entry(for: name))
         if entry.summary.contains("session_open") {

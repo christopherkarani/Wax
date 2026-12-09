@@ -70,6 +70,7 @@ enum ToolSchemas {
     static var waxFactRetract: Value { schemaValue("fact_retract") }
     static var waxFactsQuery: Value { schemaValue("facts_query") }
     static var waxEntityResolve: Value { schemaValue("entity_resolve") }
+    static var waxForget: Value { schemaValue("forget") }
 
     static var searchFilters: Value {
         mcpValue(from: BrokerCommandCatalog.schemaFragment(for: .init("filters", .filters)))

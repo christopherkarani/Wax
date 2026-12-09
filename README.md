@@ -168,7 +168,7 @@ Roll out to the team:
 
 The `.wax` file stays on the machine. The loopback bind is unreachable from outside. Full host playbook: [Resources/docs/wax-mcp-hosts.md](Resources/docs/wax-mcp-hosts.md).
 
-Operator notes (not a third playbook): Daily tools are `remember`, `recall`, and `stats`. A successful `remember` returns committed true. Ignore `leftover_reasons` on close. `WAX_MCP_TOOLS=legacy`: session_open with recall_query is enough.
+Operator notes (not a third playbook): Daily tools are `remember`, `recall`, `forget`, and `stats`. A successful `remember` returns committed true. Ignore `leftover_reasons` on close. `WAX_MCP_TOOLS=legacy`: session_open with recall_query is enough.
 
 </details>
 

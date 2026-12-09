@@ -42,8 +42,38 @@ extension BrokerCommand.Remember {
             destination: destination,
             metadata: rawMetadata,
             cwd: try args.optionalString("cwd"),
-            clientSessionID: sessionID
+            clientSessionID: sessionID,
+            supersedes: try BrokerCommand.parseSupersedes(args, destination: destination)
         )
+    }
+}
+
+extension BrokerCommand {
+    /// `supersedes` names the durable memory a remember corrects. Only a
+    /// durable write may retire a durable memory: a session note must not
+    /// silently hide long-term knowledge every other agent reads.
+    static func parseSupersedes(
+        _ args: BrokerArguments,
+        destination: RememberDestination
+    ) throws -> MemoryID? {
+        guard let raw = try args.optionalString("supersedes"), !raw.isEmpty else { return nil }
+        guard raw.utf8.count <= BrokerLimits.maxMemoryIDBytes else {
+            throw BrokerValidationError.invalid(
+                "supersedes must be at most \(BrokerLimits.maxMemoryIDBytes) bytes"
+            )
+        }
+        let memoryID = try MemoryID.parse(raw)
+        guard case .durable = memoryID else {
+            throw BrokerValidationError.invalid(
+                "supersedes must name a durable memory_id (durable:<frame>); working and episodic memory ends with its session"
+            )
+        }
+        guard case .durable = destination else {
+            throw BrokerValidationError.invalid(
+                "supersedes requires a durable write; pick a durable memory_type or scope=durable"
+            )
+        }
+        return memoryID
     }
 }
 
@@ -207,6 +237,19 @@ extension BrokerCommand.MemoryGet {
     package static func decode(_ args: BrokerArguments) throws -> Self {
         let raw = try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
         return Self(memoryID: try MemoryID.parse(raw))
+    }
+}
+
+extension BrokerCommand.Forget {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        let raw = try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
+        let memoryID = try MemoryID.parse(raw)
+        guard case .durable = memoryID else {
+            throw BrokerValidationError.invalid(
+                "forget retires durable memory only (durable:<frame>); working and episodic memory ends with its session"
+            )
+        }
+        return Self(memoryID: memoryID)
     }
 }
 
