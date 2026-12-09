@@ -376,6 +376,12 @@ enum HostHookOwnership {
             updated.set("type", to: .string("command"))
         }
         updated.set("command", to: .string(entry.command))
+        if let desired = entry.timeoutSeconds, !timeoutCovers(updated.value(forKey: "timeout"), desired: desired) {
+            // Raise a timeout shorter than Wax needs (older wire-hooks wrote
+            // 2s, which hosts hit before a cold prime answered). A longer
+            // timeout the user set stays.
+            updated.set("timeout", to: .number(String(desired)))
+        }
         updated.remove("trusted")
         if entry.includeOwnershipMarker {
             var wax = updated.value(forKey: "wax") ?? .object([])
@@ -394,6 +400,14 @@ enum HostHookOwnership {
             updated.remove("wax")
         }
         return updated
+    }
+
+    /// True when `existing` is a numeric timeout at least `desired` seconds.
+    static func timeoutCovers(_ existing: HostHookJSON?, desired: Int) -> Bool {
+        guard let lexeme = existing?.numberLexeme, let seconds = Double(lexeme) else {
+            return false
+        }
+        return seconds >= Double(desired)
     }
 
     private static func marker(for entry: HostHookDesiredEntry) -> HostHookJSON {

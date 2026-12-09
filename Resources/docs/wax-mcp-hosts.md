@@ -407,11 +407,23 @@ writing). Wired hooks call back into `wax-cli mcp run-hook`, which reads the
 host's JSON stdin and never fails the host:
 
 - `prime` (SessionStart: claude, codex, grok, muse) prints a bounded, sanitized
-  context envelope for the host to inject. Prime is probe-only: it never opens
-  a session, never starts a broker, and exits 0 with an explicitly-marked empty
-  envelope when the broker is down (`status: probe_failed`, distinct from an
-  empty store). `--with-prompt-prefetch` also wires a read-only prime hook on
-  `UserPromptSubmit`. `wax-cli mcp prime` runs it standalone.
+  context envelope for the host to inject: project lessons, facts, decisions,
+  and constraints, up to 3 standing `user_preference` memories, and the latest
+  handoff. Prime is probe-only: it never opens a session, never starts a
+  broker, and exits 0 with an explicitly-marked empty envelope when the broker
+  is down (`status: probe_failed`, distinct from an empty store). The wired
+  hook timeout (12s) outlasts the prime's own 10s probe deadline, because
+  hosts discard a timed-out hook's output. `wax-cli mcp prime` runs it
+  standalone; there the person lane stays behind `--include-person`.
+- `--with-prompt-prefetch` also wires a read-only prime hook on
+  `UserPromptSubmit` (timeout 4s, probe deadline 2s). It recalls project
+  memory with the submitted prompt as the query, adds at most 3 lines this
+  session has not seen yet (SessionStart output counts as seen; a clear or
+  compaction resets that), and prints nothing on a miss, a slash command, a
+  very short prompt, or a down broker. The per-session record lives in
+  `hook-prime/` beside the broker session root and holds hashes, not memory
+  text. Claude output names the event that fired (`hookEventName:
+  "UserPromptSubmit"`), which Claude Code requires.
 - `checkpoint` closes the exact session (`--session-id`) or the namespaced host
   conversation (`--host` + `--conversation-id`), never opens one, and skips
   cleanly when nothing is bound. `--strict` exits nonzero on skip. Stop, idle,

@@ -17,7 +17,7 @@ extension WaxCLI.MCP {
         @Flag(name: .customLong("dry-run"), help: "Detect and merge in memory; write nothing.")
         var dryRun = false
 
-        @Flag(name: .customLong("with-prompt-prefetch"), help: "Also wire a read-only prime hook on UserPromptSubmit (nested-matcher hosts).")
+        @Flag(name: .customLong("with-prompt-prefetch"), help: "Also wire a read-only, prompt-scoped recall hook on UserPromptSubmit (nested-matcher hosts).")
         var withPromptPrefetch = false
 
         @Option(name: .customLong("wrapper"), help: "Absolute Wax wrapper that reads JSON stdin and passes typed argv.")

@@ -48,6 +48,20 @@ struct HostHookInstallPolicy: Equatable, Sendable {
     /// construction and stale-hook detection so the two cannot drift.
     static let promptPrefetchEventName = "UserPromptSubmit"
 
+    /// Host-side timeout for the session-start prime. Hosts cancel a hook at
+    /// its timeout and discard its output, so it must outlast the prime's own
+    /// probe deadline (`MCPPrimeRunner.defaultTimeoutSeconds`) plus process
+    /// start. A down broker still fails fast: prime never starts one.
+    static let primeTimeoutSeconds = 12
+
+    /// Host-side timeout for the prompt prefetch. It blocks the user's
+    /// prompt, so its probe gets `MCPPrimeRunner.promptPrefetchTimeoutSeconds`
+    /// and this leaves room for process start.
+    static let promptPrefetchTimeoutSeconds = 4
+
+    /// Host-side timeout for the checkpoint hook (probe deadline 1.5s).
+    static let checkpointTimeoutSeconds = 2
+
     static let `default` = HostHookInstallPolicy()
 }
 
@@ -191,7 +205,7 @@ enum HostHookInstaller {
                     role: .prime,
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .prime),
                     matcher: matcher,
-                    timeoutSeconds: 2,
+                    timeoutSeconds: HostHookInstallPolicy.primeTimeoutSeconds,
                     requiresLiveInjectionProbe: registry.requiresLiveInjectionProbeForPrime && policy.requiresLiveInjectionProbe,
                     includeOwnershipMarker: includeOwnershipMarker
                 )
@@ -205,7 +219,7 @@ enum HostHookInstaller {
                     role: .prime,
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .prime),
                     matcher: nil,
-                    timeoutSeconds: 2,
+                    timeoutSeconds: HostHookInstallPolicy.promptPrefetchTimeoutSeconds,
                     requiresLiveInjectionProbe: false,
                     includeOwnershipMarker: includeOwnershipMarker
                 )
@@ -219,7 +233,7 @@ enum HostHookInstaller {
                     role: .checkpoint,
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .checkpoint),
                     matcher: nil,
-                    timeoutSeconds: 2,
+                    timeoutSeconds: HostHookInstallPolicy.checkpointTimeoutSeconds,
                     requiresLiveInjectionProbe: false,
                     includeOwnershipMarker: includeOwnershipMarker
                 )
