@@ -9,6 +9,11 @@ import WaxCore
 extension AgentBrokerService {
     /// Memory text past this many characters is cut in the listing.
     static let memoryListMaxTextCharacters = 4000
+    /// Provenance keys stamped by remember (`wax.host`) and file-aware
+    /// remember (`wax.files`, one repo-relative path per line).
+    static let memoryListHostKey = "wax.host"
+    static let memoryListFilesKey = "wax.files"
+    static let memoryListMaxFiles = 20
 
     func memoryList(_ command: BrokerCommand.MemoryList) async throws -> AgentBrokerValue {
         try await longTermMemory.flush()
@@ -25,7 +30,7 @@ extension AgentBrokerService {
         for document in documents {
             if let project = document.metadata[MemoryMetadataKeys.project], !project.isEmpty { projects.insert(project) }
             if let type = document.metadata[MemoryMetadataKeys.type], !type.isEmpty { memoryTypes.insert(type) }
-            if let host = document.metadata[MemoryMetadataKeys.host], !host.isEmpty { hosts.insert(host) }
+            if let host = document.metadata[Self.memoryListHostKey], !host.isEmpty { hosts.insert(host) }
         }
 
         let matching = documents
@@ -63,7 +68,7 @@ extension AgentBrokerService {
     ) -> Bool {
         if let project = command.project, metadata[MemoryMetadataKeys.project] != project { return false }
         if let type = command.memoryType, metadata[MemoryMetadataKeys.type] != type { return false }
-        if let host = command.host, metadata[MemoryMetadataKeys.host] != host { return false }
+        if let host = command.host, metadata[memoryListHostKey] != host { return false }
         return true
     }
 
@@ -104,7 +109,7 @@ extension AgentBrokerService {
             ("durability", MemoryMetadataKeys.durability),
             ("project", MemoryMetadataKeys.project),
             ("repo", MemoryMetadataKeys.repo),
-            ("host", MemoryMetadataKeys.host),
+            ("host", memoryListHostKey),
             ("git_branch", MemoryMetadataKeys.gitBranch),
             ("checkout_status", MemoryMetadataKeys.checkoutStatus),
             ("source_kind", MemoryMetadataKeys.sourceKind),
@@ -113,6 +118,13 @@ extension AgentBrokerService {
             if let value = metadata[key], !value.isEmpty {
                 object[field] = .string(value)
             }
+        }
+        let files = (metadata[memoryListFilesKey] ?? "")
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if !files.isEmpty {
+            object["files"] = .array(files.prefix(memoryListMaxFiles).map(AgentBrokerValue.string))
         }
         return .object(object)
     }

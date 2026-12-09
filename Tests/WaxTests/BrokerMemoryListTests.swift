@@ -44,6 +44,7 @@ private func remember(
     project: String,
     memoryType: String = "decision",
     host: String? = nil,
+    files: String? = nil,
     createdAtMs: Int64,
     locked: Bool = false
 ) async throws -> String {
@@ -51,7 +52,10 @@ private func remember(
         MemoryMetadataKeys.createdAtMs: .string(String(createdAtMs)),
     ]
     if let host {
-        metadata[MemoryMetadataKeys.host] = .string(host)
+        metadata[AgentBrokerService.memoryListHostKey] = .string(host)
+    }
+    if let files {
+        metadata[AgentBrokerService.memoryListFilesKey] = .string(files)
     }
     var arguments: [String: AgentBrokerValue] = [
         "content": .string(content),
@@ -141,7 +145,9 @@ struct BrokerMemoryListTests {
             try await remember(service, "Use pnpm, not npm, in the web app", project: "web",
                                host: "claude-code", createdAtMs: nowMs - 3 * 86_400_000)
             try await remember(service, "Release builds sign with the CI key", project: "api",
-                               memoryType: "constraint", host: "codex", createdAtMs: nowMs - 60_000)
+                               memoryType: "constraint", host: "codex",
+                               files: "scripts/release.sh\n.github/workflows/release.yml\n",
+                               createdAtMs: nowMs - 60_000)
             try await remember(service, "Prefer small focused PRs", project: "web",
                                memoryType: "user_preference", createdAtMs: nowMs - 3_600_000)
 
@@ -158,6 +164,7 @@ struct BrokerMemoryListTests {
             #expect(first["memory_type"] == .string("constraint"))
             #expect(first["age"] == .string("1m ago"))
             #expect(first["locked"] == .bool(false))
+            #expect(first["files"] == .array([.string("scripts/release.sh"), .string(".github/workflows/release.yml")]))
             #expect(first["memory_id"]?.stringValue?.hasPrefix("durable:") == true)
             // A memory written without a host has no host field.
             #expect(memories(payload)[1]["host"] == nil)

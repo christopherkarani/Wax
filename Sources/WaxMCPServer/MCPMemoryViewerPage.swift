@@ -49,6 +49,7 @@ enum MCPMemoryViewerPage {
   .chip.locked { color: var(--danger); }
   .spacer { flex: 1; }
   .text { white-space: pre-wrap; word-break: break-word; }
+  .files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; font-size: 12px; color: var(--muted); }
   .actions { display: flex; gap: 6px; }
   .actions button { padding: 2px 10px; font-size: 12px; }
   .danger { color: var(--danger); border-color: var(--danger); }
@@ -180,6 +181,11 @@ enum MCPMemoryViewerPage {
     card.appendChild(meta);
     const text = el("div", "text", memory.text + (memory.text_truncated ? " …" : ""));
     card.appendChild(text);
+    if (memory.files && memory.files.length) {
+      const files = el("div", "files");
+      for (const file of memory.files) files.appendChild(el("span", "chip id", file));
+      card.appendChild(files);
+    }
     return card;
   }
 

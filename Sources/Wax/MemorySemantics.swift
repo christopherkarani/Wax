@@ -34,8 +34,6 @@ package enum MemoryMetadataKeys {
     package static let gitWorktree = "wax.git.worktree"
     package static let checkoutStatus = "wax.checkout.status"
     package static let onThisTree = "wax.git.on_this_tree"
-    /// Agent host that wrote the memory (e.g. `claude-code`, `codex`, `cursor`).
-    package static let host = "wax.host"
 }
 
 package enum MemoryCheckoutStatus: String, Sendable {
