@@ -14,7 +14,8 @@ extension AgentBrokerService {
             project: project,
             pendingTasks: pendingTasks,
             sessionId: sessionID,
-            commit: false
+            commit: false,
+            extraMetadata: command.metadata
         )
         if let sessionID {
             try await recordHandoff(sessionID: sessionID, content: content)
