@@ -31,6 +31,8 @@ enum HostOwnershipLevel: String, Sendable {
 enum HostHookRole: String, Sendable {
     case prime
     case checkpoint
+    /// Claude `PreToolUse` on `Read`: memories tagged with the file being read.
+    case fileContext = "file-context"
 }
 
 struct HostHookInstallPolicy: Equatable, Sendable {
@@ -47,6 +49,16 @@ struct HostHookInstallPolicy: Equatable, Sendable {
     /// Event the prompt-prefetch hook wires to. Shared by desired-entry
     /// construction and stale-hook detection so the two cannot drift.
     static let promptPrefetchEventName = "UserPromptSubmit"
+
+    /// Also wire `PreToolUse` on `Read` so opening a file injects Wax
+    /// memories tagged with it (`remember(files:)`). Claude only; default off.
+    var enableFileContext: Bool = false
+
+    static let fileContextEventName = "PreToolUse"
+    static let fileContextMatcher = "Read"
+    /// Host timeout for the file-context hook. The runner's own deadline is
+    /// shorter, so the host never discards a late answer.
+    static let fileContextTimeoutSeconds = 3
 
     static let `default` = HostHookInstallPolicy()
 }
@@ -206,6 +218,20 @@ enum HostHookInstaller {
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .prime),
                     matcher: nil,
                     timeoutSeconds: 2,
+                    requiresLiveInjectionProbe: false,
+                    includeOwnershipMarker: includeOwnershipMarker
+                )
+            )
+        }
+
+        if host == .claude, policy.enableFileContext {
+            entries.append(
+                HostHookDesiredEntry(
+                    eventName: HostHookInstallPolicy.fileContextEventName,
+                    role: .fileContext,
+                    command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .fileContext),
+                    matcher: HostHookInstallPolicy.fileContextMatcher,
+                    timeoutSeconds: HostHookInstallPolicy.fileContextTimeoutSeconds,
                     requiresLiveInjectionProbe: false,
                     includeOwnershipMarker: includeOwnershipMarker
                 )

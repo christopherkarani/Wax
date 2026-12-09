@@ -20,6 +20,9 @@ extension WaxCLI.MCP {
         @Flag(name: .customLong("with-prompt-prefetch"), help: "Also wire a read-only prime hook on UserPromptSubmit (nested-matcher hosts).")
         var withPromptPrefetch = false
 
+        @Flag(name: .customLong("with-file-context"), help: "Also wire PreToolUse on Read (claude) to inject memories tagged with the file being read.")
+        var withFileContext = false
+
         @Option(name: .customLong("wrapper"), help: "Absolute Wax wrapper that reads JSON stdin and passes typed argv.")
         var wrapper: String?
 
@@ -49,6 +52,7 @@ extension WaxCLI.MCP {
 
             var policy = HostHookInstallPolicy.default
             policy.enablePromptPrefetch = withPromptPrefetch
+            policy.enableFileContext = withFileContext
             let result = try HostHookInstaller.install(targets: targets, dryRun: dryRun, policy: policy)
             if result.dryRun {
                 for preview in result.previews {
@@ -76,7 +80,7 @@ extension WaxCLI.MCP {
         @Option(name: .customLong("host"), help: "Host adapter name.")
         var host: String
 
-        @Option(name: .customLong("role"), help: "prime or checkpoint.")
+        @Option(name: .customLong("role"), help: "prime, checkpoint, or file-context.")
         var role: String
 
         @Option(name: .customLong("wax-hook"), help: "Wax ownership marker version.")

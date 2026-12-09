@@ -348,6 +348,9 @@ enum HostHookOwnership {
         if command.contains("--role checkpoint") {
             return .checkpoint
         }
+        if command.contains("--role file-context") {
+            return .fileContext
+        }
         return nil
     }
 

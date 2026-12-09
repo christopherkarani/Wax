@@ -85,10 +85,30 @@ package enum RecallPresent {
         if let onThisTree = metadata[MemoryMetadataKeys.onThisTree], !onThisTree.isEmpty {
             object["on_this_tree"] = .string(onThisTree)
         }
+        if let host = metadata[MemoryMetadataKeys.host], !host.isEmpty {
+            object["host"] = .string(host)
+        }
+        let files = MemoryFileTags.decode(metadata)
+        if !files.isEmpty {
+            object["files"] = .array(files.map(AgentBrokerValue.string))
+        }
         return object
     }
 
-    package static func summaryLine(index: Int, hit: LayeredRecall.Hit) -> String {
+    /// Writer and age suffix for recall text, e.g. `3d · claude-code`.
+    /// Empty when the hit has neither a timestamp nor a host stamp.
+    package static func provenance(metadata: [String: String], createdAtMs: Int64, nowMs: Int64?) -> [String] {
+        var parts: [String] = []
+        if let nowMs, let age = MemoryHostLabel.age(createdAtMs: createdAtMs, nowMs: nowMs) {
+            parts.append(age)
+        }
+        if let host = metadata[MemoryMetadataKeys.host], !host.isEmpty {
+            parts.append(host)
+        }
+        return parts
+    }
+
+    package static func summaryLine(index: Int, hit: LayeredRecall.Hit, nowMs: Int64? = nil) -> String {
         let type = hit.metadata[MemoryMetadataKeys.type] ?? MemoryType.note.rawValue
         let oneLiner = MemorySemantics.summarizeCandidate(hit.text, maxLength: 80)
         var parts = ["\(index). [\(type)] \(oneLiner)"]
@@ -98,13 +118,44 @@ package enum RecallPresent {
         if let tree = hit.metadata[MemoryMetadataKeys.onThisTree], !tree.isEmpty {
             parts.append(tree)
         }
+        parts.append(contentsOf: provenance(metadata: hit.metadata, createdAtMs: hit.timestampMs, nowMs: nowMs))
         return parts.joined(separator: " · ")
     }
 
-    package static func summary(for hits: [LayeredRecall.Hit]) -> String {
-        hits.enumerated().map { summaryLine(index: $0.offset + 1, hit: $0.element) }
+    package static func summary(for hits: [LayeredRecall.Hit], nowMs: Int64? = nil) -> String {
+        hits.enumerated().map { summaryLine(index: $0.offset + 1, hit: $0.element, nowMs: nowMs) }
             .joined(separator: "\n")
     }
+
+    /// Longest one-line summary in an index line. Keeps a line near 50–100 tokens.
+    package static let indexSummaryLength = 140
+
+    /// One index line: `durable:42 · decision · 3d · claude-code · summary`.
+    package static func indexLine(_ hit: LayeredRecall.Hit, nowMs: Int64, staleHint: Bool = false) -> String {
+        let type = hit.metadata[MemoryMetadataKeys.type] ?? MemoryType.note.rawValue
+        var parts = [hit.reference, type]
+        parts.append(contentsOf: provenance(metadata: hit.metadata, createdAtMs: hit.timestampMs, nowMs: nowMs))
+        if staleHint {
+            parts.append("maybe stale")
+        }
+        parts.append(MemorySemantics.summarizeCandidate(hit.text, maxLength: indexSummaryLength))
+        return parts.joined(separator: " · ")
+    }
+
+    /// Index-format hit: the id and one line, no body.
+    package static func renderIndexHit(
+        _ hit: LayeredRecall.Hit,
+        nowMs: Int64,
+        staleHint: Bool = false
+    ) -> AgentBrokerValue {
+        .object([
+            "id": .string(hit.reference),
+            "line": .string(indexLine(hit, nowMs: nowMs, staleHint: staleHint)),
+        ])
+    }
+
+    /// Follow-up hint on index-format payloads.
+    package static let indexNextAction = "recall with ids=[...] for full text of the hits you need"
 
     package static func renderRecallHit(
         _ hit: LayeredRecall.Hit,

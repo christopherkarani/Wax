@@ -188,7 +188,13 @@ struct WaxMCPServerCommand: ParsableCommand {
             var runError: Error?
             do {
                 let transport = GracefulStdioTransport()
-                try await server.start(transport: transport)
+                try await server.start(transport: transport) { clientInfo, _ in
+                    // HTTP reads clientInfo from the initialize body; stdio gets it here.
+                    MCPHTTPConnectionContextRegistry.shared.updateClientIdentity(
+                        sessionID: connectionKey,
+                        identity: MCPClientIdentity(name: clientInfo.name, version: clientInfo.version)
+                    )
+                }
                 await server.waitUntilCompleted()
             } catch {
                 runError = error

@@ -86,6 +86,17 @@ enum MCPRunHookRunner {
                 noEmbedder: noEmbedder,
                 embedderChoice: embedderChoice
             )
+        case HostHookRole.fileContext.rawValue:
+            let stdout = MCPFileContextHook.run(
+                MCPFileContextHook.Request(
+                    host: host,
+                    stdin: stdin,
+                    storePath: storePath,
+                    noEmbedder: noEmbedder,
+                    embedderChoice: embedderChoice
+                )
+            )
+            return Outcome(exitCode: 0, stdout: stdout, stderr: "")
         default:
             return Outcome(exitCode: 0, stdout: "", stderr: "")
         }

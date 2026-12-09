@@ -23,8 +23,8 @@ enum MCPAgentInstructions {
         Wax MCP durable agent memory (server v\(version)). Follow these instructions; do not load a second lifecycle from a skill.
 
         Daily tools/list is remember, recall, stats. The server owns sessions and auto-opens one on the first remember or recall. Do not invent a session_id. stats never opens a session.
-        1) remember: memory_type selects the horizon. Successful saves return status=ok, committed=true, memory_id, and stored — that is the proof; do not recall again to verify. Default checkout_status is intent for decision and constraint. Pass cwd only — pass cwd once if the error names it.
-        2) recall is self-contained: it returns usable text. Do not recall again on follow-ups unless the job changed. Default scope is project. Empty project lane is a miss — never auto-widen to global. Pass scope=global only for intentional cross-project retrieval. on_this_tree is a label, not a skip. Do not treat intent as shipped.
+        1) remember: memory_type selects the horizon. Successful saves return status=ok, committed=true, memory_id, and stored — that is the proof; do not recall again to verify. Default checkout_status is intent for decision and constraint. Pass cwd only — pass cwd once if the error names it. When a memory is about specific files, pass files=[paths]; reading such a file later surfaces it.
+        2) recall is self-contained: it returns usable text. Do not recall again on follow-ups unless the job changed. Default scope is project. Empty project lane is a miss — never auto-widen to global. Pass scope=global only for intentional cross-project retrieval. on_this_tree is a label, not a skip. Do not treat intent as shipped. To scan many hits cheaply, pass format=index (one line per hit: id, type, age, writer host, summary), then recall ids=[...] for the full text you need. recall file=<path> lists memories tagged with that file.
         3) Do not close on Stop, idle, or compaction. Durable facts come from explicit remember, not from transcripts.
         """
     }
