@@ -272,6 +272,17 @@ if ! run_opt_in_configs >/dev/null 2>&1; then
   echo "FAIL: opt-in-configs must pass when every step passes" >&2
   exit 1
 fi
+# The MiniLM footprint test measures process memory: it must be skipped from
+# the parallel MiniLM run and run alone, or sibling tests' model loads count
+# as growth.
+if ! grep -F -- '--skip "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}"' "$SCRIPT" >/dev/null; then
+  echo "FAIL: parallel MiniLM run must skip the footprint test" >&2
+  exit 1
+fi
+if ! grep -F 'swift test --no-parallel --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}"' "$SCRIPT" >/dev/null; then
+  echo "FAIL: MiniLM footprint test must run alone with --no-parallel" >&2
+  exit 1
+fi
 if grep -E '"/tmp/wax-gate-' "$SCRIPT" >/dev/null; then
   echo "FAIL: gate logs must live in the per-run GATE_LOG_DIR, not fixed /tmp paths" >&2
   exit 1
