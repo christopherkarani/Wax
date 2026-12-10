@@ -73,6 +73,7 @@ for (const required of [
   "SessionStart hook prime",
   "SessionStart ensure-runtime",
   "UserPromptSubmit hook prime",
+  "PreToolUse hook file-context",
   "PostToolUse hook capture",
   "Stop hook capture",
   "PostCompact hook capture",
@@ -82,6 +83,8 @@ for (const required of [
 }
 const prime = hooks.SessionStart.flatMap((g) => g.hooks).find((h) => h.command.endsWith(" hook prime"));
 const prefetch = hooks.UserPromptSubmit.flatMap((g) => g.hooks).find((h) => h.command.endsWith(" hook prime"));
+const readHook = hooks.PreToolUse.find((g) => g.hooks.some((h) => h.command.endsWith(" hook file-context")));
+if (readHook.matcher !== "Read") die("file-context must only run before Read");
 if (prefetch.async || !(prefetch.timeout >= 4)) die("prompt prefetch must be synchronous with a timeout of at least 4s (2s probe)");
 if (prime.async) die("the prime hook must be synchronous so its context reaches the session");
 if (prime.timeout < 12) die("prime hook timeout must cover the prime runner's 10s deadline");

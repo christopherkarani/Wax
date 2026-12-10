@@ -6,7 +6,8 @@ Local shared memory for Claude Code. One install gives Claude:
   `remember`, `recall`, and `stats`. Tool names are
   `mcp__plugin_wax_wax__remember` and so on, for permission rules.
 - **Memory hooks**, on by default: a SessionStart prime of recalled person and
-  project memory, recall against each prompt, background capture of edits, turns and compactions, and a
+  project memory, recall against each prompt, file-tied memory before each `Read`,
+  background capture of edits, turns and compactions, and a
   SessionEnd checkpoint.
 - **The `wax-mcp` operator skill** (`/wax:wax-mcp`) for install, doctor, and
   rewire work. Daily memory follows the live MCP server instructions, not the
@@ -64,6 +65,7 @@ stdin.
 | SessionStart (`startup`, `resume`, `clear`, `compact`) | `prime` | Injects recalled memory as session context |
 | SessionStart | `ensure-runtime` (async) | Stages the pinned runtime once, if none is found |
 | UserPromptSubmit | `prime` | Recalls against the submitted prompt and adds at most 3 lines the session has not seen; silent on a miss (4s budget) |
+| PreToolUse (`Read`) | `file-context` | Adds memory tied to the file Claude is about to read (3s budget) |
 | PostToolUse (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`), Stop, PostCompact | `capture` (async) | Records edits, finished turns, and compaction summaries without an LLM call |
 | SessionEnd | `checkpoint` | Checkpoints the session (5s budget) |
 
