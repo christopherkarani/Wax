@@ -2,7 +2,6 @@ import Foundation
 import WaxCore
 
 extension LayeredRecall {
-    package static let recallClusterJaccardThreshold: Float = 0.55
     package static let scorecardRankPenalty: Float = 0.40
     package static let unlandedSkipListPenalty: Float = 0.40
     /// Lexical current-session hits rank ahead of durable neighbors.
@@ -119,7 +118,7 @@ extension LayeredRecall {
         func shouldSkipReservation(_ extra: Hit) -> Bool {
             if looksScorecard(extra.text), !queryAsks { return true }
             if extra.flags.contains(.unlandedDemoted) { return true }
-            if merged.contains(where: { sameCluster($0, extra) || isParaphrase($0, extra) }) {
+            if merged.contains(where: { repeatsKeptRow($0, extra) }) {
                 return true
             }
             return false
@@ -185,6 +184,20 @@ extension LayeredRecall {
         ) != nil
     }
 
+    /// Folds hits that say the same thing into one row, so that distinct memories
+    /// all come back. Two hits fold only when one carries everything the other says:
+    ///
+    /// 1. Restatements fold into one group: exact duplicates (same text or content
+    ///    hash), and same-horizon paraphrases that name exactly the same identifiers
+    ///    (the "remaining holes" lists). ``pickClusterWinnerIndex(_:)`` picks the group's row.
+    /// 2. A group's row then folds into another row that subsumes it: same horizon,
+    ///    every term it has plus more, and the same negation and identifiers
+    ///    (``MemorySemantics/isNearTwin(older:newer:)``).
+    ///
+    /// Shared wording alone never folds. "Project Orca deploys on Tuesday." and
+    /// "Project Orca deploys on Thursday." are two facts, and both come back. The
+    /// old term-Jaccard rule (>= 0.55, chained) folded templated facts about one
+    /// project or person into one row and dropped the rest, even for an exact-text query.
     private static func clusterHits(
         _ hits: [Hit],
         identity: (Hit) -> String
@@ -202,39 +215,132 @@ extension LayeredRecall {
             guard seen.insert(identity(hit)).inserted else { continue }
             unique.append(hit)
         }
+        let signatures = unique.map { MemorySemantics.TextSignature($0.text) }
 
-        var clusters: [[Hit]] = []
-        for hit in unique {
-            if let index = clusters.firstIndex(where: { group in
-                group.contains { sameCluster($0, hit) }
-            }) {
-                clusters[index].append(hit)
-            } else {
-                clusters.append([hit])
+        // 1. Restatement groups (an equivalence, so union-find is order-independent).
+        var parent = Array(unique.indices)
+        func root(_ index: Int) -> Int {
+            var index = index
+            while parent[index] != index {
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            }
+            return index
+        }
+        for lhs in unique.indices {
+            for rhs in (lhs + 1)..<unique.count
+            where restates(unique[lhs], unique[rhs], signatures[lhs], signatures[rhs]) {
+                let left = root(lhs)
+                let right = root(rhs)
+                if left != right { parent[right] = left }
             }
         }
-
-        return clusters.map { group in
-            var winner = pickClusterWinner(group)
-            let count = group.reduce(0) { $0 + max(1, identityCounts[identity($1)] ?? 1) }
-            winner.collapsedCount = max(1, count)
-            return winner
+        var groupOrder: [Int] = []
+        var groups: [Int: [Int]] = [:]
+        for index in unique.indices {
+            let key = root(index)
+            if groups[key] == nil { groupOrder.append(key) }
+            groups[key, default: []].append(index)
         }
+
+        var winners: [Hit] = []
+        var winnerSignatures: [MemorySemantics.TextSignature] = []
+        winners.reserveCapacity(groupOrder.count)
+        for key in groupOrder {
+            let members = groups[key] ?? []
+            let winnerIndex = pickClusterWinnerIndex(members.map { unique[$0] }).map { members[$0] } ?? key
+            var winner = unique[winnerIndex]
+            winner.collapsedCount = max(
+                1,
+                members.reduce(0) { $0 + max(1, identityCounts[identity(unique[$1])] ?? 1) }
+            )
+            winners.append(winner)
+            winnerSignatures.append(signatures[winnerIndex])
+        }
+
+        // 2. Subsumption. Each subsumed row points at a row with strictly more terms,
+        // so following the pointers always ends at a row that stays.
+        var absorbedInto = [Int?](repeating: nil, count: winners.count)
+        for small in winners.indices {
+            var best: Int?
+            for big in winners.indices where big != small
+                && subsumes(winners[big], winners[small], winnerSignatures[big], winnerSignatures[small]) {
+                if let current = best {
+                    if winnerSignatures[big].terms.count > winnerSignatures[current].terms.count
+                        || (winnerSignatures[big].terms.count == winnerSignatures[current].terms.count
+                            && higherRank(winners[big], winners[current])) {
+                        best = big
+                    }
+                } else {
+                    best = big
+                }
+            }
+            absorbedInto[small] = best
+        }
+        var kept = winners
+        for small in winners.indices where absorbedInto[small] != nil {
+            var target = small
+            while let next = absorbedInto[target] { target = next }
+            kept[target].collapsedCount += winners[small].collapsedCount
+        }
+        return winners.indices.compactMap { absorbedInto[$0] == nil ? kept[$0] : nil }
     }
 
     private static func isLockedHit(_ hit: Hit) -> Bool {
         hit.metadata[MemoryMetadataKeys.durability] == MemoryDurability.locked.rawValue
     }
 
-    private static func sameCluster(_ lhs: Hit, _ rhs: Hit) -> Bool {
+    /// Whether two hits say the same thing: an exact duplicate (any horizon), or a
+    /// same-horizon paraphrase naming exactly the same identifiers. Locked frames
+    /// never fold.
+    private static func restates(
+        _ lhs: Hit,
+        _ rhs: Hit,
+        _ lhsSignature: MemorySemantics.TextSignature,
+        _ rhsSignature: MemorySemantics.TextSignature,
+        acrossHorizons: Bool = false
+    ) -> Bool {
         if lhs.id == rhs.id { return true }
-        // Locked frames stay live; never fold them into another row.
         if isLockedHit(lhs) || isLockedHit(rhs) { return false }
         if isExactDuplicate(lhs, rhs) { return true }
-        // Paraphrases collapse only inside one horizon. A durable fact must not
-        // eat a current-session mention that shares a token.
-        if lhs.horizon != rhs.horizon { return false }
-        return isParaphrase(lhs, rhs)
+        guard canFold(lhs, rhs, acrossHorizons: acrossHorizons) else { return false }
+        // Paraphrases count only when they name the same identifiers and nothing
+        // else: one extra ticket, type or SHA makes it a different memory.
+        return lhsSignature.identifiers == rhsSignature.identifiers
+            && MemorySemantics.identifiersMatch(lhsSignature, rhsSignature)
+    }
+
+    /// Whether `big` carries everything `small` says, plus more.
+    private static func subsumes(
+        _ big: Hit,
+        _ small: Hit,
+        _ bigSignature: MemorySemantics.TextSignature,
+        _ smallSignature: MemorySemantics.TextSignature,
+        acrossHorizons: Bool = false
+    ) -> Bool {
+        if isLockedHit(big) || isLockedHit(small) { return false }
+        guard canFold(big, small, acrossHorizons: acrossHorizons) else { return false }
+        guard smallSignature.terms.isStrictSubset(of: bigSignature.terms) else { return false }
+        return MemorySemantics.isNearTwin(older: smallSignature, newer: bigSignature)
+    }
+
+    /// Paraphrases and subsumed rows fold only inside one horizon (a durable fact
+    /// must not eat a current-session mention), one project, and one kind of text.
+    private static func canFold(_ lhs: Hit, _ rhs: Hit, acrossHorizons: Bool) -> Bool {
+        if !acrossHorizons, lhs.horizon != rhs.horizon { return false }
+        let leftProject = lhs.metadata[MemoryMetadataKeys.project].flatMap { $0.isEmpty ? nil : $0 }
+        let rightProject = rhs.metadata[MemoryMetadataKeys.project].flatMap { $0.isEmpty ? nil : $0 }
+        if leftProject != rightProject { return false }
+        return looksScorecard(lhs.text) == looksScorecard(rhs.text)
+    }
+
+    /// Whether a horizon-reserved `extra` would repeat a row already kept, in
+    /// either direction and across horizons.
+    private static func repeatsKeptRow(_ kept: Hit, _ extra: Hit) -> Bool {
+        let keptSignature = MemorySemantics.TextSignature(kept.text)
+        let extraSignature = MemorySemantics.TextSignature(extra.text)
+        return restates(kept, extra, keptSignature, extraSignature, acrossHorizons: true)
+            || subsumes(kept, extra, keptSignature, extraSignature, acrossHorizons: true)
     }
 
     private static func isExactDuplicate(_ lhs: Hit, _ rhs: Hit) -> Bool {
@@ -247,21 +353,12 @@ extension LayeredRecall {
         return false
     }
 
-    private static func isParaphrase(_ lhs: Hit, _ rhs: Hit) -> Bool {
-        let leftProject = lhs.metadata[MemoryMetadataKeys.project].flatMap { $0.isEmpty ? nil : $0 }
-        let rightProject = rhs.metadata[MemoryMetadataKeys.project].flatMap { $0.isEmpty ? nil : $0 }
-        if leftProject != rightProject {
-            return false
-        }
-        let leftCard = looksScorecard(lhs.text)
-        let rightCard = looksScorecard(rhs.text)
-        if leftCard != rightCard { return false }
-        if MemorySemantics.identifiersMatch(lhs.text, rhs.text) { return true }
-        return MemorySemantics.similarity(lhs: lhs.text, rhs: rhs.text) >= recallClusterJaccardThreshold
-    }
-
-    private static func pickClusterWinner(_ group: [Hit]) -> Hit {
-        group.max { lhs, rhs in
+    /// The index of the row a restatement group shows: standing types first, then
+    /// open wording over "do not re-run ... this session", then the newest.
+    private static func pickClusterWinnerIndex(_ group: [Hit]) -> Int? {
+        group.indices.max { leftIndex, rightIndex in
+            let lhs = group[leftIndex]
+            let rhs = group[rightIndex]
             let leftTier = standingClusterTier(lhs)
             let rightTier = standingClusterTier(rhs)
             if leftTier != rightTier { return leftTier < rightTier }
@@ -271,7 +368,7 @@ extension LayeredRecall {
             if lhs.timestampMs != rhs.timestampMs { return lhs.timestampMs < rhs.timestampMs }
             if lhs.score != rhs.score { return lhs.score < rhs.score }
             return lhs.frameID < rhs.frameID
-        } ?? group[0]
+        }
     }
 
     private static let skipRerunPhrases = ["do not re-run", "don't re-run", "do not rerun"]

@@ -356,4 +356,55 @@ struct MemoryWriteDestinationTests {
         #expect(type == .handoff)
         #expect(durability == .working)
     }
+    @Test
+    func rememberDestinationNoteWithDurableDurabilityStaysDurableWhenSessionIDPresent() throws {
+        // The MCP server attaches a session to every call. An explicit durability durable
+        // on a note is a durable write, not a rejected session write.
+        let destination = try RememberDestination.decode(
+            sessionID: UUID(),
+            writeScope: nil,
+            semantics: MemoryWriteSemantics(type: .note, durability: .durable),
+            metadata: [:]
+        )
+        guard case .durable(let write) = destination else {
+            Issue.record("expected durable destination")
+            return
+        }
+        #expect(write.type == .note)
+        #expect(write.durability == .durable)
+        #expect(destination.sessionID == nil)
+    }
+
+    @Test
+    func rememberDestinationHandoffWithLockStaysDurableWhenSessionIDPresent() throws {
+        let destination = try RememberDestination.decode(
+            sessionID: UUID(),
+            writeScope: nil,
+            semantics: MemoryWriteSemantics(type: .handoff, lock: true),
+            metadata: [:]
+        )
+        guard case .durable(let write) = destination else {
+            Issue.record("expected durable destination")
+            return
+        }
+        #expect(write.type == .handoff)
+        #expect(write.durability == .locked)
+    }
+
+    @Test
+    func rememberDestinationExplicitScopeSessionDurableErrorNamesTheScope() {
+        do {
+            _ = try RememberDestination.decode(
+                sessionID: UUID(),
+                writeScope: .session,
+                semantics: MemoryWriteSemantics(type: .note, durability: .durable),
+                metadata: [:]
+            )
+            Issue.record("expected throw")
+        } catch let error as BrokerValidationError {
+            #expect(String(describing: error).contains("drop scope session to write durable memory"))
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+    }
 }
