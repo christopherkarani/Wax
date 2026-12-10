@@ -22,7 +22,7 @@
 set -u
 
 # Bumped by Resources/scripts/sync-waxmcp-version.sh with every release.
-WAX_PLUGIN_VERSION="0.1.52"
+WAX_PLUGIN_VERSION="0.1.53"
 
 mode="${1:-}"
 if [ "$#" -gt 0 ]; then
