@@ -194,14 +194,24 @@ package final class MiniLMEmbeddings {
     }
 
     // MARK: - Dense Embeddings
+    //
+    // Tokenizing and building the input arrays runs on the caller's thread, usually a Swift
+    // concurrency thread. Those threads drain their autorelease pool only when they park, not
+    // after each job. Foundation and Core ML calls made there can autorelease (the tokenizer's
+    // `String.folding(options:locale:)` goes through NSString), and under steady concurrent
+    // embedding the threads may never park, so that garbage can pile up. Each encode wraps
+    // that work in its own pool.
 
     /// Encode a single sentence to a 384-dimensional embedding vector.
     package func encode(sentence: String) async throws -> [Float]? {
-        guard let batchInputs = try? tokenizer.buildBatchInputs(
-            sentences: [sentence],
-            maxSequenceLength: Self.maxSequenceLength,
-            sequenceLengthBuckets: Self.sequenceLengthBuckets
-        ), batchInputs.sequenceLength > 0 else { return nil }
+        let batchInputs = autoreleasepool {
+            try? tokenizer.buildBatchInputs(
+                sentences: [sentence],
+                maxSequenceLength: Self.maxSequenceLength,
+                sequenceLengthBuckets: Self.sequenceLengthBuckets
+            )
+        }
+        guard let batchInputs, batchInputs.sequenceLength > 0 else { return nil }
 
         let embeddings = try await batchPredictionOffPool(
             inputIds: batchInputs.inputIds,
@@ -218,12 +228,15 @@ package final class MiniLMEmbeddings {
     ) async throws -> [[Float]]? {
         guard !sentences.isEmpty else { return [] }
 
-        guard let batchInputs = try? tokenizer.buildBatchInputsWithReuse(
-            sentences: sentences,
-            maxSequenceLength: Self.maxSequenceLength,
-            sequenceLengthBuckets: Self.sequenceLengthBuckets,
-            reuse: &reuseBuffers
-        ), batchInputs.sequenceLength > 0 else { return [] }
+        let batchInputs = autoreleasepool {
+            try? tokenizer.buildBatchInputsWithReuse(
+                sentences: sentences,
+                maxSequenceLength: Self.maxSequenceLength,
+                sequenceLengthBuckets: Self.sequenceLengthBuckets,
+                reuse: &reuseBuffers
+            )
+        }
+        guard let batchInputs, batchInputs.sequenceLength > 0 else { return [] }
 
         return try await batchPredictionOffPool(
             inputIds: batchInputs.inputIds,
