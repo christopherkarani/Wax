@@ -265,6 +265,10 @@ final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             return .error(statusCode: 413, .invalidRequest("Payload Too Large"))
         }
 
+        if let viewerResponse = await app.handleViewerRequest(path: path, request: request) {
+            return viewerResponse
+        }
+
         guard path == endpoint else {
             return .error(statusCode: 404, .invalidRequest("Not Found"))
         }

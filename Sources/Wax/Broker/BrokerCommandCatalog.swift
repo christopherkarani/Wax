@@ -784,6 +784,19 @@ package enum BrokerCommandCatalog {
             exposure: .control
         ),
         Entry(
+            canonicalName: "memory_list",
+            summary: "List active durable memories newest first, for the local memory viewer.",
+            arguments: [
+                Argument("query", .string, description: "Case-insensitive substring filter over memory text.", maxLength: 1024),
+                Argument("project", .string, description: "Exact wax.project filter.", maxLength: 1024),
+                Argument("memory_type", .string, description: "Exact memory_type filter.", maxLength: 128),
+                Argument("host", .string, description: "Exact wax.host filter.", maxLength: 128),
+                Argument("limit", .integer, minimumInt: 1, maximumInt: BrokerCommand.MemoryList.maxLimit),
+                Argument("offset", .integer, minimumInt: 0),
+            ],
+            exposure: .control
+        ),
+        Entry(
             canonicalName: "shutdown",
             aliases: ["exit", "quit"],
             summary: "Shut down the broker.",

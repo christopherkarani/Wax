@@ -148,6 +148,28 @@ or import until you reinstall it — do not add `wax-memory` to
 swift run --traits MCPServer wax-cli mcp serve
 ```
 
+## Memory viewer
+
+The HTTP transport serves a local page for browsing and pruning durable memory:
+
+```bash
+npx waxmcp --transport http        # or the LaunchAgent / start-wax-mcp-http.sh
+open http://127.0.0.1:3000/viewer
+```
+
+It lists every active durable memory newest first, with the host that wrote
+it (`wax.host`, when the writer stamped one), project, kind, branch and age.
+Search filters by memory text; the menus filter by project, kind and host.
+**Forget** retires a memory through the same `forget` path agents use, so
+every agent sharing the store stops recalling it, and locked memories stay
+protected.
+
+The viewer uses the same broker as the MCP endpoint, so a stdio `wax-mcp`
+and an HTTP one on the same store see the same memories. It keeps the HTTP
+endpoint's rules: loopback Host/Origin only, and when `--http-auth-token`
+(or `WAX_MCP_HTTP_AUTH_TOKEN`) is set the page asks for the token before it
+loads any memory. Pass `--no-http-viewer` to turn it off.
+
 ## Feature flags
 
 - `WAX_MCP_FEATURE_LICENSE=0` (default): license validation disabled
