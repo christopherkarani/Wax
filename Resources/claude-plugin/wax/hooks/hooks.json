@@ -1,5 +1,5 @@
 {
-  "description": "Wax memory: stage the Wax runtime in the background, then prime each session with recalled memory. Every Wax hook is one `wax-plugin hook <role>` line on its event.",
+  "description": "Wax memory: prime each session with recalled memory, capture edits, turns and compactions, and checkpoint at session end. Every Wax hook is one `wax-plugin hook <role>` line on its event.",
   "hooks": {
     "SessionStart": [
       {
@@ -15,6 +15,54 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook prime",
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook capture",
+            "async": true,
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook capture",
+            "async": true,
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook capture",
+            "async": true,
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook checkpoint",
+            "timeout": 5
           }
         ]
       }

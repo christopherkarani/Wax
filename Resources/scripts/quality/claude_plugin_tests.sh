@@ -69,12 +69,24 @@ for (const [event, groups] of Object.entries(hooks)) {
     }
   }
 }
-for (const required of ["SessionStart hook prime", "SessionStart ensure-runtime"]) {
+for (const required of [
+  "SessionStart hook prime",
+  "SessionStart ensure-runtime",
+  "PostToolUse hook capture",
+  "Stop hook capture",
+  "PostCompact hook capture",
+  "SessionEnd hook checkpoint",
+]) {
   if (!commands.includes(required)) die(`hooks.json is missing: ${required}`);
 }
 const prime = hooks.SessionStart.flatMap((g) => g.hooks).find((h) => h.command.endsWith(" hook prime"));
 if (prime.async) die("the prime hook must be synchronous so its context reaches the session");
 if (prime.timeout < 12) die("prime hook timeout must cover the prime runner's 10s deadline");
+for (const event of ["PostToolUse", "Stop", "PostCompact"]) {
+  for (const handler of hooks[event].flatMap((g) => g.hooks)) {
+    if (handler.command.endsWith(" hook capture") && handler.async !== true) die(`${event}: capture must be async`);
+  }
+}
 NODE
 
 # --- Skill copies stay byte-identical ---------------------------------------

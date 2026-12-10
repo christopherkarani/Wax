@@ -5,8 +5,9 @@ Local shared memory for Claude Code. One install gives Claude:
 - **The Wax MCP server** (`plugin:wax:wax` in `/mcp`) with the daily tools
   `remember`, `recall`, and `stats`. Tool names are
   `mcp__plugin_wax_wax__remember` and so on, for permission rules.
-- **A SessionStart hook** that primes each new, resumed, cleared, or compacted
-  session with recalled person and project memory.
+- **Memory hooks**, on by default: a SessionStart prime of recalled person and
+  project memory, background capture of edits, turns and compactions, and a
+  SessionEnd checkpoint.
 - **The `wax-mcp` operator skill** (`/wax:wax-mcp`) for install, doctor, and
   rewire work. Daily memory follows the live MCP server instructions, not the
   skill.
@@ -62,6 +63,8 @@ stdin.
 |-------|------|--------------|
 | SessionStart (`startup`, `resume`, `clear`, `compact`) | `prime` | Injects recalled memory as session context |
 | SessionStart | `ensure-runtime` (async) | Stages the pinned runtime once, if none is found |
+| PostToolUse (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`), Stop, PostCompact | `capture` (async) | Records edits, finished turns, and compaction summaries without an LLM call |
+| SessionEnd | `checkpoint` | Checkpoints the session (5s budget) |
 
 Hooks never block a session. With no `wax-cli` found, a hook exits 0 and
 prints nothing. If `wax-cli mcp wire-hooks` already put the same role in your
