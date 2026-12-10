@@ -16,14 +16,8 @@ extension WaxCLI.MCP {
         @Option(name: .customLong("store-path"), help: "Path to text memory store")
         var storePath = "~/.wax/memory.wax"
 
-        @Option(name: .customLong("license-key"), help: "Wax license key (optional)")
-        var licenseKey: String?
-
         @Flag(name: .customLong("no-embedder"), help: "Disable the embedder")
         var noEmbedder = false
-
-        @Flag(name: .customLong("feature-license"), help: "Enable license validation during smoke check")
-        var featureLicense = false
 
         @Option(name: .shortAndLong, help: "MCP server name to look up in host configs")
         var name = "wax"
@@ -92,11 +86,7 @@ extension WaxCLI.MCP {
 
             if failures.isEmpty {
                 var env = ProcessInfo.processInfo.environment
-                env["WAX_MCP_FEATURE_LICENSE"] = featureLicense ? "1" : "0"
                 env.merge(embedderRuntime.resolvedTuning().environmentOverrides(), uniquingKeysWith: { _, new in new })
-                if let key = normalizedKey(licenseKey) ?? normalizedKey(ProcessInfo.processInfo.environment["WAX_LICENSE_KEY"]) {
-                    env["WAX_LICENSE_KEY"] = key
-                }
                 // Servers leave the shared broker to its idle timeout. The smoke
                 // server is the store's only user (doctor isolates a held store),
                 // so the broker it starts should go when it does.

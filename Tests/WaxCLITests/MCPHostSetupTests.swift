@@ -119,7 +119,7 @@ struct MCPHostSetupTests {
         #expect(snippet.contains("command = \"/opt/waxmcp/wax-mcp\""))
         #expect(snippet.contains("args = [\"--store-path\", \"/Users/probe/.wax/memory.wax\"]"))
         #expect(snippet.contains("[mcp_servers.wax.env]"))
-        #expect(snippet.contains("WAX_MCP_FEATURE_LICENSE = \"0\""))
+        #expect(snippet.contains("WAX_MCP_FEATURE_STRUCTURED_MEMORY = \"1\""))
         #expect(snippet.hasSuffix("\n"))
     }
 
@@ -241,7 +241,7 @@ struct MCPHostSetupTests {
         #expect(snippet.contains("[mcp_servers.wax]"))
         #expect(snippet.contains("command = \"/opt/waxmcp/wax-mcp\""))
         #expect(snippet.contains("args = [\"--store-path\", \"/Users/probe/.wax/memory.wax\"]"))
-        #expect(snippet.contains("env = { WAX_MCP_FEATURE_LICENSE = \"0\" }"))
+        #expect(snippet.contains("env = { WAX_MCP_FEATURE_STRUCTURED_MEMORY = \"1\" }"))
         #expect(snippet.contains("enabled = true"))
         #expect(snippet.hasSuffix("\n"))
     }
@@ -340,9 +340,8 @@ private func hostSampleEntry() -> MuseSetup.ServerEntry {
         name: "wax",
         serverPath: "/opt/waxmcp/wax-mcp",
         storePath: "/Users/probe/.wax/memory.wax",
-        env: [("WAX_MCP_FEATURE_LICENSE", "0")],
-        noEmbedder: false,
-        featureLicense: false
+        env: [("WAX_MCP_FEATURE_STRUCTURED_MEMORY", "1")],
+        noEmbedder: false
     )
 }
 

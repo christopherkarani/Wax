@@ -172,8 +172,6 @@ loads any memory. Pass `--no-http-viewer` to turn it off.
 
 ## Feature flags
 
-- `WAX_MCP_FEATURE_LICENSE=0` (default): license validation disabled
-- `WAX_MCP_FEATURE_LICENSE=1`: enable `LicenseValidator`
 - `WAX_MCP_TOOLS=daily` (default): `tools/list` is `remember`, `recall`, `forget`, `stats`
 - `WAX_MCP_TOOLS=legacy`: previous eight-tool catalog (`session_open` … `session_resume`)
 - `WAX_MCP_TOOLS=full`: list aliases, graph, and admin tools

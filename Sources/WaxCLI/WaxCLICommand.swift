@@ -87,14 +87,8 @@ extension WaxCLI.MCP {
         @Option(name: .customLong("store-path"), help: "Path to text memory store")
         var storePath = "~/.wax/memory.wax"
 
-        @Option(name: .customLong("license-key"), help: "Wax license key (optional)")
-        var licenseKey: String?
-
         @Flag(name: .customLong("no-embedder"), help: "Disable the embedder")
         var noEmbedder = false
-
-        @Flag(name: .customLong("feature-license"), help: "Enable license validation (default disabled)")
-        var featureLicense = false
 
         @OptionGroup var embedderRuntime: EmbedderRuntimeOptions
 
@@ -108,10 +102,6 @@ extension WaxCLI.MCP {
             }
 
             var env = ProcessInfo.processInfo.environment
-            env["WAX_MCP_FEATURE_LICENSE"] = featureLicense ? "1" : "0"
-            if let key = normalizedKey(licenseKey) {
-                env["WAX_LICENSE_KEY"] = key
-            }
             env.merge(embedderRuntime.resolvedTuning().environmentOverrides(), uniquingKeysWith: { _, new in new })
 
             let status = try ProcessRunner.run(
@@ -126,13 +116,6 @@ extension WaxCLI.MCP {
             }
         }
     }
-}
-
-func normalizedKey(_ key: String?) -> String? {
-    guard let key else { return nil }
-    let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    return trimmed
 }
 
 func resolveToolPath(_ tool: String) throws -> String {

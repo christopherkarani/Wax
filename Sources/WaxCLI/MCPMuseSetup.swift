@@ -83,15 +83,11 @@ enum MuseSetup {
         storePath: String,
         env: [(String, String)],
         noEmbedder: Bool,
-        featureLicense: Bool,
         mode: String = defaultMode
     ) -> ServerEntry {
         var args = ["--store-path", storePath]
         if noEmbedder {
             args.append("--no-embedder")
-        }
-        if featureLicense {
-            args.append("--feature-license")
         }
         return ServerEntry(
             name: name,

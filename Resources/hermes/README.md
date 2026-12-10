@@ -100,7 +100,6 @@ mcp_servers:
     command: "npx"
     args: ["-y", "waxmcp@0.1.51", "mcp", "serve"]
     env:
-      WAX_MCP_FEATURE_LICENSE: "0"
       WAX_MCP_FEATURE_STRUCTURED_MEMORY: "1"
     enabled: true
     timeout: 120
@@ -116,7 +115,6 @@ mcp_servers:
 |--------|---------|-------------|
 | `command` | `npx` | Launcher for waxmcp |
 | `args` | `["-y", "waxmcp@0.1.51", "mcp", "serve"]` | Arguments passed to waxmcp |
-| `env.WAX_MCP_FEATURE_LICENSE` | `"0"` | Disable license checks |
 | `env.WAX_MCP_FEATURE_STRUCTURED_MEMORY` | `"1"` | Enable structured memory tools |
 | `timeout` | `120` | MCP call timeout in seconds |
 | `tools.include` | all tools | Whitelist of Wax tools to expose |
