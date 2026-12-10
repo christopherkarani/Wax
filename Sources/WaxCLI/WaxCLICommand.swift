@@ -69,6 +69,7 @@ extension WaxCLI {
                 Checkpoint.self,
                 WireHooks.self,
                 RunHook.self,
+                ImportHistory.self,
             ]
         )
     }

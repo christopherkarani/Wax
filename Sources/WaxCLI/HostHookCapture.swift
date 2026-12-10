@@ -205,6 +205,8 @@ enum HostHookHandoffBuilder {
         case sessionEnd(reason: String)
         case compacted(trigger: String)
         case abandoned
+        /// A past session read back from the host's own history files.
+        case imported(dateLabel: String)
     }
 
     static func hostDisplayName(_ host: String) -> String {
@@ -215,7 +217,8 @@ enum HostHookHandoffBuilder {
         entries: [HostHookSpoolEntry],
         host: String,
         cwd: String,
-        trigger: Trigger
+        trigger: Trigger,
+        context: [String] = []
     ) -> String? {
         let lastCompactIndex = entries.lastIndex { $0.kind == .compact }
         let compactSummary = lastCompactIndex.flatMap { entries[$0].text }?
@@ -252,7 +255,11 @@ enum HostHookHandoffBuilder {
             lines.append("\(name) context compacted\(suffix). Captured automatically by Wax hooks.")
         case .abandoned:
             lines.append("\(name) session ended without a clean exit. Captured automatically by Wax hooks.")
+        case .imported(let dateLabel):
+            let suffix = dateLabel.isEmpty ? "" : " from \(dateLabel)"
+            lines.append("\(name) session\(suffix). Imported from \(name) history by Wax.")
         }
+        lines.append(contentsOf: context.filter { !$0.isEmpty })
         if !files.isEmpty {
             let shown = files.suffix(maxFiles)
             let more = files.count > shown.count ? " (+\(files.count - shown.count) more)" : ""
