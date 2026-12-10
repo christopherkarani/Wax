@@ -915,7 +915,9 @@ func toolSchemaRegression() {
         ("memory_search", ToolSchemas.waxMemorySearch, true),
         ("memory_get", ToolSchemas.waxMemoryGet, true),
         ("remember", ToolSchemas.waxRemember, true),
-        ("recall", ToolSchemas.waxRecall, true),
+        // recall requires query only when ids/file are absent; decode enforces
+        // that, so the schema lists no required field (checked below).
+        ("recall", ToolSchemas.waxRecall, false),
         ("search", ToolSchemas.waxSearch, true),
         ("session_synthesize", ToolSchemas.waxSessionSynthesize, false),
         ("memory_promote", ToolSchemas.waxMemoryPromote, false),
@@ -959,6 +961,11 @@ func toolSchemaRegression() {
         } else {
             Issue.record("Schema for '\(toolName)' is missing 'required' array")
         }
+    }
+
+    let recallProperties = ToolSchemas.waxRecall.objectValue?["properties"]?.objectValue ?? [:]
+    for key in ["query", "ids", "file"] {
+        #expect(recallProperties[key] != nil, "recall schema must advertise \(key)")
     }
 
     for tool in ToolSchemas.tools(structuredMemoryEnabled: true, profile: .daily) {
