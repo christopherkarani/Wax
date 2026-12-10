@@ -153,8 +153,12 @@ func miniLMEmbedderPrewarmDoesNotThrow() async throws {
 /// Concurrent batch embedding keeps the prediction queue busy back to back. Before the
 /// queue drained its autorelease pool per work item, CoreML outputs piled up (~17 MB per
 /// 1,000 embeds) until IOSurface allocation failed and CoreML raised an uncaught NSException.
-/// Tokenizing on Swift concurrency threads, which drain only when they park, is wrapped in
-/// a pool for the same reason. The test prints each half's growth so a failure says which.
+///
+/// A leak grows with every embed, so the bound is on the second half of the run. On CI the
+/// footprint steps up once, by 30 to 60 MB, at some point in the first few hundred embeds
+/// after warm-up and then stays flat (for example +54.2 MB over embeds 1-768, then -3.6 MB
+/// over 769-1,536). The old leak added ~13 MB to each half. The test prints both halves and
+/// their in-flight peaks.
 ///
 /// It measures the whole process's footprint, so other tests running in the same process
 /// count against it. The gate skips it from the parallel MiniLM run and runs it alone
@@ -181,7 +185,6 @@ func miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches() async throws {
         }
     }
 
-    let tokenizer = try await tokenizerOnlyFootprintGrowth(text: text)
     try await embedRounds(4) // warm up: 512 embeds
     let start = settledFootprintMB()
     let firstPeak = try await peakFootprintMB { try await embedRounds(6) }
@@ -189,48 +192,16 @@ func miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches() async throws {
     let secondPeak = try await peakFootprintMB { try await embedRounds(6) } // 1,536 embeds in all
     let end = settledFootprintMB()
 
-    // A leak grows both halves alike. A one-off high-water mark shows up in the first half only.
-    // Peak minus settled is garbage that was freed only once the work stopped.
     let report = String(
         format: "MiniLM footprint: start %.1f MB; embeds 1-768 +%.1f MB settled (peak +%.1f); "
-            + "embeds 769-1,536 +%.1f MB settled (peak +%.1f); "
-            + "tokenizer alone without a pool, 768 calls: +%.1f MB settled (peak +%.1f)",
-        start, middle - start, firstPeak - start, end - middle, secondPeak - middle,
-        tokenizer.settled, tokenizer.peak
+            + "embeds 769-1,536 +%.1f MB settled (peak +%.1f)",
+        start, middle - start, firstPeak - start, end - middle, secondPeak - middle
     )
     print(report)
-    #expect(end - start < 10, "\(report)")
-}
-
-/// Diagnostic only: tokenizes like `MiniLMEmbeddings.encode(sentence:)` did before it used an
-/// autorelease pool, one call per Swift concurrency job, and returns the footprint growth. It
-/// shows whether tokenization on those threads accumulates autoreleased objects.
-@available(macOS 15.0, iOS 18.0, *)
-private func tokenizerOnlyFootprintGrowth(text: String) async throws -> (settled: Double, peak: Double) {
-    let tokenizer = try BertTokenizer()
-    func tokenizeRounds(_ rounds: Int) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for worker in 0..<4 {
-                group.addTask {
-                    for round in 0..<rounds {
-                        for index in 0..<32 {
-                            _ = try tokenizer.buildBatchInputs(
-                                sentences: ["\(worker)-\(round)-\(index) \(text)"],
-                                maxSequenceLength: 256,
-                                sequenceLengthBuckets: [32, 64, 128, 256]
-                            )
-                            await Task.yield()
-                        }
-                    }
-                }
-            }
-            try await group.waitForAll()
-        }
-    }
-    try await tokenizeRounds(1)
-    let before = settledFootprintMB()
-    let peak = try await peakFootprintMB { try await tokenizeRounds(6) }
-    return (settledFootprintMB() - before, peak - before)
+    // Steady state: the old leak added ~13 MB per 768 embeds.
+    #expect(end - middle < 5, "still growing after the first 768 embeds. \(report)")
+    // The one-off step has measured 30 to 60 MB. Far more than that is a regression too.
+    #expect(end - start < 128, "\(report)")
 }
 
 /// Footprint after asking malloc to return free pages, so freed-but-cached memory is not
