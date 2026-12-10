@@ -311,7 +311,7 @@ package actor AgentBrokerService {
         // the liveness re-check + mark-ended step (see harvestPersistedSession).
         case .taskStateMigrate, .sessionEnd, .sessionClose:
             return true
-        case .remember, .recall, .search, .memorySearch, .sessionStart, .sessionResume,
+        case .remember, .recall, .recallByIDs, .recallByFile, .search, .memorySearch, .sessionStart, .sessionResume,
              .handoff, .handoffLatest, .memoryGet, .memoryHealth, .stats, .flush,
              .markdownSync, .entityUpsert, .entityResolve, .factRetract, .shutdown,
              .sessionSynthesize, .knowledgeCapture, .sessionOpen, .compactContext,
@@ -348,6 +348,12 @@ package actor AgentBrokerService {
                 shouldExit = false
             case .recall(let command):
                 payload = try await recall(command)
+                shouldExit = false
+            case .recallByIDs(let command):
+                payload = try await recallByIDs(command)
+                shouldExit = false
+            case .recallByFile(let command):
+                payload = try await recallByFile(command)
                 shouldExit = false
             case .search(let command):
                 payload = try await search(command)

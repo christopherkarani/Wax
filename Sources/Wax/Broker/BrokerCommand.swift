@@ -22,6 +22,10 @@ package enum KnowledgeGraphWrite: Sendable, Equatable {
 package enum BrokerCommand: Sendable, Equatable {
     case remember(Remember)
     case recall(Recall)
+    /// `recall` with `ids`: full text for memory IDs from an index recall.
+    case recallByIDs(RecallByIDs)
+    /// `recall` with `file`: memories tagged with that file path.
+    case recallByFile(RecallByFile)
     case search(Search)
     case memorySearch(MemorySearch)
     case sessionStart(SessionStart)
@@ -64,6 +68,10 @@ package enum BrokerCommand: Sendable, Equatable {
         /// Wire `session_id`. Durable types may still carry this for project stamp
         /// even though `destination.sessionID` is nil.
         package var clientSessionID: UUID? = nil
+        /// Raw `files` argument; normalized against the write's repo root in the broker.
+        package var files: [String] = []
+        /// Writer host label (`wax.host`), already normalized.
+        package var host: String? = nil
 
         package var sessionID: UUID? { destination.sessionID }
         package var writeSemantics: MemoryWriteSemantics { destination.writeSemantics }
@@ -95,11 +103,28 @@ package enum BrokerCommand: Sendable, Equatable {
         package var verbosity: ResponseVerbosity = .compact
         package var memoryTypes: [MemoryType] = []
         package var includeWorking: Bool = false
+        package var format: RecallFormat = .full
 
         package var scope: LayeredRecall.Scope { identity.scope }
         /// Working-lane session. Wire `filters.sessionId` is a parse snapshot and
         /// must not be used as a second source of truth after decode.
         package var sessionID: UUID? { identity.sessionID }
+    }
+
+    /// Full text for up to ``BrokerLimits/maxRecallFetchIDs`` memory IDs.
+    package struct RecallByIDs: Sendable, Equatable {
+        package var ids: [MemoryID]
+    }
+
+    /// Durable memories tagged with `path` (see ``MemoryFileTags``), newest first.
+    package struct RecallByFile: Sendable, Equatable {
+        package var path: String
+        package var limit: Int
+        package var explicitProject: String?
+        package var explicitRepo: String?
+        package var clientCWD: String?
+        package var scope: LayeredRecall.Scope
+        package var format: RecallFormat
     }
 
     package struct Search: Sendable, Equatable {
@@ -315,6 +340,12 @@ package enum BrokerCommand: Sendable, Equatable {
         case "remember":
             return .remember(try Remember.decode(args))
         case "recall":
+            if args.values["ids"] != nil, args.values["ids"] != .null {
+                return .recallByIDs(try RecallByIDs.decode(args))
+            }
+            if args.values["file"] != nil, args.values["file"] != .null {
+                return .recallByFile(try RecallByFile.decode(args))
+            }
             return .recall(try Recall.decode(args))
         case "search":
             return .search(try Search.decode(args))
@@ -380,6 +411,13 @@ package enum BrokerCommand: Sendable, Equatable {
             throw BrokerValidationError.invalid("Unknown broker command '\(command)'.")
         }
     }
+}
+
+/// Recall result shape. `index` returns one short line per hit (id, type,
+/// age, writer, one-line summary) and no bodies; fetch bodies with `ids`.
+package enum RecallFormat: String, Sendable, Equatable, CaseIterable {
+    case full
+    case index
 }
 
 package enum ResponseVerbosity: String, Sendable, Equatable {

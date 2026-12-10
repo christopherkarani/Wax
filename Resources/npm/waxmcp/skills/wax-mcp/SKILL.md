@@ -24,6 +24,13 @@ Pass `scope=global` only for cross-project retrieval (person facts,
 standing preferences). Global searches the entire local store with no
 current-project rank boost. It is not an authorization boundary.
 
+Tag a memory with the files it is about (`remember` with `files=[...]`).
+`recall file=<path>` lists those memories, and
+`wax-cli mcp wire-hooks --host claude --config ~/.claude/settings.json --with-file-context`
+injects them when Claude Code reads that file. `recall format=index` returns
+one short line per hit (id, type, age, writer host, summary); `recall ids=[...]`
+returns full text for the ones you need.
+
 Pasteable host rules (pointer only): `references/project-rules.md`.
 
 This is not the Swift framework skill. For embedding Wax in Swift apps, use

@@ -11,12 +11,19 @@ extension AgentBrokerService {
             _ = try await memory(for: stampSessionID)
         }
         let inferredScope = writeScope(for: stampSessionID, clientCWD: command.cwd)
-        let metadata = try MemorySemantics.validatedWriteMetadata(
+        var metadata = try MemorySemantics.validatedWriteMetadata(
             metadata: command.metadata,
             destination: command.destination,
             activeSession: stampSessionID != nil,
             inferredScope: inferredScope,
             nowMs: BrokerClock.nowMs()
+        )
+        Self.stampProvenance(
+            &metadata,
+            files: command.files,
+            host: command.host,
+            clientCWD: command.cwd,
+            inferredScope: inferredScope
         )
         try validateDurableWriteContent(content: command.content, metadata: metadata)
         let memory = try await memory(for: sessionID)
@@ -46,6 +53,33 @@ extension AgentBrokerService {
             echoedSessionID: stampSessionID,
             inferredScope: inferredScope
         )
+    }
+
+    /// Stamps `wax.files` (normalized against the write's repo root) and
+    /// `wax.host`. Explicit arguments win over the same keys in `metadata`.
+    static func stampProvenance(
+        _ metadata: inout [String: String],
+        files: [String],
+        host: String?,
+        clientCWD: String?,
+        inferredScope: MemoryScopeContext
+    ) {
+        if !files.isEmpty {
+            let repoRoot = inferredScope.repoRootPath
+                ?? clientCWD.flatMap { MemorySemantics.inferScopeContext(currentDirectoryPath: $0).repoRootPath }
+            if let encoded = MemoryFileTags.encode(MemoryFileTags.normalize(files, repoRoot: repoRoot)) {
+                metadata[MemoryMetadataKeys.files] = encoded
+            }
+        }
+        if let host {
+            metadata[MemoryMetadataKeys.host] = host
+        } else if let raw = metadata[MemoryMetadataKeys.host] {
+            if let normalized = MemoryHostLabel.normalize(raw) {
+                metadata[MemoryMetadataKeys.host] = normalized
+            } else {
+                metadata.removeValue(forKey: MemoryMetadataKeys.host)
+            }
+        }
     }
 
     /// Suspends until `memory` can accept remember writes, or fails after `timeout`.
