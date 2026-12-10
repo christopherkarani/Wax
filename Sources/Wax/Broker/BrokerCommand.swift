@@ -147,6 +147,8 @@ package enum BrokerCommand: Sendable, Equatable {
         package var sessionID: UUID?
         package var project: String?
         package var pendingTasks: [String]
+        /// Caller provenance such as `wax.host`. Reserved handoff keys win.
+        package var metadata: [String: String] = [:]
     }
 
     package struct HandoffLatest: Sendable, Equatable {

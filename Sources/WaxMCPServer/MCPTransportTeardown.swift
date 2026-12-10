@@ -209,4 +209,29 @@ enum MCPHTTPConnectionContextRegistry {
         }
     }
 }
+
+/// Stdio initialize hook: record the client identity and, for Claude Code,
+/// the trusted `claude:<session_id>` conversation from the launch
+/// environment. Auto-session open then keys on the host conversation, so
+/// the SessionEnd checkpoint hook can find and close the same session.
+enum MCPStdioHostConversation {
+    static func adopt(
+        connectionKey: String,
+        clientName: String,
+        clientVersion: String? = nil,
+        environment: [String: String]
+    ) {
+        let registry = MCPHTTPConnectionContextRegistry.shared
+        var context = registry.current(sessionID: connectionKey)
+            ?? MCPConnectionContext(transportKey: connectionKey)
+        context.clientIdentity = MCPClientIdentity(name: clientName, version: clientVersion)
+        if let key = MCPHostConversationEnvironment.hostConversation(
+            clientName: clientName,
+            environment: environment
+        ) {
+            context.trustedHostConversation = key
+        }
+        registry.remember(sessionID: connectionKey, context: context)
+    }
+}
 #endif
