@@ -42,6 +42,27 @@ extension BrokerCommand {
         return scope
     }
 
+    package static func parseRecallFormat(_ args: BrokerArguments) throws -> RecallFormat {
+        guard let raw = try args.optionalString("format")?.lowercased(), !raw.isEmpty else { return .full }
+        guard let format = RecallFormat(rawValue: raw) else {
+            throw BrokerValidationError.invalid("format must be one of: full, index")
+        }
+        return format
+    }
+
+    /// `files` on remember: strings only, at most 64 raw entries of 4 KiB each.
+    /// Normalization and the stored cap happen at write time (``MemoryFileTags``).
+    package static func parseFileTags(_ args: BrokerArguments) throws -> [String] {
+        guard let raw = try args.optionalStringArray("files") else { return [] }
+        guard raw.count <= 64 else {
+            throw BrokerValidationError.invalid("files accepts at most 64 paths")
+        }
+        if raw.contains(where: { $0.utf8.count > 4_096 }) {
+            throw BrokerValidationError.invalid("files entries must be at most 4096 bytes")
+        }
+        return raw
+    }
+
     package static func parseResponseVerbosity(_ args: BrokerArguments) throws -> ResponseVerbosity {
         guard let raw = try args.optionalString("verbosity") else { return .compact }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

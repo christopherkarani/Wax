@@ -190,6 +190,16 @@ enum MCPHTTPConnectionContextRegistry {
             contexts[sessionID] = context
         }
 
+        /// Records the client's initialize identity on this connection,
+        /// keeping roots and cwd already captured.
+        func updateClientIdentity(sessionID: String, identity: MCPClientIdentity) {
+            lock.lock()
+            defer { lock.unlock() }
+            var context = contexts[sessionID] ?? MCPConnectionContext(transportKey: sessionID)
+            context.clientIdentity = identity
+            contexts[sessionID] = context
+        }
+
         func current(sessionID: String) -> MCPConnectionContext? {
             lock.lock()
             defer { lock.unlock() }
