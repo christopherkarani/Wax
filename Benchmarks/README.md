@@ -99,6 +99,11 @@ $BIN retrieve --input $RUNS/lme_s_session.jobs.jsonl --output $RUNS/wax-hybrid-e
   --mode hybrid:0.4 --embedder e5 --rerank minilm --rerank-candidates 20 --top-k 300 --concurrency 4
 ```
 
+`--expand prf:<n>:<weight>` (experimental) adds pseudo-relevance feedback: after the first
+search, `retrieve` searches again with the query plus the text of each of the top `n` docs and
+fuses the rankings by weighted reciprocal rank (`--expand-rrf-k`, default 10). It targets
+multi-hop questions whose second fact is worded differently from the query.
+
 `--top-k 300` is deliberate: Wax returns chunks, and several chunks of one session collapse
 to one doc id, so a small top-k yields fewer than 50 distinct sessions. 419 of 500 questions
 are scored (30 abstention questions and 51 without user-side evidence are skipped, as in

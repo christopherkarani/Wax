@@ -104,6 +104,11 @@ struct Options {
     var resolvesRelativeDates = true
     /// `--emit-text`: write each hit's text.
     var emitText = false
+    /// `--expand prf:<n>:<weight>`: pseudo-relevance feedback. After the first search, search
+    /// again with the query plus the text of each of the top `n` distinct docs, and fuse every
+    /// ranking by reciprocal rank (k = `expandRRFK`), expansion rankings weighted by `weight`.
+    var expand: (count: Int, weight: Double)?
+    var expandRRFK = 10.0
 
     static func parse(_ args: ArraySlice<String>) throws -> Options {
         var options = Options()
@@ -120,6 +125,19 @@ struct Options {
             case "--concurrency": options.concurrency = max(1, Int(try value(flag)) ?? options.concurrency)
             case "--store-dir": options.storeDir = try value(flag)
             case "--emit-text": options.emitText = true
+            case "--expand":
+                let spec = try value(flag)
+                let parts = spec.split(separator: ":")
+                guard parts.count == 3, parts[0] == "prf", let count = Int(parts[1]), count > 0,
+                      let weight = Double(parts[2]), weight > 0 else {
+                    throw BenchError.usage("--expand must be prf:<n>:<weight>, e.g. prf:3:0.5")
+                }
+                options.expand = (count, weight)
+            case "--expand-rrf-k":
+                guard let k = Double(try value(flag)), k > 0 else {
+                    throw BenchError.usage("--expand-rrf-k must be a positive number")
+                }
+                options.expandRRFK = k
             case "--relative-dates":
                 switch try value(flag) {
                 case "on": options.resolvesRelativeDates = true
@@ -259,15 +277,30 @@ func runJob(
     for query in try job.resolvedQueries() {
         let searchStart = ContinuousClock.now
         let results = try await memory.search(query.query, options: searchOptions)
-        let searchMs = elapsedMs(since: searchStart)
-        jobResults.append(rankedResult(
+        var result = rankedResult(
             qid: query.qid,
             results: results,
             ingestMs: ingestMs,
-            searchMs: searchMs,
+            searchMs: 0,
             docCount: job.docs.count,
             emitText: options.emitText
-        ))
+        )
+        if let expand = options.expand {
+            var feedbackTexts: [String] = []
+            var feedbackIDs: Set<String> = []
+            for item in results.items {
+                guard let id = item.metadata["doc_id"], feedbackIDs.insert(id).inserted else { continue }
+                feedbackTexts.append(item.text)
+                if feedbackTexts.count == expand.count { break }
+            }
+            var rankings: [([String], Double)] = [(result.ranked, 1)]
+            for text in feedbackTexts {
+                let expanded = try await memory.search(query.query + "\n" + text, options: searchOptions)
+                rankings.append((distinctDocIDs(expanded), expand.weight))
+            }
+            result = result.withRanked(fuseByReciprocalRank(rankings, k: options.expandRRFK))
+        }
+        jobResults.append(result.withSearchMs(elapsedMs(since: searchStart)))
     }
     try await memory.close()
     return jobResults
@@ -314,6 +347,50 @@ func rankedResult(
         queryEmbedding: diagnostics.map { $0.queryEmbeddingState.rawValue } ?? "unknown",
         docCount: docCount
     )
+}
+
+/// Distinct `doc_id`s of a search, in rank order.
+func distinctDocIDs(_ results: Memory.Results) -> [String] {
+    var seen: Set<String> = []
+    return results.items.compactMap { item in
+        guard let id = item.metadata["doc_id"], seen.insert(id).inserted else { return nil }
+        return id
+    }
+}
+
+/// Weighted reciprocal-rank fusion: score(d) = sum of weight / (k + rank), rank from 1.
+/// Ties keep the order of the first ranking that has the doc.
+func fuseByReciprocalRank(_ rankings: [([String], Double)], k: Double) -> [String] {
+    var scores: [String: Double] = [:]
+    var firstSeen: [String: Int] = [:]
+    var order = 0
+    for (ranking, weight) in rankings {
+        for (index, id) in ranking.enumerated() {
+            scores[id, default: 0] += weight / (k + Double(index + 1))
+            if firstSeen[id] == nil {
+                firstSeen[id] = order
+                order += 1
+            }
+        }
+    }
+    return scores.keys.sorted { lhs, rhs in
+        let (left, right) = (scores[lhs]!, scores[rhs]!)
+        return left != right ? left > right : firstSeen[lhs]! < firstSeen[rhs]!
+    }
+}
+
+extension JobResult {
+    func withRanked(_ ranked: [String]) -> JobResult {
+        JobResult(qid: qid, ranked: ranked, hits: hits, unmappedHits: unmappedHits, ingestMs: ingestMs,
+                  searchMs: searchMs, effectiveMode: effectiveMode, queryEmbedding: queryEmbedding,
+                  docCount: docCount)
+    }
+
+    func withSearchMs(_ searchMs: Double) -> JobResult {
+        JobResult(qid: qid, ranked: ranked, hits: hits, unmappedHits: unmappedHits, ingestMs: ingestMs,
+                  searchMs: searchMs, effectiveMode: effectiveMode, queryEmbedding: queryEmbedding,
+                  docCount: docCount)
+    }
 }
 
 func readJobs(_ path: String) throws -> [Job] {
