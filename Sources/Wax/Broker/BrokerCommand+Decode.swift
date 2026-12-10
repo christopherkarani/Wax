@@ -222,7 +222,8 @@ extension BrokerCommand.Handoff {
             ),
             sessionID: try BrokerCommand.parseOptionalSessionID(args),
             project: try args.optionalString("project"),
-            pendingTasks: try args.optionalStringArray("pending_tasks") ?? []
+            pendingTasks: try args.optionalStringArray("pending_tasks") ?? [],
+            metadata: try BrokerCommand.coerceMetadata(try args.optionalObject("metadata"))
         )
     }
 }
