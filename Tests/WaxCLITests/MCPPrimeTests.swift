@@ -596,8 +596,8 @@ struct MCPPrimeTests {
     /// injects nothing. The hook budget, with the broker-start wait inside it,
     /// must end first.
     @Test func hookPrimeBudgetEndsBeforeTheHostKillsTheHook() {
-        #expect(MCPPrimeRunner.hookTimeoutSeconds > 1)
-        #expect(MCPPrimeRunner.hookTimeoutSeconds < TimeInterval(HostHookInstaller.hookTimeoutSeconds))
+        #expect(MCPPrimeRunner.defaultBrokerStartGraceSeconds < MCPPrimeRunner.defaultTimeoutSeconds)
+        #expect(MCPPrimeRunner.defaultTimeoutSeconds < TimeInterval(HostHookInstallPolicy.primeTimeoutSeconds))
     }
 
     @Test func primeTimeoutReportsReasonClass() throws {

@@ -5,6 +5,12 @@ struct HostHookStdinEvent: Equatable, Sendable {
     var eventName: String
     var conversationID: String
     var cwd: String
+    /// Submitted prompt text (`UserPromptSubmit`). Empty for other events.
+    var prompt: String = ""
+
+    var isPromptSubmit: Bool {
+        eventName.caseInsensitiveCompare(HostHookInstallPolicy.promptPrefetchEventName) == .orderedSame
+    }
 }
 
 enum HostHookStdinParser {
@@ -27,10 +33,12 @@ enum HostHookStdinParser {
             keys: ["session_id", "sessionId", "conversation_id", "conversationId"]
         )
         let cwd = firstString(in: object, keys: ["cwd", "workspace_root", "workspaceRoot"])
+        let prompt = firstString(in: object, keys: ["prompt", "user_prompt", "userPrompt"])
         return HostHookStdinEvent(
             eventName: eventName,
             conversationID: conversationID,
-            cwd: cwd
+            cwd: cwd,
+            prompt: prompt
         )
     }
 
@@ -65,7 +73,8 @@ enum MCPRunHookRunner {
         stdin: Data,
         storePath: String = StoreSession.defaultStorePath,
         noEmbedder: Bool = false,
-        embedderChoice: String = EmbedderChoice.auto.rawValue
+        embedderChoice: String = EmbedderChoice.auto.rawValue,
+        handoffSink: HostHookHandoffSink? = nil
     ) -> Outcome {
         let event = HostHookStdinParser.parse(stdin)
         let normalizedRole = role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -79,13 +88,44 @@ enum MCPRunHookRunner {
                 embedderChoice: embedderChoice
             )
         case "checkpoint":
-            return checkpoint(
-                host: host,
-                event: event,
+            let sink = handoffSink ?? HostHookHandoffSink.broker(
                 storePath: storePath,
                 noEmbedder: noEmbedder,
                 embedderChoice: embedderChoice
             )
+            return checkpoint(
+                host: host,
+                event: event,
+                payload: HostHookCapturePayload.parse(stdin),
+                storePath: storePath,
+                noEmbedder: noEmbedder,
+                embedderChoice: embedderChoice,
+                sink: sink
+            )
+        case "capture":
+            let sink = handoffSink ?? HostHookHandoffSink.broker(
+                storePath: storePath,
+                noEmbedder: noEmbedder,
+                embedderChoice: embedderChoice
+            )
+            HostHookCaptureRunner.capture(
+                host: host,
+                payload: HostHookCapturePayload.parse(stdin),
+                spool: HostHookSpool(storePath: storePath),
+                sink: sink
+            )
+            return Outcome(exitCode: 0, stdout: "", stderr: "")
+        case HostHookRole.fileContext.rawValue:
+            let stdout = MCPFileContextHook.run(
+                MCPFileContextHook.Request(
+                    host: host,
+                    stdin: stdin,
+                    storePath: storePath,
+                    noEmbedder: noEmbedder,
+                    embedderChoice: embedderChoice
+                )
+            )
+            return Outcome(exitCode: 0, stdout: stdout, stderr: "")
         default:
             return Outcome(exitCode: 0, stdout: "", stderr: "")
         }
@@ -99,30 +139,75 @@ enum MCPRunHookRunner {
         embedderChoice: String
     ) -> Outcome {
         let format = MCPHostRegistry.primeFormat(hostName: host)
+        if event.isPromptSubmit {
+            // Per-prompt: recall against what was asked, skip lines already
+            // in context, and stay silent on a miss or a failed probe.
+            let outcome = MCPPrimeRunner.runPromptPrefetch(
+                MCPPrimeRunner.PromptRequest(
+                    host: host,
+                    cwd: event.cwd,
+                    prompt: event.prompt,
+                    sessionID: event.conversationID,
+                    format: format,
+                    storePath: storePath,
+                    noEmbedder: noEmbedder,
+                    embedderChoice: embedderChoice
+                )
+            )
+            return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: "")
+        }
+        // Session start (startup, resume, clear, compact): the hook is the
+        // opt-in that wires prime, so it also carries the person lane
+        // (standing user_preference memories). Standalone `mcp prime`
+        // keeps it behind --include-person.
         let outcome = MCPPrimeRunner.run(
             MCPPrimeRunner.Request(
                 host: host,
                 cwd: event.cwd,
-                includePerson: false,
+                includePerson: true,
                 format: format,
-                timeoutSeconds: MCPPrimeRunner.hookTimeoutSeconds,
+                timeoutSeconds: MCPPrimeRunner.defaultTimeoutSeconds,
                 storePath: storePath,
                 noEmbedder: noEmbedder,
-                embedderChoice: embedderChoice
+                embedderChoice: embedderChoice,
+                hookEventName: event.eventName.isEmpty ? nil : event.eventName,
+                seenSessionID: event.conversationID
             )
         )
         return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: "")
     }
 
+    /// SessionEnd reasons after which the host keeps its MCP server (and
+    /// the session it bound) alive: write the handoff, but do not close.
+    static let keepSessionReasons: Set<String> = ["clear", "resume"]
+
     private static func checkpoint(
         host: String,
         event: HostHookStdinEvent,
+        payload: HostHookCapturePayload,
         storePath: String,
         noEmbedder: Bool,
-        embedderChoice: String
+        embedderChoice: String,
+        sink: HostHookHandoffSink
     ) -> Outcome {
         if HostHookStdinParser.isNeverClose(event.eventName) {
             return Outcome(exitCode: 0, stdout: "", stderr: "")
+        }
+        // Captured handoff first: it does not depend on a bound session, so
+        // it lands even when transport teardown already closed the session.
+        let wroteHandoff = HostHookCaptureRunner.flushOnSessionEnd(
+            host: host,
+            payload: payload,
+            spool: HostHookSpool(storePath: storePath),
+            sink: sink
+        )
+        if keepSessionReasons.contains(payload.reason.lowercased()) {
+            let status = wroteHandoff ? "handoff_written" : "kept_open"
+            return Outcome(
+                exitCode: 0,
+                stdout: #"{"already_ended":false,"reason":"session_kept","status":"\#(status)"}"#,
+                stderr: ""
+            )
         }
         let outcome = MCPCheckpointRunner.run(
             MCPCheckpointRunner.Request(

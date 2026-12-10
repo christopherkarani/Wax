@@ -237,6 +237,7 @@ enum WaxMCPTools {
             // Explicit UUIDs are validated against persisted sessions by the broker.
             injectClientSessionIfNeeded(name: params.name, arguments: &forwarded, sessionHint: sessionHint)
             injectClientCWDIfNeeded(name: params.name, arguments: &forwarded, sessionHint: sessionHint)
+            injectClientHostIfNeeded(name: params.name, arguments: &forwarded, sessionHint: sessionHint)
             migrateLegacyFilterKeysIfNeeded(name: params.name, arguments: &forwarded)
             try validateArgumentSurface(name: params.name, arguments: forwarded)
             do {
@@ -434,7 +435,25 @@ final class MCPClientSessionHint: @unchecked Sendable {
     }
 
     func connectionContext() -> MCPConnectionContext? {
-        lock.withLock { context }
+        lock.withLock {
+            adoptTrustedHostConversationLocked()
+            return context
+        }
+    }
+
+    /// Caller holds `lock`. The stdio initialize hook records a trusted host
+    /// conversation in the registry after this hint was created; pick it up
+    /// so the auto-session keys on `claude:<session_id>`.
+    private func adoptTrustedHostConversationLocked() {
+        guard context?.trustedHostConversation == nil, let connectionKey,
+              let stored = MCPHTTPConnectionContextRegistry.shared.current(sessionID: connectionKey),
+              let trusted = stored.trustedHostConversation else {
+            return
+        }
+        var updated = context ?? stored
+        updated.trustedHostConversation = trusted
+        updated.clientIdentity = stored.clientIdentity
+        context = updated
     }
 
     /// Caller holds `lock`. This hint's binding, else the connection's in the registry.
@@ -868,8 +887,37 @@ private extension WaxMCPTools {
         case "wax_fact_retract": return "fact_retract"
         case "wax_facts_query": return "facts_query"
         case "wax_entity_resolve": return "entity_resolve"
+        case "wax_forget": return "forget"
         default: return nil
         }
+    }
+
+}
+
+extension WaxMCPTools {
+    /// Stamps the writer host (`wax.host`) on remember from the MCP client's
+    /// initialize `clientInfo.name`. An explicit `host` argument wins.
+    static func injectClientHostIfNeeded(
+        name: String,
+        arguments: inout [String: Value],
+        sessionHint: MCPClientSessionHint?
+    ) {
+        guard arguments["host"] == nil else { return }
+        let canonical = BrokerCommandCatalog.canonicalCommand(for: name) ?? name
+        guard canonical == "remember" else { return }
+        if let label = MemoryHostLabel.normalize(clientName(sessionHint: sessionHint)) {
+            arguments["host"] = .string(label)
+        }
+    }
+
+    /// The connection's client name. The registry copy is read first because
+    /// initialize can land after this connection's hint was created.
+    static func clientName(sessionHint: MCPClientSessionHint?) -> String? {
+        if let key = sessionHint?.transportKey(),
+           let name = MCPHTTPConnectionContextRegistry.shared.current(sessionID: key)?.clientIdentity.name {
+            return name
+        }
+        return sessionHint?.connectionContext()?.clientIdentity.name
     }
 
 }

@@ -42,8 +42,40 @@ extension BrokerCommand.Remember {
             destination: destination,
             metadata: rawMetadata,
             cwd: try args.optionalString("cwd"),
-            clientSessionID: sessionID
+            clientSessionID: sessionID,
+            files: try BrokerCommand.parseFileTags(args),
+            host: MemoryHostLabel.normalize(try args.optionalString("host")),
+            supersedes: try BrokerCommand.parseSupersedes(args, destination: destination)
         )
+    }
+}
+
+extension BrokerCommand {
+    /// `supersedes` names the durable memory a remember corrects. Only a
+    /// durable write may retire a durable memory: a session note must not
+    /// silently hide long-term knowledge every other agent reads.
+    static func parseSupersedes(
+        _ args: BrokerArguments,
+        destination: RememberDestination
+    ) throws -> MemoryID? {
+        guard let raw = try args.optionalString("supersedes"), !raw.isEmpty else { return nil }
+        guard raw.utf8.count <= BrokerLimits.maxMemoryIDBytes else {
+            throw BrokerValidationError.invalid(
+                "supersedes must be at most \(BrokerLimits.maxMemoryIDBytes) bytes"
+            )
+        }
+        let memoryID = try MemoryID.parse(raw)
+        guard case .durable = memoryID else {
+            throw BrokerValidationError.invalid(
+                "supersedes must name a durable memory_id (durable:<frame>); working and episodic memory ends with its session"
+            )
+        }
+        guard case .durable = destination else {
+            throw BrokerValidationError.invalid(
+                "supersedes requires a durable write; pick a durable memory_type or scope=durable"
+            )
+        }
+        return memoryID
     }
 }
 
@@ -90,7 +122,56 @@ extension BrokerCommand.Recall {
             clientCWD: try args.optionalString("cwd"),
             verbosity: try BrokerCommand.parseResponseVerbosity(args),
             memoryTypes: try BrokerCommand.parseMemoryTypes(args),
-            includeWorking: try args.optionalBool("include_working") ?? false
+            includeWorking: try args.optionalBool("include_working") ?? false,
+            format: try BrokerCommand.parseRecallFormat(args)
+        )
+    }
+}
+
+extension BrokerCommand.RecallByIDs {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        let raw = try args.optionalStringArray("ids") ?? []
+        let trimmed = raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !trimmed.isEmpty else {
+            throw BrokerValidationError.invalid("ids must contain at least one memory id from a recall result")
+        }
+        guard trimmed.count <= BrokerLimits.maxRecallFetchIDs else {
+            throw BrokerValidationError.invalid("ids accepts at most \(BrokerLimits.maxRecallFetchIDs) memory ids")
+        }
+        var seen = Set<MemoryID>()
+        var ids: [MemoryID] = []
+        for value in trimmed {
+            let id = try MemoryID.parse(value)
+            if seen.insert(id).inserted {
+                ids.append(id)
+            }
+        }
+        return Self(ids: ids)
+    }
+}
+
+extension BrokerCommand.RecallByFile {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        guard let path = try args.optionalString("file"), !path.isEmpty else {
+            throw BrokerValidationError.invalid("file must be a non-empty path")
+        }
+        guard path.utf8.count <= 4_096 else {
+            throw BrokerValidationError.invalid("file exceeds 4096 bytes")
+        }
+        let limit = try args.optionalInt("limit") ?? 5
+        guard (1...BrokerLimits.maxRecallFileLimit).contains(limit) else {
+            throw BrokerValidationError.invalid(
+                "limit must be between 1 and \(BrokerLimits.maxRecallFileLimit) when file is set"
+            )
+        }
+        return Self(
+            path: path,
+            limit: limit,
+            explicitProject: try args.optionalString("project"),
+            explicitRepo: try args.optionalString("repo"),
+            clientCWD: try args.optionalString("cwd"),
+            scope: try BrokerCommand.parseRecallScope(args),
+            format: try BrokerCommand.parseRecallFormat(args)
         )
     }
 }
@@ -192,7 +273,8 @@ extension BrokerCommand.Handoff {
             ),
             sessionID: try BrokerCommand.parseOptionalSessionID(args),
             project: try args.optionalString("project"),
-            pendingTasks: try args.optionalStringArray("pending_tasks") ?? []
+            pendingTasks: try args.optionalStringArray("pending_tasks") ?? [],
+            metadata: try BrokerCommand.coerceMetadata(try args.optionalObject("metadata"))
         )
     }
 }
@@ -207,6 +289,19 @@ extension BrokerCommand.MemoryGet {
     package static func decode(_ args: BrokerArguments) throws -> Self {
         let raw = try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
         return Self(memoryID: try MemoryID.parse(raw))
+    }
+}
+
+extension BrokerCommand.Forget {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        let raw = try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
+        let memoryID = try MemoryID.parse(raw)
+        guard case .durable = memoryID else {
+            throw BrokerValidationError.invalid(
+                "forget retires durable memory only (durable:<frame>); working and episodic memory ends with its session"
+            )
+        }
+        return Self(memoryID: memoryID)
     }
 }
 

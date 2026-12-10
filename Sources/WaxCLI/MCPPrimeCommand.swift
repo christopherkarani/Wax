@@ -42,15 +42,12 @@ struct MCPPrimeOutcome: Sendable, Equatable {
     var exitCode: Int32
     var stdout: String
     var stderr: String
+    /// Rendered memory lines (person, project) this outcome put in context.
+    var injectedTexts: [String] = []
 }
 
 enum MCPPrimeRunner {
     static let defaultTimeoutSeconds: TimeInterval = 10
-    /// The hook prime's budget. Hosts kill a hook at
-    /// ``HostHookInstaller/hookTimeoutSeconds``; a prime still probing then
-    /// injects nothing, not even the failure line. The margin covers process
-    /// start and rendering.
-    static let hookTimeoutSeconds = TimeInterval(HostHookInstaller.hookTimeoutSeconds) - 0.3
     /// Hosts start the MCP server, which starts the broker, alongside
     /// session-start hooks. A prime that finds no listener waits this long
     /// for one to bind before it reports the broker down.
@@ -69,6 +66,13 @@ enum MCPPrimeRunner {
         var configuration: AgentBrokerConfiguration? = nil
         var probe: (@Sendable (AgentBrokerRequest, AgentBrokerConfiguration, TimeInterval) throws -> AgentBrokerResponse?)? = nil
         var isBrokerListening: @Sendable (String) -> Bool = { AgentBrokerClient.isSocketLive(socketPath: $0) }
+        /// Hook event this prime answers; host formats echo it as
+        /// `hookEventName`. Nil renders as SessionStart.
+        var hookEventName: String? = nil
+        /// Host session whose injected lines are recorded, so a later prompt
+        /// prefetch in the same session does not repeat them. Nil records nothing.
+        var seenSessionID: String? = nil
+        var seenStore: HookPrimeSeenStore? = nil
     }
 
     static func run(_ request: Request) -> MCPPrimeOutcome {
@@ -118,10 +122,17 @@ enum MCPPrimeRunner {
                 configuration: configuration,
                 probe: probe
             )
+            let injected = (envelope.personItems + envelope.projectItems).map(\.text)
+            recordSeen(injected, request: request, configuration: configuration)
             return MCPPrimeOutcome(
                 exitCode: 0,
-                stdout: MCPPrimeAssembly.render(envelope, format: request.format),
-                stderr: stderrForFailedProbe(envelope)
+                stdout: MCPPrimeAssembly.render(
+                    envelope,
+                    format: request.format,
+                    hookEventName: request.hookEventName
+                ),
+                stderr: stderrForFailedProbe(envelope),
+                injectedTexts: injected
             )
         } catch {
             // Hooks must never fail: exit 0 with the failure recorded in
@@ -129,10 +140,36 @@ enum MCPPrimeRunner {
             let envelope = failureEnvelope(error)
             return MCPPrimeOutcome(
                 exitCode: 0,
-                stdout: MCPPrimeAssembly.render(envelope, format: request.format),
+                stdout: MCPPrimeAssembly.render(
+                    envelope,
+                    format: request.format,
+                    hookEventName: request.hookEventName
+                ),
                 stderr: stderrForFailedProbe(envelope)
             )
         }
+    }
+
+    /// Starts the host session's seen-record over with what this prime
+    /// injected. Runs even when nothing was injected, so a clear or
+    /// compaction forgets lines that are no longer in context.
+    private static func recordSeen(
+        _ injected: [String],
+        request: Request,
+        configuration: AgentBrokerConfiguration
+    ) {
+        guard let sessionID = request.seenSessionID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !sessionID.isEmpty
+        else {
+            return
+        }
+        let store = request.seenStore ?? HookPrimeSeenStore(storePath: configuration.storePath)
+        store.replace(
+            keys: injected.map(HookPrimeSeenStore.key(forText:)),
+            storePath: configuration.storePath,
+            host: request.host,
+            sessionID: sessionID
+        )
     }
 
     private static func loadEnvelope(

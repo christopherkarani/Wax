@@ -1083,7 +1083,7 @@ struct WaxCLIMemoryTests {
         #expect(readmeText.contains("session_open with recall_query is enough"))
         #expect(readmeText.contains("committed true"))
         #expect(readmeText.contains("leftover_reasons"))
-        #expect(readmeText.contains("Daily tools are `remember`, `recall`, and `stats`"))
+        #expect(readmeText.contains("Daily tools are `remember`, `recall`, `forget`, and `stats`"))
 
         let hostsText = try String(
             contentsOf: repoRoot.appendingPathComponent("Resources/docs/wax-mcp-hosts.md"),

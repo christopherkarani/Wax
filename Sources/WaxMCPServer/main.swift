@@ -202,7 +202,15 @@ struct WaxMCPServerCommand: ParsableCommand {
             var runError: Error?
             do {
                 let transport = GracefulStdioTransport()
-                try await server.start(transport: transport)
+                let launchEnvironment = ProcessInfo.processInfo.environment
+                try await server.start(transport: transport) { clientInfo, _ in
+                    MCPStdioHostConversation.adopt(
+                        connectionKey: connectionKey,
+                        clientName: clientInfo.name,
+                        clientVersion: clientInfo.version,
+                        environment: launchEnvironment
+                    )
+                }
                 await server.waitUntilCompleted()
             } catch {
                 runError = error

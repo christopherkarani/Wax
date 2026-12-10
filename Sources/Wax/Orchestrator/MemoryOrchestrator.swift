@@ -669,7 +669,8 @@ package actor MemoryOrchestrator {
         project: String? = nil,
         pendingTasks: [String] = [],
         sessionId: UUID? = nil,
-        commit: Bool = true
+        commit: Bool = true,
+        extraMetadata: [String: String] = [:]
     ) async throws -> UInt64 {
         try beginWrite()
         defer { endWrite() }
@@ -679,7 +680,8 @@ package actor MemoryOrchestrator {
                 project: project,
                 pendingTasks: pendingTasks,
                 sessionId: sessionId,
-                commit: commit
+                commit: commit,
+                extraMetadata: extraMetadata
             )
         }
     }
@@ -689,7 +691,8 @@ package actor MemoryOrchestrator {
         project: String?,
         pendingTasks: [String],
         sessionId: UUID?,
-        commit: Bool
+        commit: Bool,
+        extraMetadata: [String: String] = [:]
     ) async throws -> UInt64 {
         let pending = pendingTasks
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -709,6 +712,11 @@ package actor MemoryOrchestrator {
         let searchText = ([content] + pending).joined(separator: "\n")
 
         var metadata = Metadata()
+        // Caller provenance (e.g. `wax.host`) first, so the reserved handoff
+        // keys below always win.
+        for (key, value) in extraMetadata {
+            metadata.entries[key] = value
+        }
         metadata.entries["kind"] = "handoff"
         metadata.entries[MemoryMetadataKeys.type] = MemoryType.handoff.rawValue
         metadata.entries[MemoryMetadataKeys.durability] = MemoryDurability.ephemeral.rawValue

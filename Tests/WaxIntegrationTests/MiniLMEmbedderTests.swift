@@ -153,6 +153,16 @@ func miniLMEmbedderPrewarmDoesNotThrow() async throws {
 /// Concurrent batch embedding keeps the prediction queue busy back to back. Before the
 /// queue drained its autorelease pool per work item, CoreML outputs piled up (~17 MB per
 /// 1,000 embeds) until IOSurface allocation failed and CoreML raised an uncaught NSException.
+///
+/// A leak grows with every embed, so the bound is on the second half of the run. On CI the
+/// footprint steps up once, by 30 to 60 MB, at some point in the first few hundred embeds
+/// after warm-up and then stays flat (for example +54.2 MB over embeds 1-768, then -3.6 MB
+/// over 769-1,536). The old leak added ~13 MB to each half. The test prints both halves and
+/// their in-flight peaks.
+///
+/// It measures the whole process's footprint, so other tests running in the same process
+/// count against it. The gate skips it from the parallel MiniLM run and runs it alone
+/// (`production_readiness_gates.sh`, `MINILM_FOOTPRINT_TEST`).
 @available(macOS 15.0, iOS 18.0, *)
 @Test(.disabled(
     if: ProcessInfo.processInfo.environment["WAX_TEST_MINILM"] != "1",
@@ -176,10 +186,63 @@ func miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches() async throws {
     }
 
     try await embedRounds(4) // warm up: 512 embeds
-    let before = physicalFootprintMB()
-    try await embedRounds(12) // 1,536 embeds; the leak added ~26 MB here
-    let growth = physicalFootprintMB() - before
-    #expect(growth < 10, "footprint grew \(growth) MB over 1,536 concurrent batch embeds")
+    let start = settledFootprintMB()
+    let firstPeak = try await peakFootprintMB { try await embedRounds(6) }
+    let middle = settledFootprintMB()
+    let secondPeak = try await peakFootprintMB { try await embedRounds(6) } // 1,536 embeds in all
+    let end = settledFootprintMB()
+
+    let report = String(
+        format: "MiniLM footprint: start %.1f MB; embeds 1-768 +%.1f MB settled (peak +%.1f); "
+            + "embeds 769-1,536 +%.1f MB settled (peak +%.1f)",
+        start, middle - start, firstPeak - start, end - middle, secondPeak - middle
+    )
+    print(report)
+    // Steady state: the old leak added ~13 MB per 768 embeds.
+    #expect(end - middle < 5, "still growing after the first 768 embeds. \(report)")
+    // The one-off step has measured 30 to 60 MB. Far more than that is a regression too.
+    #expect(end - start < 128, "\(report)")
+}
+
+/// Footprint after asking malloc to return free pages, so freed-but-cached memory is not
+/// counted as growth. Live allocations, which is what a leak is, still count.
+private func settledFootprintMB() -> Double {
+    _ = malloc_zone_pressure_relief(nil, 0)
+    return physicalFootprintMB()
+}
+
+/// The highest footprint seen while `body` runs, sampled every 200 ms.
+private func peakFootprintMB(_ body: () async throws -> Void) async throws -> Double {
+    let peak = PeakFootprint()
+    peak.record()
+    let sampler = Task.detached {
+        while !Task.isCancelled {
+            peak.record()
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+    defer { sampler.cancel() }
+    try await body()
+    peak.record()
+    return peak.value
+}
+
+private final class PeakFootprint: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak = 0.0
+
+    func record() {
+        let sample = physicalFootprintMB()
+        lock.lock()
+        peak = max(peak, sample)
+        lock.unlock()
+    }
+
+    var value: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return peak
+    }
 }
 
 private func physicalFootprintMB() -> Double {

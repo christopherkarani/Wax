@@ -21,7 +21,7 @@ npx -y waxmcp@latest mcp serve
 
 This starts a WAX MCP server over stdio against `~/.wax/memory.wax`. Register
 that command as an MCP server in your agent host and it gets the daily tool set:
-`remember`, `recall`, `stats`. Set `WAX_MCP_TOOLS=legacy` for the previous
+`remember`, `recall`, `forget`, `stats`. Set `WAX_MCP_TOOLS=legacy` for the previous
 eight-tool playbook. Set `WAX_MCP_TOOLS=full` for the rest.
 
 Running more than one agent at a time? Start exactly one HTTP server and point
@@ -112,7 +112,16 @@ project recall is a miss. Global is not an authorization boundary.
 
 ### Claude Code
 
-From a Wax checkout, `wax-cli` is the registrar:
+Install the Claude Code plugin: MCP server, SessionStart prime, and this
+package's `wax-mcp` skill in one step. It runs the runtime `waxmcp install`
+staged, or stages this package's pinned runtime on first session.
+
+```bash
+claude plugin marketplace add christopherkarani/Wax --sparse .claude-plugin Resources/claude-plugin
+claude plugin install wax@wax-plugins
+```
+
+Without the plugin, from a Wax checkout, `wax-cli` is the registrar:
 
 ```bash
 swift run --traits MCPServer wax-cli mcp install --scope user
@@ -120,11 +129,11 @@ swift run --traits MCPServer wax-cli mcp install --scope user
 
 That command stages the runtime under `~/.local/share/waxmcp`, registers the
 server with Claude Code via `claude mcp add`, stages the operator skill to
-`~/.local/share/waxmcp/skills/wax-mcp`, and runs `claude install-skill` when
-available. If skill auto-install did not run:
+`~/.local/share/waxmcp/skills/wax-mcp`, and copies it into
+`~/.claude/skills/wax-mcp` when no skill is there yet. To copy it yourself:
 
 ```bash
-claude install-skill ~/.local/share/waxmcp/skills/wax-mcp
+mkdir -p ~/.claude/skills && cp -R ~/.local/share/waxmcp/skills/wax-mcp ~/.claude/skills/
 ```
 
 If you already run the shared HTTP server, register the URL instead of stdio.
@@ -157,6 +166,7 @@ point `WAX_MCP_BIN` / `WAX_CLI_BIN` at the binary.
 | `npx -y waxmcp@latest task-state-migrate --direct-store --store-path ~/.wax/memory.wax --destination-path /tmp/repaired.wax --dry-run` | Report and repair legacy durable `task_state` frames into a distinct, complete store copy |
 | `npx -y waxmcp@latest install` | Stage runtime, skill, Hermes provider copy, checksum manifest, and `bin/start-wax-mcp-http.sh` (does not write a LaunchAgent) |
 | `npx -y waxmcp@latest install --wire-hooks` | Also merge Wax host hooks (SessionStart prime) into claude/codex/grok configs; `--dry-run` previews the merge without writing |
+| `wax-cli mcp wire-hooks --host claude --config ~/.claude/settings.json --with-capture` | Also capture Claude Code sessions with zero LLM calls (tool use, last reply, compaction summary) and save a handoff on SessionEnd |
 | `npx -y waxmcp@latest install-hermes-plugin` | Reuse or restage that runtime and copy the native provider to `$HERMES_HOME/plugins/wax-memory` |
 | `npx -y waxmcp@latest install-openclaw-plugin` | Print OpenClaw plugin install steps |
 | `npx -y waxmcp@latest install-all-plugins` | Install bundled host plugins (still set `memory.provider: wax-memory`; never `plugins.enabled`) |

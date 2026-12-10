@@ -11,6 +11,23 @@ struct MCPInstallHostsTests {
         #expect(try MCPInstallHosts.parseSpec(" Cursor ") == .only([.cursor]))
     }
 
+    @Test func claudeSkillsDirectoryFollowsClaudeConfigDir() {
+        #expect(
+            ClaudeSetup.skillsDirectory(environment: ["HOME": "/Users/probe"]).path
+                == "/Users/probe/.claude/skills"
+        )
+        #expect(
+            ClaudeSetup.skillsDirectory(
+                environment: ["HOME": "/Users/probe", "CLAUDE_CONFIG_DIR": "/tmp/claude-config"]
+            ).path == "/tmp/claude-config/skills"
+        )
+        #expect(
+            ClaudeSetup.skillsDirectory(
+                environment: ["HOME": "/Users/probe", "CLAUDE_CONFIG_DIR": ""]
+            ).path == "/Users/probe/.claude/skills"
+        )
+    }
+
     @Test func parseSpecRejectsUnknownAndEmpty() {
         #expect(throws: InstallHostError.unknownHost("vim")) {
             try MCPInstallHosts.parseSpec("claude,vim")

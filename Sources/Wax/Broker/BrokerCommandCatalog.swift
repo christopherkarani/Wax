@@ -24,7 +24,7 @@ package enum BrokerCommandCatalog {
         package var toolNames: [String] {
             switch self {
             case .daily:
-                return ["remember", "recall", "stats"]
+                return ["remember", "recall", "forget", "stats"]
             case .legacy:
                 return [
                     "session_open",
@@ -317,7 +317,31 @@ package enum BrokerCommandCatalog {
                     description: "Checkout honesty. intent (default for decision/constraint) is not shipped on this tree. landed only when the named type exists on this HEAD.",
                     enumValues: ["intent", "landed"]
                 ),
+                Argument(
+                    "supersedes", .string,
+                    description: "Optional durable memory_id (from recall) that this memory corrects or replaces. The old memory leaves recall once this one commits. Durable writes only; locked memories are refused.",
+                    maxLength: BrokerLimits.maxMemoryIDBytes
+                ),
                 cwd,
+                Argument(
+                    "files", .stringArray,
+                    description: "Optional file paths this memory is about (repo-relative or absolute). recall(file:) and the Read hook surface it when that file is opened."
+                ),
+                Argument(
+                    "host", .string,
+                    description: "Optional writer label stored as provenance (claude-code, codex, cursor). The MCP server fills it from the client name."
+                ),
+            ]
+        ),
+        Entry(
+            canonicalName: "forget",
+            summary: "Retire one durable memory by memory_id when it is wrong, obsolete, or the user asks to forget it. Every agent sharing this store stops seeing it in recall and search. To replace it with a corrected version, call remember with supersedes instead. Locked memories are refused.",
+            arguments: [
+                Argument(
+                    "memory_id", .string, required: true,
+                    description: "Durable memory_id from recall or remember, e.g. durable:42.",
+                    maxLength: BrokerLimits.maxMemoryIDBytes
+                ),
             ]
         ),
         Entry(
@@ -346,9 +370,22 @@ package enum BrokerCommandCatalog {
         ),
         Entry(
             canonicalName: "recall",
-            summary: "Preferred read path: assemble RAG context for a query. Omit mode unless you need an override. Default scope is the current project after project/repo resolution; pass scope=global only for intentional cross-project retrieval. Optional session_id resolves project identity; the working lane joins only with scope=session or include_working=true.",
+            summary: "Preferred read path: assemble RAG context for a query. Omit mode unless you need an override. Default scope is the current project after project/repo resolution; pass scope=global only for intentional cross-project retrieval. Optional session_id resolves project identity; the working lane joins only with scope=session or include_working=true. format=index returns one short line per hit; pass ids to read full text, or file to list memories about a file.",
             arguments: [
-                Argument("query", .string, required: true, description: "Recall query text."),
+                Argument("query", .string, description: "Recall query text. Required unless ids or file is set."),
+                Argument(
+                    "format", .string,
+                    description: "full (default) returns hit text. index returns one short line per hit (id, type, age, writer, summary) for scanning; then pass ids for the ones you need.",
+                    enumValues: RecallFormat.allCases.map(\.rawValue)
+                ),
+                Argument(
+                    "ids", .stringArray,
+                    description: "Memory ids from an earlier recall result. Returns their full text; query is not needed."
+                ),
+                Argument(
+                    "file", .string,
+                    description: "File path. Returns memories tagged with that file (remember files), newest first; query is not needed."
+                ),
                 Argument(
                     "limit", .integer,
                     description: "Max context items to include. Default: 5.",
@@ -588,6 +625,7 @@ package enum BrokerCommandCatalog {
                 Argument("session_id", .string, description: "Optional session UUID to scope this handoff explicitly."),
                 Argument("project", .string, description: "Optional project scope."),
                 pendingTasks,
+                Argument("metadata", .metadataMap, description: "Optional provenance metadata (for example wax.host). Reserved handoff keys are ignored."),
             ]
         ),
         Entry(
@@ -866,6 +904,7 @@ package enum BrokerCommandCatalog {
             row("memory_get"),
             row("remember"),
             row("recall"),
+            row("forget"),
             row("search"),
             row("session_synthesize"),
             row("memory_promote"),

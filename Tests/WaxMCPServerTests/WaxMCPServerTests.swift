@@ -637,6 +637,7 @@ func toolsListContainsExpectedTools() {
     let expected: Set<String> = [
         "remember",
         "recall",
+        "forget",
         "stats",
     ]
     let names = Set(
@@ -648,6 +649,7 @@ func toolsListContainsExpectedTools() {
     #expect(MCPToolProfile.dailyNames == [
         "remember",
         "recall",
+        "forget",
         "stats",
     ])
     #expect(MCPToolProfile.legacyNames == [
@@ -669,7 +671,7 @@ func toolsListContainsExpectedTools() {
         ToolSchemas.tools(structuredMemoryEnabled: true, profile: .legacy).map(\.name)
             == MCPToolProfile.legacyNames
     )
-    #expect(names.count == 3)
+    #expect(names.count == 4)
     #expect(!names.contains("session_open"))
     #expect(!names.contains("memory_get"))
     #expect(!names.contains("memory_append"))
@@ -742,6 +744,7 @@ func toolsListFullProfileContainsAliases() {
     #expect(names.contains("fact_retract"))
     #expect(names.contains("facts_query"))
     #expect(names.contains("entity_resolve"))
+    #expect(names.contains("forget"))
     #expect(names.count == ToolSchemas.allPublishedTools.count)
 }
 
@@ -915,7 +918,9 @@ func toolSchemaRegression() {
         ("memory_search", ToolSchemas.waxMemorySearch, true),
         ("memory_get", ToolSchemas.waxMemoryGet, true),
         ("remember", ToolSchemas.waxRemember, true),
-        ("recall", ToolSchemas.waxRecall, true),
+        // recall requires query only when ids/file are absent; decode enforces
+        // that, so the schema lists no required field (checked below).
+        ("recall", ToolSchemas.waxRecall, false),
         ("search", ToolSchemas.waxSearch, true),
         ("session_synthesize", ToolSchemas.waxSessionSynthesize, false),
         ("memory_promote", ToolSchemas.waxMemoryPromote, false),
@@ -940,6 +945,7 @@ func toolSchemaRegression() {
         ("fact_retract", ToolSchemas.waxFactRetract, true),
         ("facts_query", ToolSchemas.waxFactsQuery, false),
         ("entity_resolve", ToolSchemas.waxEntityResolve, true),
+        ("forget", ToolSchemas.waxForget, true),
     ]
     for (toolName, schema, requiresNonEmptyFields) in schemas {
         guard let obj = schema.objectValue else {
@@ -959,6 +965,11 @@ func toolSchemaRegression() {
         } else {
             Issue.record("Schema for '\(toolName)' is missing 'required' array")
         }
+    }
+
+    let recallProperties = ToolSchemas.waxRecall.objectValue?["properties"]?.objectValue ?? [:]
+    for key in ["query", "ids", "file"] {
+        #expect(recallProperties[key] != nil, "recall schema must advertise \(key)")
     }
 
     for tool in ToolSchemas.tools(structuredMemoryEnabled: true, profile: .daily) {
@@ -8197,6 +8208,7 @@ struct WaxMCPProcessTests {
         let expected: Set<String> = [
             "remember",
             "recall",
+            "forget",
             "stats",
         ]
         #expect(names == expected)

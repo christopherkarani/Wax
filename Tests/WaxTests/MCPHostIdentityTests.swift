@@ -240,3 +240,23 @@ func stickyAttributionPersistsLastResolvedPerTransportKey() {
     MCPStickyAttributionRegistry.shared.remove(for: "sticky-a")
     #expect(MCPStickyAttributionRegistry.shared.current(for: "sticky-a") == nil)
 }
+
+@Test
+func claudeCodeStdioEnvironmentYieldsTrustedHostConversation() {
+    let environment = ["CLAUDE_CODE_SESSION_ID": " 0f8e-session "]
+    let key = MCPHostConversationEnvironment.hostConversation(
+        clientName: "claude-code",
+        environment: environment
+    )
+    #expect(key?.wireConversationID == "claude:0f8e-session")
+}
+
+@Test
+func hostConversationEnvironmentRequiresClaudeCodeClient() {
+    let environment = ["CLAUDE_CODE_SESSION_ID": "abc"]
+    // A different host launched from Claude Code's shell inherits the variable.
+    #expect(MCPHostConversationEnvironment.hostConversation(clientName: "codex-mcp-client", environment: environment) == nil)
+    #expect(MCPHostConversationEnvironment.hostConversation(clientName: nil, environment: environment) == nil)
+    #expect(MCPHostConversationEnvironment.hostConversation(clientName: "claude-code", environment: [:]) == nil)
+    #expect(MCPHostConversationEnvironment.hostConversation(clientName: "claude-code", environment: ["CLAUDE_CODE_SESSION_ID": "  "]) == nil)
+}
