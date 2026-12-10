@@ -1,0 +1,313 @@
+import Foundation
+import Wax
+import WaxCore
+
+/// Per-session record of the memory lines a hook already injected, so a
+/// prompt prefetch does not repeat what SessionStart or an earlier prompt in
+/// the same host session already put in context.
+///
+/// Stores only short hashes of normalized memory text, never the text
+/// itself. Best-effort: every read or write failure degrades to "nothing
+/// seen yet" and the hook keeps working.
+struct HookPrimeSeenStore: Sendable {
+    /// Keys kept per session; older keys roll off first.
+    static let maxKeys = 256
+    /// Session files untouched this long are pruned on the next SessionStart.
+    static let staleAfterSeconds: TimeInterval = 7 * 24 * 60 * 60
+    /// Normalized characters a key covers. Rendered items can be token-truncated,
+    /// so the key covers a stable prefix rather than the full text.
+    static let keyPrefixCharacters = 80
+
+    var directory: URL
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    /// `hook-prime/` next to the broker session root for `storePath`, so a
+    /// custom store keeps its own state beside its own sessions.
+    init(storePath: String, environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let sessionRoot = AgentBrokerPathing.resolveSessionRootPath(
+            storePath: storePath,
+            environment: environment
+        )
+        self.directory = URL(fileURLWithPath: sessionRoot, isDirectory: true)
+            .deletingLastPathComponent()
+            .appendingPathComponent("hook-prime", isDirectory: true)
+    }
+
+    /// Stable key for a memory line: hash of its lowercased,
+    /// whitespace-collapsed prefix.
+    static func key(forText text: String) -> String {
+        let collapsed = text
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        let prefix = String(collapsed.prefix(keyPrefixCharacters))
+        return String(SHA256Checksum.digest(Data(prefix.utf8)).hexString.prefix(24))
+    }
+
+    func fileURL(storePath: String, host: String, sessionID: String) -> URL {
+        let identity = "\(storePath)|\(host.lowercased())|\(sessionID)"
+        let digest = SHA256Checksum.digest(Data(identity.utf8)).hexString
+        return directory.appendingPathComponent("\(digest.prefix(32)).json", isDirectory: false)
+    }
+
+    func load(storePath: String, host: String, sessionID: String) -> Set<String> {
+        let url = fileURL(storePath: storePath, host: host, sessionID: sessionID)
+        guard let data = try? Data(contentsOf: url),
+              let keys = try? JSONDecoder().decode([String].self, from: data)
+        else {
+            return []
+        }
+        return Set(keys)
+    }
+
+    /// Start the session's record over with `keys` (SessionStart: startup,
+    /// resume, clear, compact). After a clear or compaction the earlier lines
+    /// are no longer in context, so they may be injected again.
+    func replace(keys: [String], storePath: String, host: String, sessionID: String) {
+        let url = fileURL(storePath: storePath, host: host, sessionID: sessionID)
+        write(Self.deduplicated(keys), to: url)
+        pruneStale(keeping: url)
+    }
+
+    /// Add `keys` to the session's record (UserPromptSubmit).
+    func append(keys: [String], storePath: String, host: String, sessionID: String) {
+        let url = fileURL(storePath: storePath, host: host, sessionID: sessionID)
+        var existing: [String] = []
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            existing = decoded
+        }
+        write(Self.deduplicated(existing + keys), to: url)
+    }
+
+    private static func deduplicated(_ keys: [String]) -> [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for key in keys where seen.insert(key).inserted {
+            ordered.append(key)
+        }
+        return Array(ordered.suffix(maxKeys))
+    }
+
+    private func write(_ keys: [String], to url: URL) {
+        let fileManager = FileManager.default
+        do {
+            try fileManager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let data = try JSONEncoder().encode(keys)
+            try data.write(to: url, options: [.atomic])
+            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            // Best-effort: a missing record only means a possible repeat.
+        }
+    }
+
+    private func pruneStale(keeping current: URL, now: Date = Date()) {
+        let fileManager = FileManager.default
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        for entry in entries where entry.pathExtension == "json" && entry.lastPathComponent != current.lastPathComponent {
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let modified, now.timeIntervalSince(modified) > Self.staleAfterSeconds {
+                try? fileManager.removeItem(at: entry)
+            }
+        }
+    }
+}
+
+/// Builds the recall query for a prompt-scoped prefetch from the text the
+/// user submitted.
+enum PromptPrefetchQuery {
+    /// Prompts shorter than this ("ok", "go on", "yes") carry no topic.
+    static let minimumCharacters = 12
+    /// Recall only needs the gist; long pastes are cut to this prefix.
+    static let maximumCharacters = 512
+
+    /// Nil when the prompt should not trigger recall: too short, or a slash
+    /// command (`/compact`, `/clear`, a skill), which is not a topic.
+    static func make(from prompt: String) -> String? {
+        let lines = prompt
+            .split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
+            .filter { line in
+                // Claude Code wraps pasted text in marker lines; they are not topic words.
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return !trimmed.hasPrefix("<pasted_content") && !trimmed.hasPrefix("</pasted_content")
+            }
+        let collapsed = lines
+            .joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard collapsed.count >= minimumCharacters, !collapsed.hasPrefix("/") else {
+            return nil
+        }
+        return String(collapsed.prefix(maximumCharacters))
+    }
+}
+
+extension MCPPrimeRunner {
+    /// Probe deadline for a prompt prefetch. The hook blocks the user's
+    /// prompt, so it gets one short attempt and no retry.
+    static let promptPrefetchTimeoutSeconds: TimeInterval = 2
+    /// Lines a single prompt can add.
+    static let promptPrefetchMaxItems = 3
+    /// Rendered budget for a prompt prefetch (the session prime gets 800).
+    static let promptPrefetchMaxTokens = 600
+    /// Hook event a prompt prefetch answers.
+    static let promptPrefetchEventName = HostHookInstallPolicy.promptPrefetchEventName
+
+    struct PromptRequest: Sendable {
+        var host: String
+        var cwd: String
+        var prompt: String
+        var sessionID: String
+        var format: MCPPrimeAssembly.Format
+        var timeoutSeconds: TimeInterval = MCPPrimeRunner.promptPrefetchTimeoutSeconds
+        var storePath: String
+        var noEmbedder: Bool
+        var embedderChoice: String
+        var configuration: AgentBrokerConfiguration? = nil
+        var seenStore: HookPrimeSeenStore? = nil
+        var probe: (@Sendable (AgentBrokerRequest, AgentBrokerConfiguration, TimeInterval) throws -> AgentBrokerResponse?)? = nil
+    }
+
+    /// Prompt-scoped recall for a `UserPromptSubmit` hook.
+    ///
+    /// Recalls project memory with the submitted prompt as the query, drops
+    /// lines already injected in this host session, and renders at most
+    /// `promptPrefetchMaxItems` new ones. Prints nothing on a miss, a
+    /// failed probe, or when every hit was already injected: unlike the
+    /// session prime, a per-prompt hook must not repeat a failure line on
+    /// every turn. Read-only; never opens a session or starts a broker.
+    static func runPromptPrefetch(_ request: PromptRequest) -> MCPPrimeOutcome {
+        let silent = MCPPrimeOutcome(exitCode: 0, stdout: "", stderr: "")
+        guard let query = PromptPrefetchQuery.make(from: request.prompt) else {
+            return silent
+        }
+        let attribution = MCPProjectAttributionResolver.resolve(
+            explicitProject: nil,
+            explicitRepo: nil,
+            advertisedCWD: request.cwd,
+            mcpRoots: []
+        )
+        guard attribution.isResolved else {
+            return silent
+        }
+
+        let configuration: AgentBrokerConfiguration
+        do {
+            configuration = try request.configuration ?? AgentBrokerCLI.configuration(
+                storePath: request.storePath,
+                embedderChoice: request.embedderChoice,
+                noEmbedder: request.noEmbedder,
+                requireVector: false,
+                embedderTuning: .fromEnvironment()
+            )
+        } catch {
+            return silent
+        }
+        let probe = request.probe ?? { req, config, timeout in
+            try AgentBrokerClient.probe(
+                request: req,
+                configuration: config,
+                timeoutSeconds: timeout
+            )
+        }
+
+        let recall = AgentBrokerRequest(
+            command: "recall",
+            arguments: [
+                // No mode: the broker's default hybrid ranking suits a
+                // natural-language prompt better than the prime's text mode.
+                "query": .string(query),
+                "limit": .from(8),
+                "scope": .string("project"),
+                "cwd": .string(request.cwd),
+                "project": .from(attribution.project),
+                "repo": .from(attribution.repo),
+                "memory_types": .array([
+                    .string(MemoryType.lesson.rawValue),
+                    .string(MemoryType.fact.rawValue),
+                    .string(MemoryType.decision.rawValue),
+                    .string(MemoryType.constraint.rawValue),
+                    .string(MemoryType.note.rawValue),
+                ]),
+            ]
+        )
+        let response: AgentBrokerResponse?
+        do {
+            response = try probe(recall, configuration, max(0.05, request.timeoutSeconds))
+        } catch {
+            return silent
+        }
+        guard let response, response.error == nil, let payload = response.payload else {
+            return silent
+        }
+        let parsed = MCPPrimeAssembly.candidates(fromRecall: payload)
+        guard !parsed.projectMiss else {
+            return silent
+        }
+
+        let sessionID = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seenStore = request.seenStore ?? HookPrimeSeenStore(storePath: configuration.storePath)
+        let seen: Set<String> = sessionID.isEmpty
+            ? []
+            : seenStore.load(storePath: configuration.storePath, host: request.host, sessionID: sessionID)
+        let fresh = parsed.items.enumerated()
+            .filter { !seen.contains(HookPrimeSeenStore.key(forText: MCPPrimeAssembly.sanitize($0.element.text))) }
+            // Most relevant first; broker order breaks ties.
+            .sorted { lhs, rhs in
+                if lhs.element.score != rhs.element.score { return lhs.element.score > rhs.element.score }
+                return lhs.offset < rhs.offset
+            }
+            .map { $0.element }
+        guard !fresh.isEmpty else {
+            return silent
+        }
+
+        let envelope = MCPPrimeAssembly.assemble(
+            MCPPrimeAssembly.Input(
+                host: request.host,
+                includePerson: false,
+                projectMiss: false,
+                project: attribution.project,
+                repo: attribution.repo,
+                personCandidates: [],
+                projectCandidates: Array(fresh.prefix(promptPrefetchMaxItems)),
+                handoff: nil
+            ),
+            maxTokens: promptPrefetchMaxTokens
+        )
+        guard !envelope.projectItems.isEmpty, !envelope.hostContext.isEmpty else {
+            return silent
+        }
+        if !sessionID.isEmpty {
+            seenStore.append(
+                keys: envelope.projectItems.map { HookPrimeSeenStore.key(forText: $0.text) },
+                storePath: configuration.storePath,
+                host: request.host,
+                sessionID: sessionID
+            )
+        }
+        return MCPPrimeOutcome(
+            exitCode: 0,
+            stdout: MCPPrimeAssembly.render(
+                envelope,
+                format: request.format,
+                hookEventName: promptPrefetchEventName
+            ),
+            stderr: "",
+            injectedTexts: envelope.projectItems.map(\.text)
+        )
+    }
+}

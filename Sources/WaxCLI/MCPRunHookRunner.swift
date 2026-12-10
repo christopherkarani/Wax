@@ -5,6 +5,12 @@ struct HostHookStdinEvent: Equatable, Sendable {
     var eventName: String
     var conversationID: String
     var cwd: String
+    /// Submitted prompt text (`UserPromptSubmit`). Empty for other events.
+    var prompt: String = ""
+
+    var isPromptSubmit: Bool {
+        eventName.caseInsensitiveCompare(HostHookInstallPolicy.promptPrefetchEventName) == .orderedSame
+    }
 }
 
 enum HostHookStdinParser {
@@ -27,10 +33,12 @@ enum HostHookStdinParser {
             keys: ["session_id", "sessionId", "conversation_id", "conversationId"]
         )
         let cwd = firstString(in: object, keys: ["cwd", "workspace_root", "workspaceRoot"])
+        let prompt = firstString(in: object, keys: ["prompt", "user_prompt", "userPrompt"])
         return HostHookStdinEvent(
             eventName: eventName,
             conversationID: conversationID,
-            cwd: cwd
+            cwd: cwd,
+            prompt: prompt
         )
     }
 
@@ -131,16 +139,39 @@ enum MCPRunHookRunner {
         embedderChoice: String
     ) -> Outcome {
         let format = MCPHostRegistry.primeFormat(hostName: host)
+        if event.isPromptSubmit {
+            // Per-prompt: recall against what was asked, skip lines already
+            // in context, and stay silent on a miss or a failed probe.
+            let outcome = MCPPrimeRunner.runPromptPrefetch(
+                MCPPrimeRunner.PromptRequest(
+                    host: host,
+                    cwd: event.cwd,
+                    prompt: event.prompt,
+                    sessionID: event.conversationID,
+                    format: format,
+                    storePath: storePath,
+                    noEmbedder: noEmbedder,
+                    embedderChoice: embedderChoice
+                )
+            )
+            return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: "")
+        }
+        // Session start (startup, resume, clear, compact): the hook is the
+        // opt-in that wires prime, so it also carries the person lane
+        // (standing user_preference memories). Standalone `mcp prime`
+        // keeps it behind --include-person.
         let outcome = MCPPrimeRunner.run(
             MCPPrimeRunner.Request(
                 host: host,
                 cwd: event.cwd,
-                includePerson: false,
+                includePerson: true,
                 format: format,
                 timeoutSeconds: MCPPrimeRunner.defaultTimeoutSeconds,
                 storePath: storePath,
                 noEmbedder: noEmbedder,
-                embedderChoice: embedderChoice
+                embedderChoice: embedderChoice,
+                hookEventName: event.eventName.isEmpty ? nil : event.eventName,
+                seenSessionID: event.conversationID
             )
         )
         return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: "")

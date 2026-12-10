@@ -319,14 +319,46 @@ package enum MCPPrimeAssembly {
         return result
     }
 
-    package static func render(_ envelope: Envelope, format: Format) -> String {
+    /// Hook event the session-start prime answers by default.
+    package static let sessionStartEventName = "SessionStart"
+
+    /// Events whose `hookSpecificOutput.hookEventName` Claude Code accepts
+    /// with `additionalContext`. Claude Code requires the name to match the
+    /// event that fired, so a prime wired on `UserPromptSubmit` must not
+    /// answer as `SessionStart`.
+    package static let claudeContextEventNames: [String] = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "SubagentStart",
+    ]
+
+    /// `hookEventName` to report for `format`. Claude echoes the event that
+    /// fired (falling back to SessionStart for unknown names); muse keeps
+    /// SessionStart, the shape verified live on that host.
+    package static func renderedHookEventName(format: Format, eventName: String?) -> String {
+        guard format == .claude,
+              let trimmed = eventName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let match = claudeContextEventNames.first(where: {
+                  $0.caseInsensitiveCompare(trimmed) == .orderedSame
+              })
+        else {
+            return sessionStartEventName
+        }
+        return match
+    }
+
+    package static func render(
+        _ envelope: Envelope,
+        format: Format,
+        hookEventName: String? = nil
+    ) -> String {
         switch format {
         case .json:
             return envelope.renderedJSON
         case .claude, .muse:
             return hostJSON([
                 "hookSpecificOutput": [
-                    "hookEventName": "SessionStart",
+                    "hookEventName": renderedHookEventName(format: format, eventName: hookEventName),
                     "additionalContext": envelope.hostContext,
                 ] as [String: Any],
             ])
