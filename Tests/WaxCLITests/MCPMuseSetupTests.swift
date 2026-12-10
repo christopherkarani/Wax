@@ -46,9 +46,8 @@ struct MCPMuseSetupTests {
             name: "wax",
             serverPath: "/opt/waxmcp/wax-mcp",
             storePath: "/Users/probe/.wax/memory.wax",
-            env: [("WAX_MCP_FEATURE_LICENSE", "0")],
-            noEmbedder: true,
-            featureLicense: false
+            env: [("WAX_MCP_FEATURE_STRUCTURED_MEMORY", "1")],
+            noEmbedder: true
         )
         #expect(entry.command == "/opt/waxmcp/wax-mcp")
         #expect(entry.args == ["--store-path", "/Users/probe/.wax/memory.wax", "--no-embedder"])
@@ -111,8 +110,7 @@ struct MCPMuseSetupTests {
                 serverPath: "/old/path/wax-mcp",
                 storePath: "/old/store.wax",
                 env: [],
-                noEmbedder: false,
-                featureLicense: false
+                noEmbedder: false
             )
             _ = try MuseSetup.merge(entry: stale, at: settings)
             let result = try MuseSetup.merge(entry: sampleEntry(), at: settings)
@@ -181,9 +179,8 @@ private func sampleEntry() -> MuseSetup.ServerEntry {
         name: "wax",
         serverPath: "/opt/waxmcp/wax-mcp",
         storePath: "/Users/probe/.wax/memory.wax",
-        env: [("WAX_MCP_FEATURE_LICENSE", "0")],
-        noEmbedder: false,
-        featureLicense: false
+        env: [("WAX_MCP_FEATURE_STRUCTURED_MEMORY", "1")],
+        noEmbedder: false
     )
 }
 

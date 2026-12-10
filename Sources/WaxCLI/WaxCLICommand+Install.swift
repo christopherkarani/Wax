@@ -22,14 +22,8 @@ extension WaxCLI.MCP {
         @Option(name: .customLong("store-path"), help: "Path to text memory store")
         var storePath = "~/.wax/memory.wax"
 
-        @Option(name: .customLong("license-key"), help: "Wax license key (optional)")
-        var licenseKey: String?
-
         @Flag(name: .customLong("no-embedder"), help: "Disable the embedder")
         var noEmbedder = false
-
-        @Flag(name: .customLong("feature-license"), help: "Enable license validation (default disabled)")
-        var featureLicense = false
 
         @Flag(name: .customLong("skip-build"), help: "Skip building wax-mcp before install")
         var skipBuild = false
@@ -79,12 +73,7 @@ extension WaxCLI.MCP {
             let resolvedCLI = try Pathing.resolveSelfExecutablePath()
             let bundledRuntime = Pathing.bundledRuntimeDirectory(forExecutablePath: resolvedCLI) != nil
             // One env list feeds every host so all registrations share the same server environment.
-            var mcpEnv: [(String, String)] = [
-                ("WAX_MCP_FEATURE_LICENSE", featureLicense ? "1" : "0")
-            ]
-            if let key = normalizedKey(licenseKey) ?? normalizedKey(ProcessInfo.processInfo.environment["WAX_LICENSE_KEY"]) {
-                mcpEnv.append(("WAX_LICENSE_KEY", key))
-            }
+            var mcpEnv: [(String, String)] = []
             let embedderTuning = embedderRuntime.resolvedTuning()
             for (key, value) in embedderTuning.environmentOverrides().sorted(by: { $0.key < $1.key }) {
                 mcpEnv.append((key, value))
@@ -134,8 +123,7 @@ extension WaxCLI.MCP {
                 serverPath: installRuntime.serverPath,
                 storePath: Pathing.expandPath(storePath),
                 env: mcpEnv,
-                noEmbedder: noEmbedder,
-                featureLicense: featureLicense
+                noEmbedder: noEmbedder
             )
             addArguments.append(contentsOf: ["--", serverEntry.command] + serverEntry.args)
 
@@ -158,7 +146,7 @@ extension WaxCLI.MCP {
                 if selected.contains(.claude) {
                     if claudePath != nil {
                         print("claude \(removeArguments.joined(separator: " "))")
-                        print("claude \(redactedArgumentsForDisplay(addArguments).joined(separator: " "))")
+                        print("claude \(addArguments.joined(separator: " "))")
                     } else {
                         print("# 'claude' not found; would skip Claude Code registration.")
                     }
@@ -178,7 +166,7 @@ extension WaxCLI.MCP {
                         print("# Would append [mcp_servers.\(name)] to \(configFile.path)")
                     } else {
                         print("# Would print the Codex snippet for \(configFile.path) (pass --write-toml-config to write it):")
-                        print(redactedCodexSnippet(for: serverEntry))
+                        print(CodexSetup.snippet(for: serverEntry))
                     }
                 }
                 if selected.contains(.grok) {
@@ -187,7 +175,7 @@ extension WaxCLI.MCP {
                         print("# Would append [mcp_servers.\(name)] to \(configFile.path)")
                     } else {
                         print("# Would print the Grok snippet for \(configFile.path) (pass --write-toml-config to write it):")
-                        print(redactedGrokSnippet(for: serverEntry))
+                        print(GrokSetup.snippet(for: serverEntry))
                     }
                 }
                 if selected.contains(.opencode) {
@@ -312,13 +300,13 @@ extension WaxCLI.MCP {
                         }
                     } catch {
                         print("Add this block to \(configFile.path) manually:")
-                        print(redactedCodexSnippet(for: serverEntry))
+                        print(CodexSetup.snippet(for: serverEntry))
                         try failHost("Codex", error)
                     }
                 } else {
                     handled = true
                     print("Codex uses \(configFile.path). Add this block (or re-run with --write-toml-config):")
-                    print(redactedCodexSnippet(for: serverEntry))
+                    print(CodexSetup.snippet(for: serverEntry))
                 }
             }
 
@@ -335,13 +323,13 @@ extension WaxCLI.MCP {
                         }
                     } catch {
                         print("Add this block to \(configFile.path) manually:")
-                        print(redactedGrokSnippet(for: serverEntry))
+                        print(GrokSetup.snippet(for: serverEntry))
                         try failHost("Grok", error)
                     }
                 } else {
                     handled = true
                     print("Grok uses \(configFile.path). Add this block (or re-run with --write-toml-config):")
-                    print(redactedGrokSnippet(for: serverEntry))
+                    print(GrokSetup.snippet(for: serverEntry))
                 }
             }
 
@@ -424,15 +412,6 @@ enum WaxMCPAgentPlaybook {
     static let claudePluginInstall =
         "claude plugin marketplace add christopherkarani/Wax --sparse .claude-plugin Resources/claude-plugin"
         + " && claude plugin install wax@wax-plugins"
-}
-
-private func redactedArgumentsForDisplay(_ arguments: [String]) -> [String] {
-    arguments.map { argument in
-        if argument.hasPrefix("WAX_LICENSE_KEY=") {
-            return "WAX_LICENSE_KEY=<redacted>"
-        }
-        return argument
-    }
 }
 
 private func printWaxMCPSkillGuidance(_ skillInstall: MCPSkillInstall, dryRun: Bool) {
@@ -573,24 +552,4 @@ private func installWaxMCPSkillForCodexIfPossible(skillInstall: MCPSkillInstall)
             "warning: Codex skill copy failed: \(error.localizedDescription); copy \(stagedPath) to \(target.path) manually."
         )
     }
-}
-
-private func redactedCodexSnippet(for entry: MuseSetup.ServerEntry) -> String {
-    CodexSetup.snippet(for: redactedSnippetEntry(entry))
-}
-
-private func redactedGrokSnippet(for entry: MuseSetup.ServerEntry) -> String {
-    GrokSetup.snippet(for: redactedSnippetEntry(entry))
-}
-
-private func redactedSnippetEntry(_ entry: MuseSetup.ServerEntry) -> MuseSetup.ServerEntry {
-    MuseSetup.ServerEntry(
-        name: entry.name,
-        command: entry.command,
-        args: entry.args,
-        env: entry.env.map { key, value in
-            key == "WAX_LICENSE_KEY" ? (key, "***") : (key, value)
-        },
-        mode: entry.mode
-    )
 }
