@@ -55,6 +55,20 @@ struct HostHookInstallPolicy: Equatable, Sendable {
     /// construction and stale-hook detection so the two cannot drift.
     static let promptPrefetchEventName = "UserPromptSubmit"
 
+    /// Host-side timeout for the session-start prime. Hosts cancel a hook at
+    /// its timeout and discard its output, so it must outlast the prime's own
+    /// probe deadline (`MCPPrimeRunner.defaultTimeoutSeconds`) plus process
+    /// start. A down broker still fails fast: prime never starts one.
+    static let primeTimeoutSeconds = 12
+
+    /// Host-side timeout for the prompt prefetch. It blocks the user's
+    /// prompt, so its probe gets `MCPPrimeRunner.promptPrefetchTimeoutSeconds`
+    /// and this leaves room for process start.
+    static let promptPrefetchTimeoutSeconds = 4
+
+    /// Host-side timeout for the checkpoint hook (probe deadline 1.5s).
+    static let checkpointTimeoutSeconds = 2
+
     static let `default` = HostHookInstallPolicy()
 }
 
@@ -202,7 +216,7 @@ enum HostHookInstaller {
                     role: .prime,
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .prime),
                     matcher: matcher,
-                    timeoutSeconds: 2,
+                    timeoutSeconds: HostHookInstallPolicy.primeTimeoutSeconds,
                     requiresLiveInjectionProbe: registry.requiresLiveInjectionProbeForPrime && policy.requiresLiveInjectionProbe,
                     includeOwnershipMarker: includeOwnershipMarker
                 )
@@ -216,7 +230,7 @@ enum HostHookInstaller {
                     role: .prime,
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .prime),
                     matcher: nil,
-                    timeoutSeconds: 2,
+                    timeoutSeconds: HostHookInstallPolicy.promptPrefetchTimeoutSeconds,
                     requiresLiveInjectionProbe: false,
                     includeOwnershipMarker: includeOwnershipMarker
                 )
@@ -252,7 +266,7 @@ enum HostHookInstaller {
             // SessionEnd hooks share a 1.5s budget by default; a per-hook
             // timeout raises it, so give the handoff write room when capture
             // is on.
-            let checkpointTimeout = policy.enableCapture && host == .claude ? 5 : 2
+            let checkpointTimeout = policy.enableCapture && host == .claude ? 5 : HostHookInstallPolicy.checkpointTimeoutSeconds
             entries.append(
                 HostHookDesiredEntry(
                     eventName: endName,
@@ -262,7 +276,7 @@ enum HostHookInstaller {
                     timeoutSeconds: checkpointTimeout,
                     requiresLiveInjectionProbe: false,
                     includeOwnershipMarker: includeOwnershipMarker,
-                    updatesTimeout: checkpointTimeout != 2
+                    updatesTimeout: checkpointTimeout != HostHookInstallPolicy.checkpointTimeoutSeconds
                 )
             )
         }
