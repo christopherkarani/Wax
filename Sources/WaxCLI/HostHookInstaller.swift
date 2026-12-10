@@ -34,6 +34,8 @@ enum HostHookRole: String, Sendable {
     /// Zero-LLM capture: spools tool use, the last assistant message, and
     /// compaction summaries, then writes a handoff (claude only).
     case capture
+    /// Claude `PreToolUse` on `Read`: memories tagged with the file being read.
+    case fileContext = "file-context"
 }
 
 struct HostHookInstallPolicy: Equatable, Sendable {
@@ -68,6 +70,16 @@ struct HostHookInstallPolicy: Equatable, Sendable {
 
     /// Host-side timeout for the checkpoint hook (probe deadline 1.5s).
     static let checkpointTimeoutSeconds = 2
+
+    /// Also wire `PreToolUse` on `Read` so opening a file injects Wax
+    /// memories tagged with it (`remember(files:)`). Claude only; default off.
+    var enableFileContext: Bool = false
+
+    static let fileContextEventName = "PreToolUse"
+    static let fileContextMatcher = "Read"
+    /// Host timeout for the file-context hook. The runner's own deadline is
+    /// shorter, so the host never discards a late answer.
+    static let fileContextTimeoutSeconds = 3
 
     static let `default` = HostHookInstallPolicy()
 }
@@ -231,6 +243,20 @@ enum HostHookInstaller {
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .prime),
                     matcher: nil,
                     timeoutSeconds: HostHookInstallPolicy.promptPrefetchTimeoutSeconds,
+                    requiresLiveInjectionProbe: false,
+                    includeOwnershipMarker: includeOwnershipMarker
+                )
+            )
+        }
+
+        if host == .claude, policy.enableFileContext {
+            entries.append(
+                HostHookDesiredEntry(
+                    eventName: HostHookInstallPolicy.fileContextEventName,
+                    role: .fileContext,
+                    command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .fileContext),
+                    matcher: HostHookInstallPolicy.fileContextMatcher,
+                    timeoutSeconds: HostHookInstallPolicy.fileContextTimeoutSeconds,
                     requiresLiveInjectionProbe: false,
                     includeOwnershipMarker: includeOwnershipMarker
                 )

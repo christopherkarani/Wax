@@ -351,6 +351,9 @@ enum HostHookOwnership {
         if command.contains("--role capture") {
             return .capture
         }
+        if command.contains("--role file-context") {
+            return .fileContext
+        }
         return nil
     }
 

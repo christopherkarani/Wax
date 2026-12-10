@@ -391,7 +391,13 @@ package enum BrokerRecall {
         lines.append("Applied filters: \(parsedFilters.summary.debugJSONString)")
         for (index, hit) in result.hits.enumerated() {
             let kind = RecallPresent.itemKindLabel(hit.kind)
-            lines.append("\(index + 1). [\(kind)] frame=\(hit.frameID) score=\(String(format: "%.4f", hit.score)) \(hit.text)")
+            let provenance = RecallPresent.provenance(
+                metadata: hit.metadata,
+                createdAtMs: hit.timestampMs,
+                nowMs: nowMs
+            )
+            let by = provenance.isEmpty ? "" : " (\(provenance.joined(separator: " · ")))"
+            lines.append("\(index + 1). [\(kind)] frame=\(hit.frameID) score=\(String(format: "%.4f", hit.score))\(by) \(hit.text)")
         }
 
         let verbose: Bool
@@ -403,7 +409,10 @@ package enum BrokerRecall {
         }
         let staleFlags = RecallPresent.staleHints(for: result.hits)
         let results: [AgentBrokerValue] = result.hits.enumerated().map { index, hit in
-            RecallPresent.renderRecallHit(
+            if command.format == .index {
+                return RecallPresent.renderIndexHit(hit, nowMs: nowMs, staleHint: staleFlags[index])
+            }
+            return RecallPresent.renderRecallHit(
                 hit,
                 rank: index + 1,
                 verbose: verbose,
@@ -429,7 +438,7 @@ package enum BrokerRecall {
             "applied_filters": parsedFilters.summary,
             "results": .array(results),
             "collapsed": .from(result.collapsed),
-            "summary": .string(RecallPresent.summary(for: result.hits)),
+            "summary": .string(RecallPresent.summary(for: result.hits, nowMs: nowMs)),
             "display_text": .string(lines.joined(separator: "\n")),
         ]
         if let warning = AgentBrokerService.retrievalDowngradeWarning(result.diagnostics) {
@@ -437,6 +446,14 @@ package enum BrokerRecall {
         }
         if !verbose {
             payload = RecallPresent.slimCompactRecallEnvelope(payload)
+        }
+        if command.format == .index {
+            // Index lines already carry the summary; keep the payload small.
+            payload.removeValue(forKey: "summary")
+            payload["format"] = .string(RecallFormat.index.rawValue)
+            if !result.hits.isEmpty {
+                payload["next_action"] = .string(RecallPresent.indexNextAction)
+            }
         }
         if let scopeMissMessage = result.scopeMissMessage {
             payload["scope_miss_message"] = .string(scopeMissMessage)
