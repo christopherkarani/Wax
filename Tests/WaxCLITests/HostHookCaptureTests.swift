@@ -237,11 +237,13 @@ struct HostHookCaptureTests {
         #expect(!content.contains("`cmd 0`"))
     }
 
-    @Test func handoffAfterCompactionOnlyListsLaterActivity() throws {
+    @Test func handoffKeepsAllFilesButOnlyCommandsSinceCompaction() throws {
         let entries = [
             HostHookSpoolEntry(kind: .tool, tool: "Edit", path: "/repo/before.swift", atMs: 1),
+            HostHookSpoolEntry(kind: .tool, tool: "Bash", command: "old-cmd", atMs: 1),
             HostHookSpoolEntry(kind: .compact, text: "Summary so far.", atMs: 2),
             HostHookSpoolEntry(kind: .tool, tool: "Edit", path: "/repo/after.swift", atMs: 3),
+            HostHookSpoolEntry(kind: .tool, tool: "Bash", command: "new-cmd", atMs: 3),
         ]
         let content = try #require(HostHookHandoffBuilder.build(
             entries: entries,
@@ -250,7 +252,9 @@ struct HostHookCaptureTests {
             trigger: .sessionEnd(reason: "other")
         ))
         #expect(content.contains("after.swift"))
-        #expect(!content.contains("before.swift"))
+        #expect(content.contains("before.swift"))
+        #expect(content.contains("`new-cmd`"))
+        #expect(!content.contains("old-cmd"))
         #expect(content.contains("Summary so far."))
     }
 

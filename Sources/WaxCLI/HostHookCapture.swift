@@ -229,7 +229,9 @@ enum HostHookHandoffBuilder {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let baseCWD = cwd.isEmpty ? (entries.last { $0.cwd != nil }?.cwd ?? "") : cwd
 
-        let files = uniqueKeepingLast(activity.compactMap { entry -> String? in
+        // Files span the whole session (a compaction summary rarely names
+        // every path); commands only cover activity since the last compaction.
+        let files = uniqueKeepingLast(entries.compactMap { entry -> String? in
             guard entry.kind == .tool, let path = entry.path, !path.isEmpty else { return nil }
             return relative(path, to: baseCWD)
         })
