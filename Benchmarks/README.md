@@ -1,7 +1,8 @@
 # Wax memory benchmarks
 
 Reproducible retrieval, end-to-end QA, and systems benchmarks for Wax. Results and
-analysis: [Resources/docs/benchmarks/2026-11-06-memory-benchmarks.md](../Resources/docs/benchmarks/2026-11-06-memory-benchmarks.md).
+analysis: [Resources/docs/benchmarks/2026-11-06-memory-benchmarks.md](../Resources/docs/benchmarks/2026-11-06-memory-benchmarks.md);
+with a Claude Sonnet 5.5 reader: [2026-12-10-sonnet-reader.md](../Resources/docs/benchmarks/2026-12-10-sonnet-reader.md).
 
 This is a separate SwiftPM package so the benchmark harness never ships with Wax. It
 depends on the parent package with the `MiniLMEmbeddings`, `ArcticEmbeddings` and `E5Embeddings` traits.
