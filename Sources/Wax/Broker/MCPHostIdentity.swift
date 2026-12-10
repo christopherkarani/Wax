@@ -359,3 +359,36 @@ package final class MCPStickyAttributionRegistry: @unchecked Sendable {
         recency.append(transportKey)
     }
 }
+
+/// Host conversation keys a stdio MCP server can trust from its launch environment.
+package enum MCPHostConversationEnvironment {
+    /// Claude Code sets this on stdio MCP subprocesses (and hooks) to the session id.
+    package static let claudeSessionIDKey = "CLAUDE_CODE_SESSION_ID"
+    /// Namespace shared with the hook checkpoint (`--host claude`).
+    package static let claudeHostNamespace = "claude"
+
+    /// `claude:<session_id>` when the initializing client is Claude Code and
+    /// the launch environment carries its session id.
+    ///
+    /// The variable is inherited by anything Claude Code's shell starts, so a
+    /// different host launched from that shell would see it too. Requiring
+    /// Claude Code's own `clientInfo.name` keeps such a nested host on
+    /// transport keying.
+    package static func hostConversation(
+        clientName: String?,
+        environment: [String: String]
+    ) -> HostConversationKey? {
+        guard isClaudeCodeClient(clientName) else { return nil }
+        guard let raw = environment[claudeSessionIDKey] else { return nil }
+        let key = HostConversationKey(hostNamespace: claudeHostNamespace, conversationID: raw)
+        return key.isUsable ? key : nil
+    }
+
+    package static func isClaudeCodeClient(_ clientName: String?) -> Bool {
+        guard let name = clientName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !name.isEmpty else {
+            return false
+        }
+        return name == "claude-code" || name.hasPrefix("claude-code-") || name.hasPrefix("claude-code/")
+    }
+}

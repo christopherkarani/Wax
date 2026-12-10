@@ -1,0 +1,186 @@
+#!/bin/sh
+# Wax launcher for the Claude Code plugin.
+#
+#   wax-plugin serve [wax-mcp args]   Run the Wax MCP server over stdio.
+#   wax-plugin hook <role> [args]     Run a Claude Code hook role
+#                                     (wax-cli mcp run-hook --host claude --role <role>).
+#   wax-plugin ensure-runtime         Stage the pinned waxmcp runtime into the
+#                                     plugin data directory if it is missing.
+#   wax-plugin which                  Print the binaries this launcher would use.
+#
+# Binary resolution, first match wins:
+#   1. WAX_MCP_BIN / WAX_CLI_BIN
+#   2. The runtime this plugin staged in ${CLAUDE_PLUGIN_DATA} (pinned version)
+#   3. The runtime `npx waxmcp install` staged in WAX_MCP_INSTALL_ROOT
+#      (default ~/.local/share/waxmcp)
+#   4. wax-mcp / wax-cli on PATH (Homebrew installs wax-cli as `waxmcp`)
+#   5. serve only: npx -y waxmcp@<pinned version>
+#
+# Hooks never block a session: when no wax-cli is found, or the same Wax role
+# is already wired into Claude Code settings by `wax-cli mcp wire-hooks`, a
+# hook exits 0 with no output.
+set -u
+
+# Bumped by Resources/scripts/sync-waxmcp-version.sh with every release.
+WAX_PLUGIN_VERSION="0.1.51"
+
+mode="${1:-}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+
+os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$(uname -m)" in
+  x86_64 | amd64) arch="x64" ;;
+  aarch64 | arm64) arch="arm64" ;;
+  *) arch="$(uname -m)" ;;
+esac
+platform="${WAX_PLUGIN_PLATFORM:-$os-$arch}"
+
+install_root="${WAX_MCP_INSTALL_ROOT:-${HOME:-}/.local/share/waxmcp}"
+data_root="${CLAUDE_PLUGIN_DATA:-}"
+data_install_root=""
+if [ -n "$data_root" ]; then
+  data_install_root="$data_root/waxmcp"
+fi
+
+is_exec() {
+  [ -n "$1" ] && [ -f "$1" ] && [ -x "$1" ]
+}
+
+data_runtime_current() {
+  [ -n "$data_install_root" ] \
+    && [ -f "$data_install_root/plugin-runtime-version" ] \
+    && [ "$(cat "$data_install_root/plugin-runtime-version" 2>/dev/null)" = "$WAX_PLUGIN_VERSION" ]
+}
+
+# resolve_binary <wax-mcp|wax-cli> -> prints an executable path, or nothing.
+resolve_binary() {
+  name="$1"
+  if [ "$name" = "wax-mcp" ]; then
+    override="${WAX_MCP_BIN:-}"
+  else
+    override="${WAX_CLI_BIN:-}"
+  fi
+  if [ -n "$override" ]; then
+    if is_exec "$override"; then
+      printf '%s\n' "$override"
+      return 0
+    fi
+    found="$(command -v "$override" 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+      printf '%s\n' "$found"
+      return 0
+    fi
+  fi
+  if data_runtime_current && is_exec "$data_install_root/runtime/$platform/$name"; then
+    printf '%s\n' "$data_install_root/runtime/$platform/$name"
+    return 0
+  fi
+  if is_exec "$install_root/runtime/$platform/$name"; then
+    printf '%s\n' "$install_root/runtime/$platform/$name"
+    return 0
+  fi
+  found="$(command -v "$name" 2>/dev/null || true)"
+  if [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  if [ "$name" = "wax-cli" ]; then
+    # Homebrew installs wax-cli as `waxmcp`; the npm launcher of the same
+    # name forwards `mcp run-hook` to wax-cli too.
+    found="$(command -v waxmcp 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+      printf '%s\n' "$found"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# True when Claude Code settings already carry this Wax role, so the plugin
+# hook would double-inject. Set WAX_PLUGIN_FORCE_HOOKS=1 to run anyway.
+role_wired_in_settings() {
+  role="$1"
+  [ "${WAX_PLUGIN_FORCE_HOOKS:-0}" = "1" ] && return 1
+  config_dir="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
+  for settings in "$config_dir/settings.json" "$config_dir/settings.local.json"; do
+    if [ -f "$settings" ] \
+      && grep -q "run-hook" "$settings" 2>/dev/null \
+      && grep -Eq -- "--role $role([^A-Za-z0-9_-]|\$)" "$settings" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+case "$mode" in
+  serve)
+    has_embedder_flag=0
+    for arg in "$@"; do
+      case "$arg" in
+        --no-embedder | --embedder | --embedder=*) has_embedder_flag=1 ;;
+      esac
+    done
+    if server="$(resolve_binary wax-mcp)"; then
+      if [ "$has_embedder_flag" = "1" ]; then
+        exec "$server" "$@"
+      fi
+      exec "$server" --embedder auto "$@"
+    fi
+    if command -v npx >/dev/null 2>&1; then
+      # The npm launcher adds --embedder auto itself.
+      exec npx -y "waxmcp@$WAX_PLUGIN_VERSION" mcp serve "$@"
+    fi
+    echo "wax: no wax-mcp binary and no npx. Install Node.js 18+ (prebuilt runtime is macOS Apple Silicon), or set WAX_MCP_BIN to a wax-mcp built with --traits MCPServer." >&2
+    exit 1
+    ;;
+
+  hook)
+    role="${1:-}"
+    if [ -z "$role" ]; then
+      echo "usage: wax-plugin hook <role> [args]" >&2
+      exit 0
+    fi
+    shift
+    if role_wired_in_settings "$role"; then
+      exit 0
+    fi
+    cli="$(resolve_binary wax-cli)" || exit 0
+    exec "$cli" mcp run-hook --host claude --role "$role" "$@"
+    ;;
+
+  ensure-runtime)
+    [ -n "$data_install_root" ] || exit 0
+    data_runtime_current && exit 0
+    # A runtime the user staged or overrode already serves the plugin.
+    if [ -n "${WAX_MCP_BIN:-}" ] || is_exec "$install_root/runtime/$platform/wax-mcp"; then
+      exit 0
+    fi
+    # The prebuilt npm runtime is macOS Apple Silicon only.
+    [ "$platform" = "darwin-arm64" ] || exit 0
+    command -v npx >/dev/null 2>&1 || exit 0
+    mkdir -p "$data_root" 2>/dev/null || exit 0
+    lock="$data_root/.ensure-runtime.lock"
+    mkdir "$lock" 2>/dev/null || exit 0
+    trap 'rmdir "$lock" 2>/dev/null' EXIT INT TERM
+    log="$data_root/ensure-runtime.log"
+    if WAX_MCP_INSTALL_ROOT="$data_install_root" \
+      npx -y "waxmcp@$WAX_PLUGIN_VERSION" install >"$log" 2>&1; then
+      printf '%s\n' "$WAX_PLUGIN_VERSION" >"$data_install_root/plugin-runtime-version"
+    fi
+    exit 0
+    ;;
+
+  which)
+    printf 'version  %s\n' "$WAX_PLUGIN_VERSION"
+    printf 'wax-mcp  %s\n' "$(resolve_binary wax-mcp || echo "npx -y waxmcp@$WAX_PLUGIN_VERSION mcp serve")"
+    printf 'wax-cli  %s\n' "$(resolve_binary wax-cli || echo "(none: hooks are skipped)")"
+    exit 0
+    ;;
+
+  *)
+    echo "usage: wax-plugin serve|hook <role>|ensure-runtime|which" >&2
+    exit 2
+    ;;
+esac

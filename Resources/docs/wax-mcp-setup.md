@@ -2,10 +2,25 @@
 
 ## Pick a host
 
-- **Claude Code only:** one-command below (stdio).
+- **Claude Code only:** the Claude Code plugin below (stdio, hooks, and skill in one install).
 - **Codex, Cursor, Hermes, or more than one client:** one shared HTTP server, then a per-host snippet. See [wax-mcp-hosts.md](wax-mcp-hosts.md).
 
-## One-command install into Claude Code
+## Claude Code plugin (recommended)
+
+```bash
+claude plugin marketplace add christopherkarani/Wax --sparse .claude-plugin Resources/claude-plugin
+claude plugin install wax@wax-plugins
+```
+
+The plugin bundles the `wax` MCP server (`plugin:wax:wax` in `/mcp`), a
+SessionStart hook that primes each session with recalled memory, and the
+`wax-mcp` operator skill (`/wax:wax-mcp`). It uses a runtime you already
+staged (`npx -y waxmcp@latest install`, Homebrew, or `WAX_MCP_BIN`), and
+otherwise stages the pinned `waxmcp` runtime into the plugin's data directory
+on first session. Details and migration from `wax-cli mcp install`:
+[Resources/claude-plugin/wax/README.md](../claude-plugin/wax/README.md).
+
+## One-command install into Claude Code (without the plugin)
 
 From a checkout (this is the real Claude registrar):
 
@@ -19,7 +34,7 @@ This will:
 2. Register a `wax` MCP server entry in Claude Code against the resolved `wax-mcp` binary
 3. Configure default store paths under `~/.wax`
 4. Stage the **wax-mcp operator skill** under `~/.local/share/waxmcp/skills/wax-mcp`
-5. Attempt `claude install-skill` for that staged skill (best-effort)
+5. Copy that staged skill into `~/.claude/skills/wax-mcp` (`$CLAUDE_CONFIG_DIR/skills` when set) if no skill is there yet
 6. Print a pasteable `CLAUDE.md` / `AGENTS.md` project-rules block as fallback
 
 Skip skill staging with `--skip-skill` if you only want the MCP server.
@@ -47,7 +62,7 @@ tool policy. Do not put a playbook in the prime envelope.
 | Layer | When it applies | What it teaches |
 |-------|-----------------|-----------------|
 | MCP `instructions` + tool descriptions | Every connected host | How to call remember / recall / forget / stats |
-| SessionStart prime (`wire-hooks`) | Opt-in hosts | Recalled person + project context |
+| SessionStart prime (Claude Code plugin, or `wire-hooks`) | On with the plugin; opt-in elsewhere | Recalled person + project context |
 | `wax-mcp` skill | Install / doctor / rewire only | Host setup. Do not load at session start |
 | Project rules (`CLAUDE.md` / `AGENTS.md`) | Pointer only | Follow live MCP server instructions |
 
@@ -61,13 +76,13 @@ You usually only need the Claude one-command, or the HTTP + host snippet in [wax
 | `wax` | `Resources/skills/public/wax` | Developers writing Swift Wax code |
 
 ```bash
-# Operator skill (MCP tools)
-claude install-skill ~/.local/share/waxmcp/skills/wax-mcp
-# or
-claude install-skill https://github.com/christopherkarani/Wax/tree/main/Resources/skills/public/wax-mcp
+# Operator skill (MCP tools): the Claude Code plugin ships it as /wax:wax-mcp.
+# Without the plugin, copy it into Claude Code's skills directory:
+mkdir -p ~/.claude/skills
+cp -R ~/.local/share/waxmcp/skills/wax-mcp ~/.claude/skills/
 
-# Swift framework skill (optional, separate)
-claude install-skill https://github.com/christopherkarani/Wax/tree/main/Resources/skills/public/wax
+# Swift framework skill (optional, separate): copy Resources/skills/public/wax
+# from a checkout into ~/.claude/skills/wax
 ```
 
 The published `waxmcp` npm package also ships `skills/wax-mcp` so installs do not require cloning this monorepo.
@@ -196,7 +211,7 @@ the `ai.wax.mcp-http` LaunchAgent; see [wax-mcp-hosts.md](wax-mcp-hosts.md).
 
 For users of the published package, no local Wax build is required.
 Stage binaries with `npx -y waxmcp@latest install`, then either
-`swift run --traits MCPServer wax-cli mcp install --scope user` (Claude stdio)
+the Claude Code plugin (`claude plugin install wax@wax-plugins`) or `swift run --traits MCPServer wax-cli mcp install --scope user` (Claude stdio)
 or the shared HTTP path in [wax-mcp-hosts.md](wax-mcp-hosts.md).
 Steady-state sessions should call the staged `wax-mcp` binary, not raw `npx`.
 

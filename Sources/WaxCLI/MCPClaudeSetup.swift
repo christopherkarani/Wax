@@ -68,6 +68,18 @@ enum ClaudeSetup {
         return URL(fileURLWithPath: directory).appendingPathComponent(".claude.json")
     }
 
+    /// `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`: where Claude
+    /// Code loads user skills from (`<name>/SKILL.md`).
+    static func skillsDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        let configDirectory = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? URL(fileURLWithPath: environment["HOME"]
+                ?? FileManager.default.homeDirectoryForCurrentUser.path)
+                .appendingPathComponent(".claude").path
+        return URL(fileURLWithPath: configDirectory).appendingPathComponent("skills", isDirectory: true)
+    }
+
     private static func readJSONObject(_ url: URL) -> [String: Any]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
