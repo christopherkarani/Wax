@@ -887,6 +887,7 @@ private extension WaxMCPTools {
         case "wax_fact_retract": return "fact_retract"
         case "wax_facts_query": return "facts_query"
         case "wax_entity_resolve": return "entity_resolve"
+        case "wax_forget": return "forget"
         default: return nil
         }
     }

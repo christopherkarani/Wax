@@ -2,7 +2,7 @@
   "name": "wax",
   "displayName": "Wax Memory",
   "version": "0.1.51",
-  "description": "Local shared memory for Claude Code: the Wax MCP server (remember, recall, stats), a SessionStart prime of recalled memory, and the wax-mcp doctor skill. One .wax file shared with Codex, Cursor, Hermes and other agents.",
+  "description": "Local shared memory for Claude Code: the Wax MCP server (remember, recall, forget, stats), a SessionStart prime of recalled memory, and the wax-mcp doctor skill. One .wax file shared with Codex, Cursor, Hermes and other agents.",
   "author": {
     "name": "Christopher Karani",
     "url": "https://github.com/christopherkarani"

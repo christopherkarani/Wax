@@ -637,6 +637,7 @@ func toolsListContainsExpectedTools() {
     let expected: Set<String> = [
         "remember",
         "recall",
+        "forget",
         "stats",
     ]
     let names = Set(
@@ -648,6 +649,7 @@ func toolsListContainsExpectedTools() {
     #expect(MCPToolProfile.dailyNames == [
         "remember",
         "recall",
+        "forget",
         "stats",
     ])
     #expect(MCPToolProfile.legacyNames == [
@@ -669,7 +671,7 @@ func toolsListContainsExpectedTools() {
         ToolSchemas.tools(structuredMemoryEnabled: true, profile: .legacy).map(\.name)
             == MCPToolProfile.legacyNames
     )
-    #expect(names.count == 3)
+    #expect(names.count == 4)
     #expect(!names.contains("session_open"))
     #expect(!names.contains("memory_get"))
     #expect(!names.contains("memory_append"))
@@ -742,6 +744,7 @@ func toolsListFullProfileContainsAliases() {
     #expect(names.contains("fact_retract"))
     #expect(names.contains("facts_query"))
     #expect(names.contains("entity_resolve"))
+    #expect(names.contains("forget"))
     #expect(names.count == ToolSchemas.allPublishedTools.count)
 }
 
@@ -942,6 +945,7 @@ func toolSchemaRegression() {
         ("fact_retract", ToolSchemas.waxFactRetract, true),
         ("facts_query", ToolSchemas.waxFactsQuery, false),
         ("entity_resolve", ToolSchemas.waxEntityResolve, true),
+        ("forget", ToolSchemas.waxForget, true),
     ]
     for (toolName, schema, requiresNonEmptyFields) in schemas {
         guard let obj = schema.objectValue else {
@@ -8204,6 +8208,7 @@ struct WaxMCPProcessTests {
         let expected: Set<String> = [
             "remember",
             "recall",
+            "forget",
             "stats",
         ]
         #expect(names == expected)

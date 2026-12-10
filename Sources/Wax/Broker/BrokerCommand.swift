@@ -56,6 +56,7 @@ package enum BrokerCommand: Sendable, Equatable {
     case factAssert(FactAssert)
     case corpusSearch(CorpusSearch)
     case memoryMaintain(MemoryMaintain)
+    case forget(Forget)
     /// Readiness probe. Answered without waiting for running commands, so a
     /// broker busy with a long one is not taken for a mute one.
     case ping
@@ -72,6 +73,9 @@ package enum BrokerCommand: Sendable, Equatable {
         package var files: [String] = []
         /// Writer host label (`wax.host`), already normalized.
         package var host: String? = nil
+        /// Durable memory this write explicitly corrects. The broker retires it
+        /// (supersede link) once the new memory commits.
+        package var supersedes: MemoryID? = nil
 
         package var sessionID: UUID? { destination.sessionID }
         package var writeSemantics: MemoryWriteSemantics { destination.writeSemantics }
@@ -181,6 +185,12 @@ package enum BrokerCommand: Sendable, Equatable {
     }
 
     package struct MemoryGet: Sendable, Equatable {
+        package var memoryID: MemoryID
+    }
+
+    /// Retire one durable memory by `memory_id` (soft delete: the frame leaves
+    /// recall and search; its bytes stay in the file until compaction).
+    package struct Forget: Sendable, Equatable {
         package var memoryID: MemoryID
     }
 
@@ -405,6 +415,8 @@ package enum BrokerCommand: Sendable, Equatable {
             return .corpusSearch(try CorpusSearch.decode(args))
         case "memory_maintain":
             return .memoryMaintain(try MemoryMaintain.decode(args))
+        case "forget":
+            return .forget(try Forget.decode(args))
         case "ping":
             return .ping
         default:

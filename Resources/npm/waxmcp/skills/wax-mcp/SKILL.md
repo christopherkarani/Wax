@@ -13,7 +13,7 @@ description: >
 The MCP server `instructions` field is the playbook. Do not restate a second
 lifecycle here. Do not invoke this skill at session start.
 
-Daily tools: `remember`, `recall`, `stats`. Follow the live server
+Daily tools: `remember`, `recall`, `forget`, `stats`. Follow the live server
 instructions instead of restating them here. Aliases stay callable.
 `WAX_MCP_TOOLS=legacy` restores the previous eight-tool playbook.
 `WAX_MCP_TOOLS=full` lists the rest. `WAX_MCP_AUTO_SESSION=0` restores
