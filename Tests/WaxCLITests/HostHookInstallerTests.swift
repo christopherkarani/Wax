@@ -834,3 +834,87 @@ struct HostHookJSONParserTests {
         }
     }
 }
+
+extension HostHookInstallerTests {
+    @Test func captureIsClaudeOnlyAndDefaultsOff() throws {
+        let wrapper = "/tmp/wax-cli"
+        let off = try HostHookInstaller.desiredEntries(host: .claude, wrapperPath: wrapper)
+        #expect(off.map(\.eventName) == ["SessionStart"])
+
+        let policy = HostHookInstallPolicy(enableCapture: true)
+        let claude = try HostHookInstaller.desiredEntries(host: .claude, wrapperPath: wrapper, policy: policy)
+        #expect(claude.map(\.eventName) == ["SessionStart", "PostToolUse", "Stop", "PostCompact", "SessionEnd"])
+        #expect(claude.map(\.role) == [.prime, .capture, .capture, .capture, .checkpoint])
+        let capture = claude.filter { $0.role == .capture }
+        #expect(capture.allSatisfy { $0.runsAsync && $0.command.contains("--role capture") })
+        #expect(capture.first?.matcher == HostHookCaptureRunner.postToolUseMatcher)
+        let checkpoint = try #require(claude.last)
+        #expect(checkpoint.runsAsync == false)
+        #expect(checkpoint.timeoutSeconds == 5)
+
+        for host in [HostHookHost.codex, .grok, .cursor, .muse] {
+            let entries = try HostHookInstaller.desiredEntries(host: host, wrapperPath: wrapper, policy: policy)
+            #expect(entries.allSatisfy { $0.role != .capture })
+            #expect(entries.allSatisfy { $0.role != .checkpoint })
+        }
+    }
+
+    @Test func captureInstallRendersAsyncHooksAndIsIdempotent() throws {
+        try withTempRoot { root, wrapper in
+            let config = try copyFixture("claude/unrelated.json", to: root.appendingPathComponent("settings.json"))
+            let policy = HostHookInstallPolicy(enableCapture: true)
+            let first = try HostHookInstaller.install(
+                targets: [target(.claude, config, wrapper)],
+                dryRun: false,
+                policy: policy
+            )
+            #expect(first.mutated)
+            let rendered = try String(contentsOf: config, encoding: .utf8)
+            #expect(rendered.contains("echo unrelated-pre"))
+            #expect(rendered.contains("echo unrelated-stop"))
+            #expect(waxRoleCount(in: rendered, role: "prime") == 1)
+            #expect(waxRoleCount(in: rendered, role: "capture") == 3)
+            #expect(waxRoleCount(in: rendered, role: "checkpoint") == 1)
+
+            let parsed = try HostHookJSON.parse(Data(contentsOf: config))
+            let hooks = try #require(parsed.value(forKey: "hooks"))
+            let postToolUse = try #require(hooks.value(forKey: "PostToolUse")?.arrayValue?.last)
+            #expect(postToolUse.value(forKey: "matcher")?.stringValue == HostHookCaptureRunner.postToolUseMatcher)
+            let handler = try #require(postToolUse.value(forKey: "hooks")?.arrayValue?.first)
+            #expect(handler.value(forKey: "async") == .bool(true))
+            #expect(handler.value(forKey: "wax")?.value(forKey: "role")?.stringValue == "capture")
+            let sessionEnd = try #require(hooks.value(forKey: "SessionEnd")?.arrayValue?.first)
+            let endHandler = try #require(sessionEnd.value(forKey: "hooks")?.arrayValue?.first)
+            #expect(endHandler.value(forKey: "timeout")?.numberLexeme == "5")
+            #expect(endHandler.value(forKey: "async") == nil)
+
+            let second = try HostHookInstaller.install(
+                targets: [target(.claude, config, wrapper)],
+                dryRun: false,
+                policy: policy
+            )
+            let afterSecond = try String(contentsOf: config, encoding: .utf8)
+            #expect(second.mutated == false)
+            #expect(afterSecond == rendered)
+        }
+    }
+
+    @Test func wireHooksParsesWithCaptureFlag() throws {
+        let parsed = try WaxCLI.MCP.WireHooks.parse([
+            "--host", "claude",
+            "--config", "/tmp/claude-settings.json",
+            "--with-capture",
+            "--wrapper", "/tmp/wax-cli",
+        ])
+        #expect(parsed.withCapture)
+        #expect(parsed.withPromptPrefetch == false)
+    }
+
+    @Test func captureHandlerIsRecognizedAsWaxOwned() throws {
+        let handler = HostHookJSON.object([
+            HostHookJSONMember(key: "type", value: .string("command")),
+            HostHookJSONMember(key: "command", value: .string("/tmp/wax-cli mcp run-hook --host claude --role capture --wax-hook 1")),
+        ])
+        #expect(HostHookOwnership.role(of: handler) == .capture)
+    }
+}
