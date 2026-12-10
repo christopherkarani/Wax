@@ -510,6 +510,20 @@ struct BrokerCommandDecodeTests {
         }
         #expect(handoffPayload.content == "summary")
         #expect(handoffPayload.pendingTasks == ["one", "two"])
+        #expect(handoffPayload.metadata.isEmpty)
+
+        let tagged = try BrokerCommand.decode(
+            command: "handoff",
+            arguments: [
+                "content": .string("captured"),
+                "metadata": .object(["wax.host": .string("claude-code")]),
+            ]
+        )
+        guard case .handoff(let taggedPayload) = tagged else {
+            Issue.record("expected handoff")
+            return
+        }
+        #expect(taggedPayload.metadata == ["wax.host": "claude-code"])
 
         let latest = try BrokerCommand.decode(
             command: "handoff_latest",

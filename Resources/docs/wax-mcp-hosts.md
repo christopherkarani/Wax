@@ -415,8 +415,55 @@ host's JSON stdin and never fails the host:
 - `checkpoint` closes the exact session (`--session-id`) or the namespaced host
   conversation (`--host` + `--conversation-id`), never opens one, and skips
   cleanly when nothing is bound. `--strict` exits nonzero on skip. Stop, idle,
-  and compaction events never close. `wire-hooks` does not install checkpoint
-  hooks today (that is Level A ownership); transport teardown is the close path.
+  and compaction events never close. Without `--with-capture`, `wire-hooks`
+  does not install checkpoint hooks (that is Level A ownership); transport
+  teardown is the close path.
+- `capture` (claude, opt-in with `--with-capture`) records a session with zero
+  LLM calls. `PostToolUse` (Edit, Write, MultiEdit, NotebookEdit, Bash), `Stop`
+  (`last_assistant_message`), and `PostCompact` (`compact_summary`) run as
+  `async` hooks that append to a local spool beside the store
+  (`~/.wax/hook-spool/`). `PostCompact` also saves a handoff right away, so the
+  post-compaction SessionStart prime can surface it. A `SessionEnd` checkpoint
+  (timeout 5s) turns the spool into one bounded handoff: files changed,
+  commands run, the latest compaction summary, and the last assistant message.
+  It then closes the session unless the reason is `clear` or `resume`, where
+  Claude Code keeps the MCP server running. Handoffs carry `wax.host:
+  claude-code` metadata. A spool whose session never sent SessionEnd is flushed
+  by a later session's `Stop` after 12 hours idle. The transcript is never read.
+- Captured text drops `<private>…</private>` spans (an unclosed `<private>`
+  drops the rest) and redacts obvious credentials (`*_TOKEN=…`, bearer
+  headers, `sk-…`, `ghp_…`) before anything is written.
+- Under Claude Code, the stdio MCP server keys its auto-session on
+  `claude:<CLAUDE_CODE_SESSION_ID>` when the initializing client is Claude Code
+  (`clientInfo.name` `claude-code`), so the SessionEnd checkpoint closes the
+  same session the agent wrote to. Other clients keep transport keying.
+
+#### Import past Claude Code sessions
+
+Hooks only see sessions from now on. To start with your history,
+`wax-cli mcp import-history` reads Claude Code's own transcripts
+(`~/.claude/projects/<project>/<session>.jsonl`) and stores one memory per
+session, using the same bounded digest as the SessionEnd capture: title, first
+request, branch, files changed, commands run, the latest compaction summary
+and the last assistant message. No LLM is called and the transcript itself is
+not stored.
+
+```bash
+wax-cli mcp import-history --dry-run      # counts + one preview, writes nothing
+wax-cli mcp import-history                # last 90 days, newest 200 sessions
+wax-cli mcp import-history --since-days 30 --max-sessions 50
+```
+
+Each memory is a durable `fact` in the session's project, dated when the
+session ended, with `wax.host: claude-code`, `wax.capture: import`,
+`wax.host_session: <session id>` and `wax.source_kind: claude_code_history`.
+Text goes through the same `<private>` and credential scrubbing as capture;
+a digest the broker still flags as secret-like is skipped and reported.
+Subagent transcripts are skipped. Re-running is safe: a ledger beside the
+store (`~/.wax/import/claude-history.json`) skips unchanged transcripts,
+replaces a grown session's memory in place (`remember` with `supersedes`), and
+never re-imports a session whose memory you forgot (for example from the
+`/viewer` page).
 
 Cursor's `sessionStart` prime is **not** wired by the installer: the hook
 format reserves a `requiresLiveInjectionProbe` marker for a future live

@@ -31,6 +31,9 @@ enum HostOwnershipLevel: String, Sendable {
 enum HostHookRole: String, Sendable {
     case prime
     case checkpoint
+    /// Zero-LLM capture: spools tool use, the last assistant message, and
+    /// compaction summaries, then writes a handoff (claude only).
+    case capture
 }
 
 struct HostHookInstallPolicy: Equatable, Sendable {
@@ -43,6 +46,10 @@ struct HostHookInstallPolicy: Equatable, Sendable {
     /// Muse; other nested-matcher hosts accept the same event shape but a
     /// host that does not fire it simply never runs the hook.
     var enablePromptPrefetch: Bool = false
+    /// Also wire zero-LLM capture (PostToolUse, Stop, PostCompact) plus a
+    /// SessionEnd checkpoint that writes the captured handoff. Claude only;
+    /// default off.
+    var enableCapture: Bool = false
 
     /// Event the prompt-prefetch hook wires to. Shared by desired-entry
     /// construction and stale-hook detection so the two cannot drift.
@@ -66,6 +73,10 @@ struct HostHookDesiredEntry: Equatable, Sendable {
     var requiresLiveInjectionProbe: Bool
     /// Muse skips handlers with unrecognized keys, so muse handlers omit the `wax` marker.
     var includeOwnershipMarker: Bool = true
+    /// Render `"async": true` so the host never waits on the hook.
+    var runsAsync: Bool = false
+    /// Rewrite `timeout` when updating an existing Wax handler in place.
+    var updatesTimeout: Bool = false
 }
 
 struct HostHookPreview: Equatable, Sendable {
@@ -212,16 +223,46 @@ enum HostHookInstaller {
             )
         }
 
-        if policy.ownership == .a {
+        let wantsCheckpoint = policy.ownership == .a || (policy.enableCapture && host == .claude)
+        if policy.enableCapture, host == .claude {
+            let captureCommand = try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .capture)
+            let captureEvents: [(String, String?)] = [
+                ("PostToolUse", HostHookCaptureRunner.postToolUseMatcher),
+                ("Stop", nil),
+                ("PostCompact", nil),
+            ]
+            for (eventName, captureMatcher) in captureEvents {
+                entries.append(
+                    HostHookDesiredEntry(
+                        eventName: eventName,
+                        role: .capture,
+                        command: captureCommand,
+                        matcher: captureMatcher,
+                        timeoutSeconds: 30,
+                        requiresLiveInjectionProbe: false,
+                        includeOwnershipMarker: includeOwnershipMarker,
+                        runsAsync: true,
+                        updatesTimeout: true
+                    )
+                )
+            }
+        }
+
+        if wantsCheckpoint {
+            // SessionEnd hooks share a 1.5s budget by default; a per-hook
+            // timeout raises it, so give the handoff write room when capture
+            // is on.
+            let checkpointTimeout = policy.enableCapture && host == .claude ? 5 : 2
             entries.append(
                 HostHookDesiredEntry(
                     eventName: endName,
                     role: .checkpoint,
                     command: try HostHookCommand.line(wrapperPath: wrapperPath, host: host, role: .checkpoint),
                     matcher: nil,
-                    timeoutSeconds: 2,
+                    timeoutSeconds: checkpointTimeout,
                     requiresLiveInjectionProbe: false,
-                    includeOwnershipMarker: includeOwnershipMarker
+                    includeOwnershipMarker: includeOwnershipMarker,
+                    updatesTimeout: checkpointTimeout != 2
                 )
             )
         }
