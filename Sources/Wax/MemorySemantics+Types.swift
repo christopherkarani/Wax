@@ -169,12 +169,18 @@ package enum RememberDestination: Sendable, Equatable {
             || resolvedType == .taskState
         let requestsTransientDurability = requestedDurability == .ephemeral
             || requestedDurability == .working
-        if let sessionID, writeScope == .session || typeSelectsSession || requestsTransientDurability {
+        // Explicit durable or locked durability is a durable intent. A note or
+        // handoff only defaults to the session; it does not override the caller.
+        let requestsLastingDurability = requestedDurability == .durable
+            || requestedDurability == .locked
+        let typeDefaultsToSession = typeSelectsSession && !requestsLastingDurability
+        if let sessionID, writeScope == .session || typeDefaultsToSession || requestsTransientDurability {
             let sessionDurability: SessionRememberDurability
             switch requestedDurability {
             case .durable, .locked:
+                // Only reachable with an explicit scope session.
                 throw BrokerValidationError.invalid(
-                    "session writes cannot use durability durable or locked; use working session memory"
+                    "session writes cannot use durability durable or locked: scope session keeps the memory in this session; drop scope session to write durable memory"
                 )
             case .ephemeral:
                 sessionDurability = .ephemeral
