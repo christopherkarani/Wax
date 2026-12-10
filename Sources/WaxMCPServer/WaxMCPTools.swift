@@ -435,7 +435,25 @@ final class MCPClientSessionHint: @unchecked Sendable {
     }
 
     func connectionContext() -> MCPConnectionContext? {
-        lock.withLock { context }
+        lock.withLock {
+            adoptTrustedHostConversationLocked()
+            return context
+        }
+    }
+
+    /// Caller holds `lock`. The stdio initialize hook records a trusted host
+    /// conversation in the registry after this hint was created; pick it up
+    /// so the auto-session keys on `claude:<session_id>`.
+    private func adoptTrustedHostConversationLocked() {
+        guard context?.trustedHostConversation == nil, let connectionKey,
+              let stored = MCPHTTPConnectionContextRegistry.shared.current(sessionID: connectionKey),
+              let trusted = stored.trustedHostConversation else {
+            return
+        }
+        var updated = context ?? stored
+        updated.trustedHostConversation = trusted
+        updated.clientIdentity = stored.clientIdentity
+        context = updated
     }
 
     /// Caller holds `lock`. This hint's binding, else the connection's in the registry.

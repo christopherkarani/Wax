@@ -609,6 +609,7 @@ package enum BrokerCommandCatalog {
                 Argument("session_id", .string, description: "Optional session UUID to scope this handoff explicitly."),
                 Argument("project", .string, description: "Optional project scope."),
                 pendingTasks,
+                Argument("metadata", .metadataMap, description: "Optional provenance metadata (for example wax.host). Reserved handoff keys are ignored."),
             ]
         ),
         Entry(

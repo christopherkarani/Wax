@@ -348,6 +348,9 @@ enum HostHookOwnership {
         if command.contains("--role checkpoint") {
             return .checkpoint
         }
+        if command.contains("--role capture") {
+            return .capture
+        }
         if command.contains("--role file-context") {
             return .fileContext
         }
@@ -362,6 +365,9 @@ enum HostHookOwnership {
         members.append(HostHookJSONMember(key: "command", value: .string(entry.command)))
         if let timeout = entry.timeoutSeconds {
             members.append(HostHookJSONMember(key: "timeout", value: .number(String(timeout))))
+        }
+        if entry.runsAsync {
+            members.append(HostHookJSONMember(key: "async", value: .bool(true)))
         }
         if entry.includeOwnershipMarker {
             members.append(HostHookJSONMember(key: "wax", value: marker(for: entry)))
@@ -379,6 +385,12 @@ enum HostHookOwnership {
             updated.set("type", to: .string("command"))
         }
         updated.set("command", to: .string(entry.command))
+        if entry.updatesTimeout, let timeout = entry.timeoutSeconds {
+            updated.set("timeout", to: .number(String(timeout)))
+        }
+        if entry.runsAsync {
+            updated.set("async", to: .bool(true))
+        }
         updated.remove("trusted")
         if entry.includeOwnershipMarker {
             var wax = updated.value(forKey: "wax") ?? .object([])

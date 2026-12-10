@@ -415,8 +415,28 @@ host's JSON stdin and never fails the host:
 - `checkpoint` closes the exact session (`--session-id`) or the namespaced host
   conversation (`--host` + `--conversation-id`), never opens one, and skips
   cleanly when nothing is bound. `--strict` exits nonzero on skip. Stop, idle,
-  and compaction events never close. `wire-hooks` does not install checkpoint
-  hooks today (that is Level A ownership); transport teardown is the close path.
+  and compaction events never close. Without `--with-capture`, `wire-hooks`
+  does not install checkpoint hooks (that is Level A ownership); transport
+  teardown is the close path.
+- `capture` (claude, opt-in with `--with-capture`) records a session with zero
+  LLM calls. `PostToolUse` (Edit, Write, MultiEdit, NotebookEdit, Bash), `Stop`
+  (`last_assistant_message`), and `PostCompact` (`compact_summary`) run as
+  `async` hooks that append to a local spool beside the store
+  (`~/.wax/hook-spool/`). `PostCompact` also saves a handoff right away, so the
+  post-compaction SessionStart prime can surface it. A `SessionEnd` checkpoint
+  (timeout 5s) turns the spool into one bounded handoff: files changed,
+  commands run, the latest compaction summary, and the last assistant message.
+  It then closes the session unless the reason is `clear` or `resume`, where
+  Claude Code keeps the MCP server running. Handoffs carry `wax.host:
+  claude-code` metadata. A spool whose session never sent SessionEnd is flushed
+  by a later session's `Stop` after 12 hours idle. The transcript is never read.
+- Captured text drops `<private>…</private>` spans (an unclosed `<private>`
+  drops the rest) and redacts obvious credentials (`*_TOKEN=…`, bearer
+  headers, `sk-…`, `ghp_…`) before anything is written.
+- Under Claude Code, the stdio MCP server keys its auto-session on
+  `claude:<CLAUDE_CODE_SESSION_ID>` when the initializing client is Claude Code
+  (`clientInfo.name` `claude-code`), so the SessionEnd checkpoint closes the
+  same session the agent wrote to. Other clients keep transport keying.
 
 Cursor's `sessionStart` prime is **not** wired by the installer: the hook
 format reserves a `requiresLiveInjectionProbe` marker for a future live
