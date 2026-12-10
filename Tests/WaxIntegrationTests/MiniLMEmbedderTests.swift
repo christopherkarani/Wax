@@ -153,6 +153,10 @@ func miniLMEmbedderPrewarmDoesNotThrow() async throws {
 /// Concurrent batch embedding keeps the prediction queue busy back to back. Before the
 /// queue drained its autorelease pool per work item, CoreML outputs piled up (~17 MB per
 /// 1,000 embeds) until IOSurface allocation failed and CoreML raised an uncaught NSException.
+///
+/// It measures the whole process's footprint, so other tests running in the same process
+/// count against it. The gate skips it from the parallel MiniLM run and runs it alone
+/// (`production_readiness_gates.sh`, `MINILM_FOOTPRINT_TEST`).
 @available(macOS 15.0, iOS 18.0, *)
 @Test(.disabled(
     if: ProcessInfo.processInfo.environment["WAX_TEST_MINILM"] != "1",
