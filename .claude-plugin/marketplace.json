@@ -1,0 +1,16 @@
+{
+  "name": "wax-plugins",
+  "description": "Wax: local shared memory for AI agents",
+  "owner": {
+    "name": "Christopher Karani",
+    "url": "https://github.com/christopherkarani"
+  },
+  "plugins": [
+    {
+      "name": "wax",
+      "source": "./Resources/claude-plugin/wax",
+      "description": "Wax MCP server, SessionStart memory prime, and the wax-mcp doctor skill for Claude Code",
+      "category": "productivity"
+    }
+  ]
+}

@@ -366,11 +366,8 @@ extension WaxCLI.MCP {
 
             // Best-effort skill installs run after all host registrations so
             // a slow or prompting skill step cannot block another host.
-            if selected.contains(.claude), let claudePath {
-                try installWaxMCPSkillWithClaudeIfPossible(
-                    claudePath: claudePath,
-                    skillInstall: skillInstall
-                )
+            if selected.contains(.claude), claudePath != nil {
+                installWaxMCPSkillForClaudeIfPossible(skillInstall: skillInstall)
             }
             if selected.contains(.muse) {
                 try installWaxMCPSkillWithMuseIfPossible(skillInstall: skillInstall)
@@ -422,6 +419,11 @@ enum WaxMCPAgentPlaybook {
 
     static let githubSkillURL =
         "https://github.com/christopherkarani/Wax/tree/main/Resources/skills/public/wax-mcp"
+
+    /// Claude Code plugin install: MCP server, SessionStart prime, and this skill.
+    static let claudePluginInstall =
+        "claude plugin marketplace add christopherkarani/Wax --sparse .claude-plugin Resources/claude-plugin"
+        + " && claude plugin install wax@wax-plugins"
 }
 
 private func redactedArgumentsForDisplay(_ arguments: [String]) -> [String] {
@@ -438,8 +440,9 @@ private func printWaxMCPSkillGuidance(_ skillInstall: MCPSkillInstall, dryRun: B
     print("## Wax agent skill (recommended)")
     if skillInstall.skipped {
         print("Skill staging skipped (--skip-skill).")
-        print("Install manually:")
-        print("  claude install-skill \(WaxMCPAgentPlaybook.githubSkillURL)")
+        print("Install manually: copy \(WaxMCPAgentPlaybook.githubSkillURL)")
+        print("  into \(ClaudeSetup.skillsDirectory().appendingPathComponent("wax-mcp").path)")
+        print("Claude Code plugin (server, hooks, and skill): \(WaxMCPAgentPlaybook.claudePluginInstall)")
         printProjectRulesFallback()
         return
     }
@@ -455,23 +458,24 @@ private func printWaxMCPSkillGuidance(_ skillInstall: MCPSkillInstall, dryRun: B
         print("Skill source not found locally. Use the GitHub skill URL below.")
     }
 
+    let claudeSkill = ClaudeSetup.skillsDirectory().appendingPathComponent("wax-mcp").path
     if let staged = skillInstall.stagedPath {
         if dryRun {
             print("# Would stage skill to:")
             print("#   \(staged)")
-            print("claude install-skill \(staged)")
+            print("# Would copy it to \(claudeSkill) for Claude Code if no skill is there yet")
         } else if skillInstall.staged {
             print("Staged skill at: \(staged)")
-            print("If Claude Code did not pick it up automatically:")
-            print("  claude install-skill \(staged)")
+            print("Claude Code loads it from \(claudeSkill). To copy it yourself:")
+            print("  mkdir -p \"\(ClaudeSetup.skillsDirectory().path)\" && cp -R \"\(staged)\" \"\(claudeSkill)\"")
         } else {
             print("Existing skill path: \(staged)")
-            print("  claude install-skill \(staged)")
+            print("  Claude Code loads it from \(claudeSkill)")
         }
     }
 
-    print("Or from GitHub:")
-    print("  claude install-skill \(WaxMCPAgentPlaybook.githubSkillURL)")
+    print("Source on GitHub: \(WaxMCPAgentPlaybook.githubSkillURL)")
+    print("Claude Code plugin (server, hooks, and skill): \(WaxMCPAgentPlaybook.claudePluginInstall)")
     print("")
     print("Note: the `wax` skill is for Swift framework integration.")
     print("      the `wax-mcp` skill is the agent operator playbook for MCP tools.")
@@ -495,25 +499,28 @@ private func printProjectRulesFallback() {
     print("```")
 }
 
-private func installWaxMCPSkillWithClaudeIfPossible(
-    claudePath: String,
-    skillInstall: MCPSkillInstall
-) throws {
+/// Claude Code has no skill-install command; it loads skills from
+/// `~/.claude/skills/<name>/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills` when set).
+/// Copy the staged skill there unless a skill of that name already exists.
+private func installWaxMCPSkillForClaudeIfPossible(skillInstall: MCPSkillInstall) {
     guard !skillInstall.skipped, skillInstall.staged, let stagedPath = skillInstall.stagedPath else {
         return
     }
-
-    let status = try ProcessRunner.run(
-        command: claudePath,
-        arguments: ["install-skill", stagedPath],
-        passthrough: false,
-        allowNonZeroExit: true
-    )
-    if status == EXIT_SUCCESS {
-        print("Installed wax-mcp skill into Claude Code from \(stagedPath).")
-    } else {
+    let target = ClaudeSetup.skillsDirectory().appendingPathComponent("wax-mcp")
+    if FileManager.default.fileExists(atPath: target.path) {
+        print("Claude Code skill already present at \(target.path).")
+        return
+    }
+    do {
+        try FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.copyItem(atPath: stagedPath, toPath: target.path)
+        print("Installed wax-mcp skill for Claude Code at \(target.path).")
+    } catch {
         writeStderr(
-            "warning: 'claude install-skill \(stagedPath)' exited with code \(status); install the skill manually if needed."
+            "warning: Claude Code skill copy failed: \(error.localizedDescription); copy \(stagedPath) to \(target.path) manually."
         )
     }
 }

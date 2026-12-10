@@ -49,4 +49,9 @@ for tree in "$ROOT/Resources/openclaw/wax-memory-plugin" "$PKG_DIR/plugins/openc
   perl -0pi -e 's/"waxmcp": "[^"]+"/"waxmcp": "'"$RELEASE_VERSION"'"/' "$tree/package.json"
 done
 
+# The Claude Code plugin pins the waxmcp runtime it stages or runs through npx.
+CLAUDE_PLUGIN="$ROOT/Resources/claude-plugin/wax"
+perl -0pi -e 's/"version": "[^"]+"/"version": "'"$RELEASE_VERSION"'"/' "$CLAUDE_PLUGIN/.claude-plugin/plugin.json"
+perl -pi -e 's/^WAX_PLUGIN_VERSION="[^"]+"$/WAX_PLUGIN_VERSION="'"$RELEASE_VERSION"'"/' "$CLAUDE_PLUGIN/scripts/wax-plugin"
+
 echo "$RELEASE_VERSION"
