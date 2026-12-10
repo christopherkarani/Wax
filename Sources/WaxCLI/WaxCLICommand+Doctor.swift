@@ -87,6 +87,11 @@ extension WaxCLI.MCP {
             if failures.isEmpty {
                 var env = ProcessInfo.processInfo.environment
                 env.merge(embedderRuntime.resolvedTuning().environmentOverrides(), uniquingKeysWith: { _, new in new })
+                // Servers leave the shared broker to its idle timeout. The smoke
+                // server is the store's only user (doctor isolates a held store),
+                // so the broker it starts should go when it does.
+                env["WAX_BROKER_IDLE_TIMEOUT_SECS"] = "1"
+                env["WAX_BROKER_KEEPALIVE_SECS"] = "0"
 
                 var arguments = [
                     "--store-path", Pathing.expandPath(storePath),
