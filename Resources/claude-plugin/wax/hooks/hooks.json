@@ -1,5 +1,5 @@
 {
-  "description": "Wax memory: prime each session with recalled memory, capture edits, turns and compactions, and checkpoint at session end. Every Wax hook is one `wax-plugin hook <role>` line on its event.",
+  "description": "Wax memory: prime each session with recalled memory, recall against each prompt, capture edits, turns and compactions, and checkpoint at session end. Every Wax hook is one `wax-plugin hook <role>` line on its event.",
   "hooks": {
     "SessionStart": [
       {
@@ -15,6 +15,17 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook prime",
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin\" hook prime",
+            "timeout": 4
           }
         ]
       }

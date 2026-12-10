@@ -72,6 +72,7 @@ for (const [event, groups] of Object.entries(hooks)) {
 for (const required of [
   "SessionStart hook prime",
   "SessionStart ensure-runtime",
+  "UserPromptSubmit hook prime",
   "PostToolUse hook capture",
   "Stop hook capture",
   "PostCompact hook capture",
@@ -80,6 +81,8 @@ for (const required of [
   if (!commands.includes(required)) die(`hooks.json is missing: ${required}`);
 }
 const prime = hooks.SessionStart.flatMap((g) => g.hooks).find((h) => h.command.endsWith(" hook prime"));
+const prefetch = hooks.UserPromptSubmit.flatMap((g) => g.hooks).find((h) => h.command.endsWith(" hook prime"));
+if (prefetch.async || !(prefetch.timeout >= 4)) die("prompt prefetch must be synchronous with a timeout of at least 4s (2s probe)");
 if (prime.async) die("the prime hook must be synchronous so its context reaches the session");
 if (prime.timeout < 12) die("prime hook timeout must cover the prime runner's 10s deadline");
 for (const event of ["PostToolUse", "Stop", "PostCompact"]) {
