@@ -8201,6 +8201,7 @@ struct WaxMCPProcessTests {
         let expected: Set<String> = [
             "remember",
             "recall",
+            "forget",
             "stats",
         ]
         #expect(names == expected)

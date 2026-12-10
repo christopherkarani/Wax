@@ -467,16 +467,28 @@ run_opt_in_waxrepo() {
   assert_full_pass_rate "$waxrepo_log" || return 1
 }
 
+# Measures the whole process's physical footprint, so it runs alone: under
+# --parallel, other MiniLM tests loading their own models in the same process
+# showed up as 20-46 MB of "growth" against its 10 MB bound.
+MINILM_FOOTPRINT_TEST='miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches'
+
 run_opt_in_minilm() {
   local minilm_log="$GATE_LOG_DIR/wax-gate-opt-in-minilm.log"
+  local footprint_log="$GATE_LOG_DIR/wax-gate-opt-in-minilm-footprint.log"
 
   run_and_capture "$minilm_log" env WAX_TEST_MINILM=1 \
-    swift test --parallel --filter 'WaxIntegrationTests\.(miniLMEmbedder|minilmEmbedding)' || return 1
+    swift test --parallel --filter 'WaxIntegrationTests\.(miniLMEmbedder|minilmEmbedding)' \
+    --skip "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}" || return 1
   assert_opt_in_suite_ran "$minilm_log" "Set WAX_TEST_MINILM=1" || return 1
   # Guard against a filter that silently matches nothing.
   grep -E "Test minilmEmbeddingsStayCloseToBaseline\(\) passed" "$minilm_log" >/dev/null \
     || { echo "FAIL: MiniLM quality suite did not run" >&2; return 1; }
   assert_full_pass_rate "$minilm_log" || return 1
+
+  run_and_capture "$footprint_log" env WAX_TEST_MINILM=1 \
+    swift test --no-parallel --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}" || return 1
+  grep -E "Test ${MINILM_FOOTPRINT_TEST}\(\) passed" "$footprint_log" >/dev/null \
+    || { echo "FAIL: MiniLM footprint test did not run alone and pass" >&2; return 1; }
 }
 
 run_opt_in_configs() {
