@@ -126,14 +126,16 @@ struct MCPRunHookTests {
         #expect(outcome.stdout.contains("session_id") == false)
     }
 
-    @Test func musePrimeOnUserPromptSubmitExitsZeroWithAdditionalContext() {
+    @Test func musePrimeOnUserPromptSubmitWithBrokerDownIsSilent() {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("wax-run-hook-muse-prompt-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        // UserPromptSubmit runs the prompt-scoped prefetch: with no broker
+        // it prints nothing rather than a failure line on every prompt.
         let data = Data("""
-        {"hook_event_name":"UserPromptSubmit","session_id":"chat-muse-2","cwd":"\(root.path)"}
+        {"hook_event_name":"UserPromptSubmit","session_id":"chat-muse-2","cwd":"\(root.path)","prompt":"Why does the broker socket move?"}
         """.utf8)
         let outcome = MCPRunHookRunner.run(
             host: "muse",
@@ -144,9 +146,7 @@ struct MCPRunHookTests {
         )
         #expect(outcome.exitCode == 0)
         #expect(outcome.stderr.isEmpty)
-        #expect(outcome.stdout.contains("hookSpecificOutput"))
-        #expect(outcome.stdout.contains("additionalContext"))
-        #expect(outcome.stdout.contains("session_id") == false)
+        #expect(outcome.stdout.isEmpty)
     }
 
     @Test func unknownRoleIsSilentSuccess() {

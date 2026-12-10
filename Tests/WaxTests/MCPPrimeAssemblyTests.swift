@@ -532,3 +532,30 @@ func primeAssemblyProbeReasonSuffixesFailureLineAndJSON() throws {
     }
     #expect(MCPPrimeAssembly.failureLine(reason: nil) == MCPPrimeAssembly.probeFailureLine)
 }
+
+@Test
+func primeAssemblyClaudeRenderEchoesTheHookEventThatFired() throws {
+    let envelope = assemble(project: [candidate("Keep hooks read-only.", type: "lesson")])
+    func eventName(_ rendered: String) throws -> String? {
+        let raw = try JSONSerialization.jsonObject(with: Data(rendered.utf8))
+        let object = try #require(raw as? [String: Any])
+        let hook = try #require(object["hookSpecificOutput"] as? [String: Any])
+        return hook["hookEventName"] as? String
+    }
+    // Claude Code rejects hookSpecificOutput whose hookEventName does not
+    // match the event, so a prime on UserPromptSubmit must say so.
+    let prompt = MCPPrimeAssembly.render(envelope, format: .claude, hookEventName: "UserPromptSubmit")
+    #expect(try eventName(prompt) == "UserPromptSubmit")
+    let lowercased = MCPPrimeAssembly.render(envelope, format: .claude, hookEventName: "userpromptsubmit")
+    #expect(try eventName(lowercased) == "UserPromptSubmit")
+    let subagent = MCPPrimeAssembly.render(envelope, format: .claude, hookEventName: "SubagentStart")
+    #expect(try eventName(subagent) == "SubagentStart")
+    // Unknown or missing names keep the SessionStart shape.
+    let unknown = MCPPrimeAssembly.render(envelope, format: .claude, hookEventName: "Stop")
+    #expect(try eventName(unknown) == "SessionStart")
+    let missing = MCPPrimeAssembly.render(envelope, format: .claude, hookEventName: nil)
+    #expect(try eventName(missing) == "SessionStart")
+    // Muse keeps the SessionStart shape verified live on that host.
+    let muse = MCPPrimeAssembly.render(envelope, format: .muse, hookEventName: "UserPromptSubmit")
+    #expect(try eventName(muse) == "SessionStart")
+}
