@@ -28,6 +28,17 @@ from datetime import datetime
 
 CATEGORY_NAMES = {1: "multi-hop", 2: "temporal", 3: "open-domain", 4: "single-hop"}
 
+# Fixed tuning split: choose settings on DEV_CONVERSATIONS only and report on the rest, so a
+# reported score is never the one its settings were picked on.
+DEV_CONVERSATIONS = {0, 1, 2}
+
+
+def in_split(entry: dict, split: str) -> bool:
+    if split == "all":
+        return True
+    is_dev = entry["conv"] in DEV_CONVERSATIONS
+    return is_dev if split == "dev" else not is_dev
+
 READER_SYSTEM = (
     "You are a helpful assistant that can answer questions based on the provided context."
     "If the question involves timing, use the conversation date for reference."
@@ -98,9 +109,26 @@ def parse_evidence(evidence: list) -> list:
     return ids
 
 
+def load_audit(path: str) -> dict:
+    """Score-corrupting corrections from the LoCoMo audit (github.com/dial481/locomo-audit,
+    errors.json, CC BY-NC 4.0; not vendored here): {(conv, qa index): (corrected answer, type)}.
+    Citation-only issues (WRONG_CITATION), whose golden answer is right, are left out."""
+    with open(path) as handle:
+        errors = json.load(handle)
+    corrections = {}
+    for error in errors:
+        match = re.fullmatch(r"locomo_(\d+)_qa(\d+)", error["question_id"])
+        # The audit counts 99 score-corrupting errors; WRONG_CITATION entries only fix evidence ids.
+        if not match or error["error_type"] == "WRONG_CITATION":
+            continue
+        corrections[(int(match.group(1)), int(match.group(2)))] = (str(error["correct_answer"]), error["error_type"])
+    return corrections
+
+
 def prepare(args: argparse.Namespace) -> None:
     with open(args.data) as handle:
         samples = json.load(handle)
+    corrections = load_audit(args.audit) if args.audit else {}
     with open(args.jobs, "w") as jobs_out, open(args.gold, "w") as gold_out:
         for conv_index, sample in enumerate(samples):
             turns = conversation_turns(sample)
@@ -111,14 +139,20 @@ def prepare(args: argparse.Namespace) -> None:
                     continue
                 qid = f"conv{conv_index}_q{q_index}"
                 queries.append({"qid": qid, "query": qa["question"]})
-                gold_out.write(json.dumps({
+                record = {
                     "qid": qid,
                     "conv": conv_index,
                     "category": qa["category"],
                     "question": qa["question"],
                     "answer": str(qa["answer"]),
                     "evidence": [doc for doc in parse_evidence(qa["evidence"]) if doc in known],
-                }) + "\n")
+                }
+                correction = corrections.get((conv_index, q_index))
+                if correction:
+                    if qa["question"] != samples[conv_index]["qa"][q_index]["question"]:
+                        raise SystemExit(f"audit entry does not match {qid}")
+                    record["answer_audited"], record["audit_error"] = correction
+                gold_out.write(json.dumps(record) + "\n")
             docs = [
                 {"id": turn["id"], "text": f"{turn['speaker']}: {turn['text']}", "observed_at": observed_date(turn["date"])}
                 for turn in turns
@@ -133,7 +167,7 @@ def recall(args: argparse.Namespace) -> None:
     totals = defaultdict(float)
     scored = 0
     for qid, entry in gold.items():
-        if not entry["evidence"]:
+        if not entry["evidence"] or not in_split(entry, args.split):
             continue
         scored += 1
         for k in ks:
@@ -185,6 +219,8 @@ def reader(args: argparse.Namespace) -> None:
                 hit_text[entry["qid"]] = texts
     with open(args.out, "w") as out:
         for entry in load_jsonl(args.gold):
+            if not in_split(entry, args.split):
+                continue
             turns = turns_by_conv[entry["conv"]]
             if args.context == "retrieval":
                 keep = set(ranked[entry["qid"]][: args.top_k])
@@ -205,8 +241,14 @@ def judge(args: argparse.Namespace) -> None:
             if hypothesis.get("error"):
                 continue
             entry = gold[hypothesis["id"]]
+            if args.labels == "audited":
+                if "answer_audited" not in entry:
+                    continue
+                gold_answer = entry["answer_audited"]
+            else:
+                gold_answer = entry["answer"]
             prompt = ACCURACY_PROMPT.format(
-                question=entry["question"], gold_answer=entry["answer"], generated_answer=hypothesis["response"]
+                question=entry["question"], gold_answer=gold_answer, generated_answer=hypothesis["response"]
             )
             out.write(json.dumps({"id": hypothesis["id"], "prompt": prompt}) + "\n")
 
@@ -237,16 +279,31 @@ def score(args: argparse.Namespace) -> None:
     gold = {entry["qid"]: entry for entry in load_jsonl(args.gold)}
     hypotheses = {entry["id"]: entry for entry in load_jsonl(args.hypotheses) if not entry.get("error")}
     judgements = {entry["id"]: entry for entry in load_jsonl(args.judgements) if not entry.get("error")}
+    audited = {}
+    if args.audited_judgements:
+        audited = {entry["id"]: entry for entry in load_jsonl(args.audited_judgements) if not entry.get("error")}
+        expected = {qid for qid, entry in gold.items() if "answer_audited" in entry and in_split(entry, args.split)}
+        missing_audited = (expected & set(hypotheses)) - set(audited)
+        if missing_audited:
+            raise SystemExit(
+                f"{len(missing_audited)} audited questions have no audited judgement, e.g. {sorted(missing_audited)[:3]}"
+            )
+    gold = {qid: entry for qid, entry in gold.items() if in_split(entry, args.split)}
     by_category = defaultdict(lambda: {"j": [], "f1": []})
     for qid, entry in gold.items():
         if qid not in judgements or qid not in hypotheses:
             continue
         bucket = by_category[entry["category"]]
-        bucket["j"].append(judge_label(judgements[qid]["response"]))
-        bucket["f1"].append(token_f1(hypotheses[qid]["response"], entry["answer"]))
+        corrected = bool(audited) and "answer_audited" in entry
+        judged = audited[qid] if corrected else judgements[qid]
+        reference = entry["answer_audited"] if corrected else entry["answer"]
+        bucket["j"].append(judge_label(judged["response"]))
+        bucket["f1"].append(token_f1(hypotheses[qid]["response"], reference))
     all_j = [value for bucket in by_category.values() for value in bucket["j"]]
     all_f1 = [value for bucket in by_category.values() for value in bucket["f1"]]
     report = {
+        "split": args.split,
+        "labels": "audited" if audited else "original",
         "judged": len(all_j),
         "missing": len(gold) - len(all_j),
         "j": sum(all_j) / len(all_j),
@@ -273,9 +330,11 @@ def main() -> None:
     p.add_argument("--data", required=True)
     p.add_argument("--jobs", required=True)
     p.add_argument("--gold", required=True)
+    p.add_argument("--audit", help="LoCoMo audit errors.json: adds answer_audited to corrected questions")
     p = sub.add_parser("recall")
     p.add_argument("--gold", required=True)
     p.add_argument("--ranked", required=True)
+    p.add_argument("--split", choices=["all", "dev", "test"], default="all", help="dev: conversations 0-2 (tune here); test: 3-9 (report here)")
     p.add_argument("--json-out")
     p = sub.add_parser("reader")
     p.add_argument("--data", required=True)
@@ -284,15 +343,20 @@ def main() -> None:
     p.add_argument("--ranked")
     p.add_argument("--top-k", type=int, default=30)
     p.add_argument("--hit-text", action="store_true")
+    p.add_argument("--split", choices=["all", "dev", "test"], default="all", help="dev: conversations 0-2 (tune here); test: 3-9 (report here)")
     p.add_argument("--out", required=True)
     p = sub.add_parser("judge")
     p.add_argument("--gold", required=True)
     p.add_argument("--hypotheses", required=True)
+    p.add_argument("--labels", choices=["original", "audited"], default="original",
+                   help="audited: judge only the audit-corrected questions against answer_audited")
     p.add_argument("--out", required=True)
     p = sub.add_parser("score")
     p.add_argument("--gold", required=True)
     p.add_argument("--hypotheses", required=True)
     p.add_argument("--judgements", required=True)
+    p.add_argument("--audited-judgements", help="judge --labels audited output; replaces the corrected questions' labels")
+    p.add_argument("--split", choices=["all", "dev", "test"], default="all", help="dev: conversations 0-2 (tune here); test: 3-9 (report here)")
     p.add_argument("--json-out")
     args = parser.parse_args()
     {"prepare": prepare, "recall": recall, "reader": reader, "judge": judge, "score": score}[args.command](args)
