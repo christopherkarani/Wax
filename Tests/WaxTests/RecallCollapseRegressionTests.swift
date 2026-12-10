@@ -231,7 +231,7 @@ struct RecallCollapseRegressionTests {
                 #expect(write.ok == true, "remember failed: \(write.error ?? "nil")")
             }
 
-            func recallTexts(_ query: String) async throws -> (texts: [String], collapsed: Int) {
+            func recallTexts(_ query: String) async throws -> (texts: [String], collapsed: Int64) {
                 let recall = await service.handle(.init(
                     command: "recall",
                     arguments: [
