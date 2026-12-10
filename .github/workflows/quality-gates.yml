@@ -70,6 +70,10 @@ jobs:
         run: bash Resources/scripts/quality/submodule_contract_tests.sh
       - name: Website workflow contract
         run: bash Resources/scripts/quality/website_workflow_tests.sh
+      - name: Install Claude Code CLI for plugin validation
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Claude Code plugin contract
+        run: bash Resources/scripts/quality/claude_plugin_tests.sh
 
   # The gate script's harness uses BSD `script -q -F`, so its self-tests run on
   # macOS. No Xcode selection or Swift build is needed.

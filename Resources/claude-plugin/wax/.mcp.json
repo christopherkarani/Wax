@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wax": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/wax-plugin",
+      "args": ["serve"]
+    }
+  }
+}
