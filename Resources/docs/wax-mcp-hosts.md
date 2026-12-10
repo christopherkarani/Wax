@@ -450,6 +450,33 @@ host's JSON stdin and never fails the host:
   (`clientInfo.name` `claude-code`), so the SessionEnd checkpoint closes the
   same session the agent wrote to. Other clients keep transport keying.
 
+#### Import past Claude Code sessions
+
+Hooks only see sessions from now on. To start with your history,
+`wax-cli mcp import-history` reads Claude Code's own transcripts
+(`~/.claude/projects/<project>/<session>.jsonl`) and stores one memory per
+session, using the same bounded digest as the SessionEnd capture: title, first
+request, branch, files changed, commands run, the latest compaction summary
+and the last assistant message. No LLM is called and the transcript itself is
+not stored.
+
+```bash
+wax-cli mcp import-history --dry-run      # counts + one preview, writes nothing
+wax-cli mcp import-history                # last 90 days, newest 200 sessions
+wax-cli mcp import-history --since-days 30 --max-sessions 50
+```
+
+Each memory is a durable `fact` in the session's project, dated when the
+session ended, with `wax.host: claude-code`, `wax.capture: import`,
+`wax.host_session: <session id>` and `wax.source_kind: claude_code_history`.
+Text goes through the same `<private>` and credential scrubbing as capture;
+a digest the broker still flags as secret-like is skipped and reported.
+Subagent transcripts are skipped. Re-running is safe: a ledger beside the
+store (`~/.wax/import/claude-history.json`) skips unchanged transcripts,
+replaces a grown session's memory in place (`remember` with `supersedes`), and
+never re-imports a session whose memory you forgot (for example from the
+`/viewer` page).
+
 Cursor's `sessionStart` prime is **not** wired by the installer: the hook
 format reserves a `requiresLiveInjectionProbe` marker for a future live
 `additional_context` probe, and the entry stays off until that probe exists.
