@@ -111,7 +111,7 @@ def parse_evidence(evidence: list) -> list:
 
 def load_audit(path: str) -> dict:
     """Score-corrupting corrections from the LoCoMo audit (github.com/dial481/locomo-audit,
-    errors.json, CC BY-NC 4.0; not vendored here): {(conv, qa index): (corrected answer, type)}.
+    errors.json, CC BY-NC 4.0; not vendored here): {(conv, qa index): (corrected answer, error type, audited question text)}.
     Citation-only issues (WRONG_CITATION), whose golden answer is right, are left out."""
     with open(path) as handle:
         errors = json.load(handle)
@@ -121,7 +121,9 @@ def load_audit(path: str) -> dict:
         # The audit counts 99 score-corrupting errors; WRONG_CITATION entries only fix evidence ids.
         if not match or error["error_type"] == "WRONG_CITATION":
             continue
-        corrections[(int(match.group(1)), int(match.group(2)))] = (str(error["correct_answer"]), error["error_type"])
+        corrections[(int(match.group(1)), int(match.group(2)))] = (
+            str(error["correct_answer"]), error["error_type"], error["question"]
+        )
     return corrections
 
 
@@ -149,9 +151,10 @@ def prepare(args: argparse.Namespace) -> None:
                 }
                 correction = corrections.get((conv_index, q_index))
                 if correction:
-                    if qa["question"] != samples[conv_index]["qa"][q_index]["question"]:
-                        raise SystemExit(f"audit entry does not match {qid}")
-                    record["answer_audited"], record["audit_error"] = correction
+                    answer, error_type, audited_question = correction
+                    if qa["question"] != audited_question:
+                        raise SystemExit(f"audit entry does not match {qid}: {audited_question!r}")
+                    record["answer_audited"], record["audit_error"] = answer, error_type
                 gold_out.write(json.dumps(record) + "\n")
             docs = [
                 {"id": turn["id"], "text": f"{turn['speaker']}: {turn['text']}", "observed_at": observed_date(turn["date"])}
