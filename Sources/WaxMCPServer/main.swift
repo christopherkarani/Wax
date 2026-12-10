@@ -60,9 +60,6 @@ struct WaxMCPServerCommand: ParsableCommand {
     @Option(name: .customLong("session-root"), help: "Directory for broker-managed virtual session stores. Custom --store-path values isolate a private session root unless this flag or WAX_SESSION_ROOT / WAX_SESSION_ROOT_DIR is set.")
     var sessionRoot = AgentBrokerPathing.defaultSessionRootPath
 
-    @Option(name: .customLong("license-key"), help: "Wax license key (fallback: WAX_LICENSE_KEY)")
-    var licenseKey: String?
-
     @Option(name: .customLong("embedder"), help: "Embedder for new stores: auto (default), minilm, arctic, or e5. auto picks e5 unless a store the broker serves is bound to MiniLM; existing stores keep the embedder that wrote them")
     var embedderChoice: String = "auto"
 
@@ -100,9 +97,6 @@ struct WaxMCPServerCommand: ParsableCommand {
             do {
                 try await command.runServer()
                 exitProcess(EXIT_SUCCESS)
-            } catch let error as LicenseValidator.ValidationError {
-                writeStderr(error.localizedDescription)
-                exitProcess(EXIT_FAILURE)
             } catch {
                 writeStderr("wax-mcp failed: \(error)")
                 exitProcess(EXIT_FAILURE)
@@ -117,13 +111,6 @@ struct WaxMCPServerCommand: ParsableCommand {
         guard normalizedTransport == "stdio" || normalizedTransport == "http" else {
             throw MCP.MCPError.invalidRequest("transport must be 'stdio' or 'http'")
         }
-        let licenseEnabled = licenseValidationEnabled()
-        if licenseEnabled {
-            let resolvedLicense = normalizedLicense()
-            // LicenseValidator is nonisolated — call directly, no MainActor hop needed.
-            try LicenseValidator.validate(key: resolvedLicense)
-        }
-
         var memoryConfig = OrchestratorConfig.default
         memoryConfig.enableStructuredMemory = featureFlagEnabled(
             "WAX_MCP_FEATURE_STRUCTURED_MEMORY",
@@ -165,7 +152,6 @@ struct WaxMCPServerCommand: ParsableCommand {
                 "transport=\(normalizedTransport) " +
                 "structuredMemory=\(memoryConfig.enableStructuredMemory) " +
                 "accessStatsScoring=\(memoryConfig.enableAccessStatsScoring) " +
-                "licenseValidation=\(licenseEnabled) " +
                 "vectorSearch=\(!noEmbedder) " +
                 "embedder=\(noEmbedder ? "text-only" : embedderChoice.lowercased()) " +
                 "rerank=\(!noRerank)"
@@ -303,20 +289,9 @@ struct WaxMCPServerCommand: ParsableCommand {
         return server
     }
 
-    private func normalizedLicense() -> String? {
-        if let licenseKey {
-            return licenseKey
-        }
-        return ProcessInfo.processInfo.environment["WAX_LICENSE_KEY"]
-    }
-
     private func normalizedHTTPAuthToken() -> String? {
         HTTPAuthPolicy.normalizedToken(httpAuthToken)
             ?? HTTPAuthPolicy.normalizedToken(ProcessInfo.processInfo.environment["WAX_MCP_HTTP_AUTH_TOKEN"])
-    }
-
-    private func licenseValidationEnabled() -> Bool {
-        featureFlagEnabled("WAX_MCP_FEATURE_LICENSE", default: false)
     }
 
     private func featureFlagEnabled(_ key: String, default defaultValue: Bool) -> Bool {

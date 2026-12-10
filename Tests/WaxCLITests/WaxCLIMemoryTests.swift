@@ -1445,43 +1445,6 @@ struct WaxCLIMemoryTests {
         #expect(!mcpChecksum.contains(fixtureRoot.path))
     }
 
-    @Test func mcpInstallDryRunRedactsLicenseKey() async throws {
-        let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wax-cli-install-redaction-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
-
-        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
-        let fakeServer = tempRoot.appendingPathComponent("wax-mcp")
-        try makeExecutableStub(at: fakeServer)
-        // Hermetic host selection: explicit --hosts avoids auto-detection
-        // (which throws on host-less machines), and a stub `claude` on PATH
-        // keeps the dry-run on the command-printing path. Dry-run never
-        // executes the stub.
-        try makeExecutableStub(at: tempRoot.appendingPathComponent("claude"))
-        let path = "\(tempRoot.path):\(ProcessInfo.processInfo.environment["PATH"] ?? "")"
-
-        let cli = try builtProductPath(named: "wax-cli")
-        let secret = "wax_secret_\(UUID().uuidString)"
-        let output = try await runProcess(
-            executableURL: URL(fileURLWithPath: cli),
-            arguments: [
-                "mcp", "install",
-                "--dry-run",
-                "--skip-build",
-                "--server-path", fakeServer.path,
-                "--license-key", secret,
-                "--hosts", "claude",
-            ],
-            environment: ["PATH": path],
-            timeout: 20
-        )
-
-        #expect(output.status == EXIT_SUCCESS, "mcp install --dry-run should succeed")
-        #expect(!output.stdout.contains(secret), "dry-run stdout must not include the raw license key")
-        #expect(!output.stderr.contains(secret), "dry-run stderr must not include the raw license key")
-        #expect(output.stdout.contains("WAX_LICENSE_KEY=<redacted>"))
-    }
-
     @Test func mcpInstallKeepsPreviousClaudeRegistrationWhenAddFails() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("wax-cli-install-claude-restore-\(UUID().uuidString)", isDirectory: true)
@@ -1528,7 +1491,7 @@ struct WaxCLIMemoryTests {
             "type": "stdio",
             "command": "/previous/wax-mcp",
             "args": ["--store-path", "/previous/memory.wax"],
-            "env": ["WAX_MCP_FEATURE_LICENSE": "0"],
+            "env": ["WAX_MCP_FEATURE_STRUCTURED_MEMORY": "1"],
         ]
         let claudeConfig = tempRoot.appendingPathComponent(".claude.json")
         try JSONSerialization.data(withJSONObject: [
@@ -1566,43 +1529,6 @@ struct WaxCLIMemoryTests {
         )
         #expect(NSDictionary(dictionary: restored).isEqual(to: previous))
         #expect(after?["numStartups"] as? Int == 3)
-    }
-
-    @Test func mcpServePassesLicenseKeyInEnvironmentOnly() async throws {
-        let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wax-cli-serve-license-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
-
-        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
-        let argvFile = tempRoot.appendingPathComponent("argv.txt")
-        let envFile = tempRoot.appendingPathComponent("env.txt")
-        let fakeServer = tempRoot.appendingPathComponent("wax-mcp")
-        try """
-        #!/bin/sh
-        printf '%s\n' "$*" > "\(argvFile.path)"
-        printf '%s\n' "$WAX_LICENSE_KEY" > "\(envFile.path)"
-        exit 0
-        """.write(to: fakeServer, atomically: true, encoding: .utf8)
-        try setExecutable(fakeServer)
-
-        let cli = try builtProductPath(named: "wax-cli")
-        let secret = "wax_secret_\(UUID().uuidString)"
-        let output = try await runProcess(
-            executableURL: URL(fileURLWithPath: cli),
-            arguments: [
-                "mcp", "serve",
-                "--server-path", fakeServer.path,
-                "--store-path", tempRoot.appendingPathComponent("memory.wax").path,
-                "--license-key", secret,
-            ],
-            timeout: 20
-        )
-
-        #expect(output.status == EXIT_SUCCESS, "mcp serve should propagate the stub server exit status")
-        let argv = try String(contentsOf: argvFile, encoding: .utf8)
-        let env = try String(contentsOf: envFile, encoding: .utf8)
-        #expect(!argv.contains(secret), "mcp serve must not expose the raw license key in child argv")
-        #expect(env.trimmingCharacters(in: .whitespacesAndNewlines) == secret)
     }
 
     @Test func entityUpsertNoCommitFallsBackToDirectStore() async throws {

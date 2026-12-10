@@ -3910,55 +3910,6 @@ func graphToolsRoundTripWorks() async throws {
     }
 }
 
-@Test
-func licenseValidatorRejectsInvalidFormat() {
-    do {
-        try LicenseValidator.validate(key: "bad-key")
-        #expect(Bool(false))
-    } catch let error as LicenseValidator.ValidationError {
-        #expect(error == .invalidLicenseKey)
-    } catch {
-        #expect(Bool(false))
-    }
-}
-
-@Test
-func licenseValidatorTrialPassAndExpiration() throws {
-    let originalDefaults = LicenseValidator.trialDefaults
-    let originalKey = LicenseValidator.firstLaunchKey
-    let originalKeychain = LicenseValidator.keychainEnabled
-
-    let suiteName = "wax-mcp-tests-\(UUID().uuidString)"
-    guard let suite = UserDefaults(suiteName: suiteName) else {
-        throw NSError(domain: "WaxMCPServerTests", code: 1, userInfo: nil)
-    }
-
-    LicenseValidator.trialDefaults = suite
-    LicenseValidator.firstLaunchKey = "wax_first_launch_test"
-    LicenseValidator.keychainEnabled = false
-
-    defer {
-        LicenseValidator.trialDefaults = originalDefaults
-        LicenseValidator.firstLaunchKey = originalKey
-        LicenseValidator.keychainEnabled = originalKeychain
-        suite.removePersistentDomain(forName: suiteName)
-    }
-
-    try LicenseValidator.validate(key: nil)
-
-    suite.set(
-        Date(timeIntervalSinceNow: -(15 * 24 * 60 * 60)),
-        forKey: LicenseValidator.firstLaunchKey
-    )
-
-    do {
-        try LicenseValidator.validate(key: nil)
-        #expect(Bool(false))
-    } catch let error as LicenseValidator.ValidationError {
-        #expect(error == .trialExpired)
-    }
-}
-
 private func withTemporaryDirectory(
     _ body: (URL) async throws -> Void
 ) async throws {
