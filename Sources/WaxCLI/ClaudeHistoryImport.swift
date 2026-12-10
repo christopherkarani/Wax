@@ -471,12 +471,10 @@ extension WaxCLI.MCP {
                     requireVector: false,
                     embedderTuning: .fromEnvironment()
                 )
-                let started = try await AgentBrokerClient.ensureAvailable(configuration: brokerConfiguration)
-                defer {
-                    if started {
-                        try? AgentBrokerClient.shutdownOwnedBrokerIfReachable(configuration: brokerConfiguration)
-                    }
-                }
+                // The broker is shared with every wax-mcp on this store, and one
+                // may attach while the import runs, so the import never stops it:
+                // a broker this call started leaves on its own idle timeout.
+                _ = try await AgentBrokerClient.ensureAvailable(configuration: brokerConfiguration)
                 report = await ClaudeHistoryImporter.run(options: options, ledger: &ledger, remember: { arguments in
                     let response = try await AgentBrokerClient.perform(
                         request: AgentBrokerRequest(command: "remember", arguments: arguments),
