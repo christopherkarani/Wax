@@ -261,6 +261,10 @@ package enum LayeredRecall {
         /// (``LayeredRecall/searchesAllProjects(scope:identity:)``). Only the
         /// `recall` command opts in; other callers (compact_context) stay fenced.
         package var searchesAllProjectsWhenUnresolved: Bool
+        /// Whether a resolved project scope also ranks unscoped standing
+        /// knowledge (``LayeredRecall/unscopedKnowledgeTypes``): lessons and
+        /// decisions saved with no project. Only the `recall` command opts in.
+        package var includesUnscopedKnowledge: Bool
 
         package var scope: Scope { identity.scope }
         package var sessionID: UUID? { identity.sessionID }
@@ -292,7 +296,8 @@ package enum LayeredRecall {
             timeRange: SearchTimeRange? = nil,
             memoryTypes: [MemoryType] = [],
             includeWorking: Bool = false,
-            searchesAllProjectsWhenUnresolved: Bool = false
+            searchesAllProjectsWhenUnresolved: Bool = false,
+            includesUnscopedKnowledge: Bool = false
         ) {
             self.query = query
             self.identity = identity
@@ -307,6 +312,7 @@ package enum LayeredRecall {
             self.memoryTypes = memoryTypes
             self.includeWorking = includeWorking
             self.searchesAllProjectsWhenUnresolved = searchesAllProjectsWhenUnresolved
+            self.includesUnscopedKnowledge = includesUnscopedKnowledge
         }
 
         /// This request ranks every project because it resolved none.

@@ -66,3 +66,58 @@ func matchPlanTreatsControlCharactersAsSeparators() throws {
     }
     #expect(MatchPlan.plan(query: "\u{0}") == nil)
 }
+
+// MARK: - Long queries keep their specific terms
+
+@Test
+func matchPlanShortQueryKeepsEveryTokenInOrder() {
+    let tokens = MatchPlan.tokens(from: "Why does RVDomain reject pipe2 here")
+    #expect(tokens == ["why", "does", "rvdomain", "reject", "pipe2", "here"])
+}
+
+@Test
+func matchPlanLongPromptKeepsIdentifiersErrorsAndPathsPastTheCap() {
+    let prompt = """
+    Hey, could you please take a look at this for me because something seems really off \
+    and I have been stuck on it most of the afternoon now trying many different things \
+    with the build and the tests and the server. It crashes in Sources/RVCore/Domain.swift \
+    with EPIPE after RVDomain.bind calls pipe2, error: 'broken pipe on write'.
+    """
+    let tokens = MatchPlan.tokens(from: prompt)
+    #expect(tokens.count == 16)
+    for term in ["rvdomain", "pipe2", "epipe", "domain", "swift", "rvcore", "broken", "pipe", "write"] {
+        #expect(tokens.contains(term), "missing \(term) in \(tokens)")
+    }
+    // Plain words fill what is left, and the query's order holds.
+    #expect(tokens.first == "hey")
+    #expect(tokens.firstIndex(of: "rvcore")! < tokens.firstIndex(of: "pipe2")!)
+}
+
+@Test
+func matchPlanSalienceRecognisesIdentifierShapes() {
+    #expect(MatchPlan.isSalient(rawToken: "pipe2", inPathOrQuote: false))
+    #expect(MatchPlan.isSalient(rawToken: "RVDomain", inPathOrQuote: false))
+    #expect(MatchPlan.isSalient(rawToken: "EPIPE", inPathOrQuote: false))
+    #expect(MatchPlan.isSalient(rawToken: "SSH", inPathOrQuote: false))
+    #expect(MatchPlan.isSalient(rawToken: "run-hook", inPathOrQuote: false))
+    #expect(MatchPlan.isSalient(rawToken: "max_tokens", inPathOrQuote: false))
+    #expect(MatchPlan.isSalient(rawToken: "anything", inPathOrQuote: true))
+    #expect(!MatchPlan.isSalient(rawToken: "Please", inPathOrQuote: false))
+    #expect(!MatchPlan.isSalient(rawToken: "server", inPathOrQuote: false))
+    #expect(!MatchPlan.isSalient(rawToken: "2024", inPathOrQuote: false))
+}
+
+@Test
+func matchPlanSalientChunksFindPathsSymbolsAndQuotedErrors() {
+    let text = """
+    the run failed again in Tools/rvd/main.swift, see `ssh: connect to host mini port 22` \
+    and then RVDomain.init() threw. Nothing else changed.
+    """
+    let chunks = MatchPlan.salientChunks(in: text)
+    #expect(chunks.contains("Tools/rvd/main.swift"))
+    #expect(chunks.contains("RVDomain.init"))
+    #expect(chunks.contains("ssh"))
+    #expect(chunks.contains("22"))
+    #expect(!chunks.contains("failed"))
+    #expect(!chunks.contains("Nothing"))
+}

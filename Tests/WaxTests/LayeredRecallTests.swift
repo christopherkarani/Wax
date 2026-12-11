@@ -741,6 +741,60 @@ struct LayeredRecallTests {
     }
 
     @Test
+    func layeredRecallScopedRetrievalCanAcceptUnscopedFrames() throws {
+        let identity = LayeredRecall.Identity(project: "rv", repo: "rv")
+        let filter = LayeredRecall.frameFilterForScopedRetrieval(
+            base: nil,
+            scope: .project,
+            identity: identity,
+            includeUnscoped: true
+        )
+        let metadata = try #require(filter?.metadataFilter)
+        #expect(metadata.requiredEntries[MemoryMetadataKeys.project] == nil)
+        #expect(metadata.acceptedValues[MemoryMetadataKeys.project] == ["rv", MetadataFilter.unsetValue])
+        #expect(metadata.matchesEntries([MemoryMetadataKeys.project: "rv", MemoryMetadataKeys.repo: "rv"]))
+        #expect(metadata.matchesEntries([:]))
+        #expect(metadata.matchesEntries(nil))
+        #expect(metadata.matchesEntries([MemoryMetadataKeys.project: "", MemoryMetadataKeys.repo: "rv"]))
+        #expect(!metadata.matchesEntries([MemoryMetadataKeys.project: "Wax"]))
+        #expect(!metadata.matchesEntries([MemoryMetadataKeys.project: "rv", MemoryMetadataKeys.repo: "Wax"]))
+
+        // A caller's exact project entry still wins over the unscoped allowance.
+        let pinned = LayeredRecall.frameFilterForScopedRetrieval(
+            base: FrameFilter(metadataFilter: MetadataFilter(requiredEntries: [MemoryMetadataKeys.project: "rv"])),
+            scope: .project,
+            identity: identity,
+            includeUnscoped: true
+        )
+        #expect(pinned?.metadataFilter?.matchesEntries([:]) == false)
+    }
+
+    @Test
+    func layeredRecallUnscopedHitsInAProjectMustBeStandingKnowledge() {
+        let identity = LayeredRecall.Identity(project: "rv", repo: "rv")
+        let type = MemoryMetadataKeys.type
+        let hits = [
+            layeredHit(frameID: 1, score: 0.9, text: "scoped note", horizon: .durable,
+                       metadata: [MemoryMetadataKeys.project: "rv", type: "note"]),
+            layeredHit(frameID: 2, score: 0.8, text: "unscoped lesson", horizon: .durable,
+                       metadata: [type: "lesson"]),
+            layeredHit(frameID: 3, score: 0.7, text: "unscoped note", horizon: .durable,
+                       metadata: [type: "note"]),
+            layeredHit(frameID: 4, score: 0.6, text: "unscoped handoff", horizon: .durable,
+                       metadata: [type: "handoff"]),
+            layeredHit(frameID: 5, score: 0.5, text: "untyped", horizon: .durable),
+            layeredHit(frameID: 6, score: 0.4, text: "unscoped decision", horizon: .durable,
+                       metadata: [type: "decision"]),
+            layeredHit(frameID: 7, score: 0.3, text: "own session", horizon: .working,
+                       metadata: [type: "note"]),
+        ]
+        let kept = LayeredRecall.filterUnscopedToKnowledge(hits, identity: identity)
+        #expect(kept.map(\.frameID) == [1, 2, 6, 7])
+        // Unresolved identity is left alone.
+        #expect(LayeredRecall.filterUnscopedToKnowledge(hits, identity: .init()).count == hits.count)
+    }
+
+    @Test
     func layeredRecallMergeBreaksEqualScoresByNewestTimestamp() {
         let older = layeredHit(
             frameID: 1,
@@ -883,11 +937,16 @@ struct LayeredRecallTests {
         )
         #expect(filter?.metadataFilter?.requiredEntries[MemoryMetadataKeys.type] == MemoryType.userPreference.rawValue)
 
+        // Several types are accepted values: any one matches at retrieval.
         let multi = LayeredRecall.frameFilterForMemoryTypes(
             base: nil,
             types: [.userPreference, .lesson]
         )
-        #expect(multi == nil)
+        #expect(multi?.metadataFilter?.requiredEntries[MemoryMetadataKeys.type] == nil)
+        #expect(
+            multi?.metadataFilter?.acceptedValues[MemoryMetadataKeys.type]
+                == [MemoryType.userPreference.rawValue, MemoryType.lesson.rawValue]
+        )
 
         let empty = LayeredRecall.frameFilterForMemoryTypes(base: nil, types: [])
         #expect(empty == nil)

@@ -34,6 +34,21 @@ struct MCPPromptPrefetchTests {
         #expect(query.count == PromptPrefetchQuery.maximumCharacters)
     }
 
+    @Test func longPromptKeepsErrorStringsAndPathsPastTheCut() throws {
+        let preamble = String(repeating: "the deploy went sideways again today ", count: 20)
+        let prompt = preamble + """
+        Here is the log:
+        ssh: connect to host build-mini port 22: Connection refused
+        at Tools/rvd/Sources/Daemon.swift:88 in RVDomain.start()
+        """
+        let query = try #require(PromptPrefetchQuery.make(from: prompt))
+        #expect(query.count <= PromptPrefetchQuery.maximumCharacters)
+        #expect(query.hasPrefix("the deploy went sideways"))
+        for term in ["build-mini", "Tools/rvd/Sources/Daemon.swift:88", "RVDomain.start"] {
+            #expect(query.contains(term), "missing \(term) in \(query)")
+        }
+    }
+
     // MARK: - Seen store
 
     @Test func seenKeyIgnoresCaseWhitespaceAndTruncationTail() {

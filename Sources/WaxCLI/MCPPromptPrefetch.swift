@@ -151,8 +151,26 @@ enum PromptPrefetchQuery {
         guard collapsed.count >= minimumCharacters, !collapsed.hasPrefix("/") else {
             return nil
         }
-        return String(collapsed.prefix(maximumCharacters))
+        guard collapsed.count > maximumCharacters else { return collapsed }
+        // A long paste often puts the error string, file path or symbol that
+        // names the problem past the cut. Keep the opening, then append the
+        // specific terms from the rest.
+        let headLimit = maximumCharacters - maximumTailCharacters
+        let head = String(collapsed.prefix(headLimit))
+        let headKeys = Set(MatchPlan.salientChunks(in: head).map { $0.lowercased() })
+        var tail = ""
+        for chunk in MatchPlan.salientChunks(in: String(collapsed.dropFirst(headLimit)))
+        where !headKeys.contains(chunk.lowercased()) {
+            let addition = tail.isEmpty ? chunk : " " + chunk
+            guard tail.count + addition.count <= maximumTailCharacters - 1 else { continue }
+            tail += addition
+        }
+        guard !tail.isEmpty else { return String(collapsed.prefix(maximumCharacters)) }
+        return head + " " + tail
     }
+
+    /// Room, within ``maximumCharacters``, for terms taken from past the cut.
+    static let maximumTailCharacters = 192
 }
 
 extension MCPPrimeRunner {
