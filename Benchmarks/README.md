@@ -151,7 +151,6 @@ python3 -I $S/locomo.py reader --data $DATA/locomo/locomo10.json --gold $RUNS/lo
 
 Categories 1-4 only (1,540 questions); category 5 has no gold answer.
 
-<<<<<<< ours
 **Tuning split.** `reader`, `recall` and `score` take `--split dev|test|all` (default `all`). Dev is
 conversations 0-2 (385 questions), test is 3-9 (1,155). Choose settings such as reader top-k on
 `dev` and report `test`, so a published score is never the one its settings were picked on.
@@ -171,13 +170,12 @@ python3 -I $S/locomo.py judge --gold $RUNS/locomo.gold.jsonl --hypotheses reader
 python3 -I $S/locomo.py score --gold $RUNS/locomo.gold.jsonl --hypotheses reader.responses.jsonl \
   --judgements judge.responses.jsonl --audited-judgements judge-audited.responses.jsonl --split test
 ```
-=======
+
 `reader --prompt wax` lets the reader reason briefly over the dated turns and end with
 `Final answer: ...`; the judge and token F1 see only the text after that marker. `--neighbors N`
 also shows the N turns before and after each retrieved turn from the same session, so the reader
 sees passages instead of single lines. Both are opt-in (defaults `--prompt mem0`, `--neighbors 0`);
 report the reader and the context size with any row that uses them.
->>>>>>> theirs
 
 `prepare` gives each turn its session date as `observed_at`, so `retrieve` resolves relative
 dates in it (`--relative-dates off` keeps the raw turns). To show the reader the stored,
