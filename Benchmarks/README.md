@@ -13,6 +13,7 @@ depends on the parent package with the `MiniLMEmbeddings`, `ArcticEmbeddings` an
 | LongMemEval-S QA | Answer accuracy with Wax as the memory | LongMemEval `src/generation`, `src/evaluation` |
 | LoCoMo retrieval + QA | Evidence recall and LLM-judge accuracy (J) | Mem0 `evaluation/` (commit aae5989e) |
 | BEAM retrieval + QA (100K, 500K, 1M) | Rubric-judge score over ten memory abilities | BEAM `src/` (commit b2da22ea) |
+| MemoryAgentBench (string-metric tasks) | Accurate retrieval, conflict resolution, test-time learning, long-range understanding | MemoryAgentBench (commit 53802608) |
 | Systems | Ingest rate, disk, cold open, query latency, recall@10 vs exact | MS MARCO passages + all-MiniLM-L6-v2 |
 
 ## Layout
@@ -28,6 +29,7 @@ scripts/longmemeval_qa.py         reader prompts (CoT, json history), per-type j
 scripts/locomo.py                 LoCoMo prepare / recall / reader / judge / score (Mem0 prompts)
 scripts/llm_run.py                resumable parallel runner over `claude -p`
 scripts/beam.py                   BEAM prepare / reader / judge / score (BEAM's prompts, read from its checkout)
+scripts/mab.py                    MemoryAgentBench prepare / reader / score (its templates, read from its checkout)
 scripts/mem0_locomo.py            mem0 (open-source mem0ai) on LoCoMo: ingest, search, reader prompts
 scripts/embed_server.py           local HTTP embedder, so Wax and a baseline can share one model
 scripts/perf_*.py, perf_run_all.sh  systems benchmark data prep, competitors, driver, summary
@@ -199,7 +201,50 @@ The overall score is the mean of the ten per-ability means. BEAM's long-context 
 `reader --context full`. A degenerate event-ordering answer whose tau is undefined scores 0
 (BEAM's code would carry NaN into the mean).
 
-## 5. Systems benchmark
+## 5. MemoryAgentBench
+
+MemoryAgentBench ([paper](https://arxiv.org/abs/2507.05257),
+[code](https://github.com/HUST-AI-HYZ/MemoryAgentBench), MIT;
+[data](https://huggingface.co/datasets/ai-hyz/MemoryAgentBench)) feeds long contexts as chunks and
+asks questions after all of them. `mab.py` follows its RAG agent: one Wax store per context, one doc
+per 4,096-token chunk (nltk sentences, gpt-4o-mini tokens) wrapped in the task's memorize template,
+the top 10 chunks as `Memory i:` blocks before the task's query template, its system message, and
+its `post_process` metrics. The primary metric per task is the one its README maps to "accuracy":
+substring exact match (RULER-QA, EventQA, FactConsolidation), exact match (ICL, DetectiveQA) and
+Recall@5 (movie recommendation). Templates and per-task sample counts are read from the
+MemoryAgentBench checkout and never imported. LongMemEval and InfBench-Sum need its GPT-4o judge and
+are not supported yet.
+
+```bash
+git clone https://github.com/HUST-AI-HYZ/MemoryAgentBench $DATA/mab && git -C $DATA/mab checkout 53802608
+hf download ai-hyz/MemoryAgentBench --repo-type dataset --local-dir $DATA/mab-data
+python3 -m venv $DATA/mab-venv && $DATA/mab-venv/bin/pip install pyarrow tiktoken nltk
+$DATA/mab-venv/bin/python -I $S/mab.py prepare --mab $DATA/mab --data $DATA/mab-data --suite all \
+  --jobs $RUNS/mab.jobs.jsonl --gold $RUNS/mab.gold.jsonl          # or --sub-datasets ruler_qa1_197K,...
+$BIN retrieve --input $RUNS/mab.jobs.jsonl --output $RUNS/mab-wax.ranked.jsonl --embedder e5 --top-k 50
+python3 -I $S/mab.py reader --gold $RUNS/mab.gold.jsonl --jobs $RUNS/mab.jobs.jsonl \
+  --ranked $RUNS/mab-wax.ranked.jsonl --top-k 10 --out reader.jsonl  # or --context full
+python3 -I $S/llm_run.py --input reader.jsonl --output reader.responses.jsonl --model claude-sonnet-5-5
+python3 -I $S/mab.py score --gold $RUNS/mab.gold.jsonl --hypotheses reader.responses.jsonl \
+  --entity2id $DATA/mab-data/entity2id.json --json-out mab.metrics.json
+```
+
+Notes on fidelity:
+
+- The retrieval query is MemoryAgentBench's: the text after "Now Answer the Question:" or "Here is
+  the conversation:", else the whole templated query.
+- Its RAG agent drops the oldest chunks once a context passes 300,000 tokens; `mab.py` keeps every
+  chunk, so on RULER-QA2 and the 262k tasks Wax searches more of the context than its RAG baselines.
+- `--context full` is its long-context agent: all memorized chunks, then the query, cut from the
+  front to `--max-context-tokens` (200,000, as in its Claude config).
+- The memorize template's timestamp is fixed (`2025-01-01 00:00:00`) instead of the wall clock.
+- `score` also reports `label_exact_match` for ICL (exact match after dropping a leading "label:"),
+  which MemoryAgentBench's README recommends over its strict parser; the primary metric stays its
+  exact match.
+- Without tiktoken and nltk, `prepare --approx-chunking` packs regex sentences at 4 characters per
+  token. Use it only for smoke tests.
+
+## 6. Systems benchmark
 
 ```bash
 export PERF_DIR=/path/to/perf   # needs a venv at $PERF_DIR/venv with the competitor packages, or set PYTHON
