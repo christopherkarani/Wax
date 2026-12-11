@@ -24,6 +24,9 @@ package actor AgentBrokerService {
     /// Reranks recall once hits merge across stores; `nil` keeps the merge's order.
     let reranking: RerankStage?
     let brokerInstanceID = UUID().uuidString
+    /// What `ping` reports about this broker, so a newer client can tell whether to
+    /// take the store over from it. Set by the daemon; nil in-process.
+    private var brokerIdentity: BrokerIdentity?
     let virtualSessions: VirtualSessionStore
     let endedSessions: DiskEndedSessionStore
     private let commandMutex = AsyncMutex()
@@ -198,6 +201,10 @@ package actor AgentBrokerService {
                 fallback: "broker started without startup maintenance"
             )
         }
+    }
+
+    package func setBrokerIdentity(_ identity: BrokerIdentity) {
+        brokerIdentity = identity
     }
 
     package func close() async throws {
@@ -446,7 +453,11 @@ package actor AgentBrokerService {
                 payload = try await memoryList(command)
                 shouldExit = false
             case .ping:
-                payload = .object(["status": .string("ok")])
+                var fields: [String: AgentBrokerValue] = ["status": .string("ok")]
+                if let brokerIdentity {
+                    fields[BrokerIdentity.payloadKey] = brokerIdentity.brokerValue
+                }
+                payload = .object(fields)
                 shouldExit = false
             }
 
