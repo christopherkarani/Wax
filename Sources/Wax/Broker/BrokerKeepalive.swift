@@ -66,7 +66,9 @@ package enum BrokerKeepalive {
         // `try?` above swallows cancellation; a server that is exiting must not
         // start a broker on its way out.
         try Task.checkCancellation()
-        if await AgentBrokerClient.isSocketLiveOffPool(socketPath: configuration.socketPath) {
+        if await AgentBrokerClient.isSocketLiveOffPool(
+            socketPath: AgentBrokerClient.resolvedConfiguration(configuration).socketPath
+        ) {
             guard priorUnanswered + 1 >= unansweredLimit else {
                 return .unanswered
             }
