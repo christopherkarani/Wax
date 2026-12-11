@@ -114,7 +114,7 @@ extension LayeredRecall {
             let ownWorking = Self.filterForeignTaskState(typedWorking, sessionID: request.sessionID)
             let ownDurable = Self.filterForeignTaskState(typedDurable, sessionID: request.sessionID)
             // With no project resolved there is no fence to apply: rank every project.
-            let searchAll = Self.searchesAllProjects(scope: request.scope, identity: identity)
+            let searchAll = request.searchesAllProjects(identity: identity)
             let scopedSession = searchAll ? ownWorking : Self.filterHitsByProject(
                 ownWorking,
                 project: identity.project,

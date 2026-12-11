@@ -578,21 +578,37 @@ extension LayeredRecall {
 
     /// Scope selection after merge (project hard-filter + miss messaging).
     /// `scope=session` and `scope=global` skip project hard-filter (C7), and so
-    /// does a project scope that resolved no project (``searchesAllProjects``).
+    /// does a project scope that resolved no project when `allProjectsWhenUnresolved`
+    /// (``searchesAllProjects``, the `recall` command).
     package static func selectHits(
         merged: [Hit],
         scope: Scope,
-        identity: Identity
+        identity: Identity,
+        allProjectsWhenUnresolved: Bool = false
     ) -> (hits: [Hit], projectMiss: Bool, scopeMissMessage: String?, scopeDropped: ScopeDropped) {
-        if scope == .global || scope == .session || searchesAllProjects(scope: scope, identity: identity) {
+        if scope == .global || scope == .session
+            || (allProjectsWhenUnresolved && searchesAllProjects(scope: scope, identity: identity)) {
             return (merged, false, nil, .empty)
         }
         let filtered = filterHitsByProject(merged, project: identity.project, repo: identity.repo)
         if filtered.isEmpty {
+            if identity.project == nil && identity.repo == nil {
+                return (
+                    [],
+                    true,
+                    "no frames for project (unresolved); pass project/repo or scope=global",
+                    .empty
+                )
+            }
             let label = identity.project.map { "project \($0)" }
                 ?? identity.repo.map { "repo \($0)" }
                 ?? "project"
             return ([], true, "no frames for \(label)", .empty)
+        }
+        if identity.project == nil && identity.repo == nil {
+            // Unresolved project keeps the live session and unstamped durable;
+            // stamped foreign durable was already dropped by the filter.
+            return (filtered, false, nil, .empty)
         }
         return (filtered, false, nil, louderDropped(merged: merged, kept: filtered, identity: identity))
     }

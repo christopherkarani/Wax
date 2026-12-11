@@ -257,6 +257,10 @@ package enum LayeredRecall {
         package var timeRange: SearchTimeRange?
         package var memoryTypes: [MemoryType]
         package var includeWorking: Bool
+        /// Whether a project scope that resolves no project ranks every project
+        /// (``LayeredRecall/searchesAllProjects(scope:identity:)``). Only the
+        /// `recall` command opts in; other callers (compact_context) stay fenced.
+        package var searchesAllProjectsWhenUnresolved: Bool
 
         package var scope: Scope { identity.scope }
         package var sessionID: UUID? { identity.sessionID }
@@ -287,7 +291,8 @@ package enum LayeredRecall {
             frameFilter: FrameFilter? = nil,
             timeRange: SearchTimeRange? = nil,
             memoryTypes: [MemoryType] = [],
-            includeWorking: Bool = false
+            includeWorking: Bool = false,
+            searchesAllProjectsWhenUnresolved: Bool = false
         ) {
             self.query = query
             self.identity = identity
@@ -301,6 +306,13 @@ package enum LayeredRecall {
             self.timeRange = timeRange
             self.memoryTypes = memoryTypes
             self.includeWorking = includeWorking
+            self.searchesAllProjectsWhenUnresolved = searchesAllProjectsWhenUnresolved
+        }
+
+        /// This request ranks every project because it resolved none.
+        package func searchesAllProjects(identity: Identity) -> Bool {
+            searchesAllProjectsWhenUnresolved
+                && LayeredRecall.searchesAllProjects(scope: scope, identity: identity)
         }
     }
 

@@ -186,7 +186,7 @@ struct FileAwareRecallDecodeTests {
         #expect(ids.maxItems == BrokerLimits.maxRecallFetchIDs)
         #expect(ids.description?.contains("Up to \(BrokerLimits.maxRecallFetchIDs)") == true)
         let fragment = BrokerCommandCatalog.schemaFragment(for: ids).objectValue
-        #expect(fragment?["maxItems"]?.intValue == BrokerLimits.maxRecallFetchIDs)
+        #expect(fragment?["maxItems"]?.intValue == Int64(BrokerLimits.maxRecallFetchIDs))
     }
 
     @Test

@@ -380,8 +380,14 @@ struct BrokerForgetSupersededTests {
                 supersedes: leakedID
             )
             #expect(corrected["superseded"] == .string(leakedID))
-            #expect(try await recallIncludingSuperseded(service, query: "Albatross token", project: project)
-                .contains { $0.contains("sk-leaked-4471") })
+            // Superseded text stays readable by id. (This broker is text-only,
+            // where an include_superseded query does not surface the row.)
+            let before = await service.handle(.init(
+                command: "recall",
+                arguments: ["ids": .array([.string(leakedID)])]
+            ))
+            let beforeRows = try #require(before.payload?.objectValue?["results"]?.arrayValue)
+            #expect(beforeRows.first?.objectValue?["text"]?.stringValue?.contains("sk-leaked-4471") == true)
 
             let response = await forget(service, leakedID)
             #expect(response.ok == true, "forget of a superseded memory failed: \(response.error ?? "nil")")
