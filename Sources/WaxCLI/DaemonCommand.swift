@@ -61,22 +61,49 @@ struct DaemonCommand: AsyncParsableCommand {
         defer { signalSources.forEach { $0.cancel() } }
 
         let reranking = try await BuiltInRerankerCompiler.stage(for: noRerank ? .disabled : .automatic)
-        let service = try await AgentBrokerService(
+        let resolvedSessionRoot = AgentBrokerPathing.resolveSessionRootPath(
             storePath: store.storePath,
-            sessionRootPath: AgentBrokerPathing.resolveSessionRootPath(
-                storePath: store.storePath,
-                sessionRootPath: sessionRoot
-            ),
-            noEmbedder: store.noEmbedder,
-            embedderChoice: store.embedder.rawValue,
-            requireVector: store.requireVector,
-            enableAccessStatsScoring: featureFlagEnabled(
-                "WAX_MCP_FEATURE_ACCESS_STATS",
-                default: true
-            ),
-            embedderTuning: store.embedderTuning,
-            reranking: reranking
+            sessionRootPath: sessionRoot
         )
+        let service: AgentBrokerService
+        do {
+            service = try await AgentBrokerService(
+                storePath: store.storePath,
+                sessionRootPath: resolvedSessionRoot,
+                noEmbedder: store.noEmbedder,
+                embedderChoice: store.embedder.rawValue,
+                requireVector: store.requireVector,
+                enableAccessStatsScoring: featureFlagEnabled(
+                    "WAX_MCP_FEATURE_ACCESS_STATS",
+                    default: true
+                ),
+                embedderTuning: store.embedderTuning,
+                reranking: reranking
+            )
+        } catch {
+            // Another broker holds the store. Say which, so the client that launched
+            // this one (an older client shows this stderr verbatim) can tell the user.
+            let description = error.localizedDescription
+            guard description.lowercased().contains("lock unavailable") else { throw error }
+            throw CLIError(await BrokerHandoff.daemonLockMessage(
+                lockError: description,
+                storePath: store.storePath,
+                socketPath: socketPath.map { AgentBrokerPathing.expandPath($0) }
+            ))
+        }
+        await service.setBrokerIdentity(BrokerIdentity(
+            executablePath: (try? Pathing.resolveSelfExecutablePath()) ?? CommandLine.arguments.first ?? "wax-cli",
+            socketPath: socketPath.map { AgentBrokerPathing.expandPath($0) },
+            settings: BrokerSettings(
+                storePath: store.storePath,
+                sessionRootPath: resolvedSessionRoot,
+                embedderChoice: store.embedder.rawValue,
+                noEmbedder: store.noEmbedder,
+                requireVector: store.requireVector,
+                embedderTuningKey: store.embedderTuning.brokerCacheKey,
+                noRerank: noRerank
+            )
+        ))
 
         // Without an embedder, recall is text-only and never reranked, so the reranker is
         // not loaded either. It loads after the embedder, which writes need first.

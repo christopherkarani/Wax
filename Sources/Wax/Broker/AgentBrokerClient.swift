@@ -72,6 +72,8 @@ package enum AgentBrokerClient {
         shutdownIfStarted: Bool = false
     ) async throws -> AgentBrokerResponse {
         let startedBroker = try await ensureAvailable(configuration: configuration)
+        // After ensureAvailable, which may have followed an upgrade to a new socket.
+        let configuration = resolvedConfiguration(configuration)
         do {
             guard let response = try await sendOffPool(request, socketPath: configuration.socketPath) else {
                 throw BrokerClientError("Broker did not respond after startup.")
@@ -96,7 +98,7 @@ package enum AgentBrokerClient {
     ) throws -> AgentBrokerResponse? {
         try sendIfAvailable(
             request,
-            socketPath: configuration.socketPath,
+            socketPath: resolvedConfiguration(configuration).socketPath,
             timeoutSeconds: timeoutSeconds,
             treatTimeoutAsUnavailable: true
         )
@@ -111,7 +113,7 @@ package enum AgentBrokerClient {
     ) async throws -> AgentBrokerResponse? {
         try await sendOffPool(
             request,
-            socketPath: configuration.socketPath,
+            socketPath: resolvedConfiguration(configuration).socketPath,
             timeoutSeconds: timeoutSeconds,
             treatTimeoutAsUnavailable: true
         )
@@ -121,7 +123,7 @@ package enum AgentBrokerClient {
         let _ = try await ensureAvailable(configuration: configuration)
         guard let response = try await sendOffPool(
             AgentBrokerRequest(id: "__ping__", command: "stats"),
-            socketPath: configuration.socketPath
+            socketPath: resolvedConfiguration(configuration).socketPath
         ) else {
             throw BrokerClientError("Broker did not respond after startup.")
         }
@@ -133,6 +135,7 @@ package enum AgentBrokerClient {
     package static func shutdownOwnedBrokerIfReachable(
         configuration: AgentBrokerConfiguration
     ) throws {
+        let configuration = resolvedConfiguration(configuration)
         guard try requestShutdown(configuration: configuration) else { return }
         let deadline = ContinuousClock.Instant.deadline(afterSeconds: shutdownTimeoutSeconds)
         while ContinuousClock.now < deadline {
@@ -149,13 +152,28 @@ package enum AgentBrokerClient {
     /// - Parameter onBrokerLaunched: Called with the child's pid right after this call
     ///   launches a broker process. Not called when a running broker is reused.
     package static func ensureAvailable(
-        configuration: AgentBrokerConfiguration,
+        configuration requested: AgentBrokerConfiguration,
         startTimeoutSecondsOverride: TimeInterval? = nil,
         onBrokerLaunched: (@Sendable (pid_t) -> Void)? = nil
     ) async throws -> Bool {
+        var configuration = resolvedConfiguration(requested)
         let pingTimeout = min(5.0, responseTimeoutSeconds)
         if try await answersReadinessProbe(socketPath: configuration.socketPath, timeoutSeconds: pingTimeout) {
             return false
+        }
+
+        // Nothing answers. If Wax was upgraded under this process, a broker started
+        // from the old configuration would lock the store under a socket that current
+        // clients never look at. Follow the upgrade to the socket they use instead.
+        if let upgraded = try upgradedConfiguration(for: configuration) {
+            followedUpgrades.record(upgraded, for: requested.socketPath)
+            FileHandle.standardError.write(Data(
+                "wax: \(configuration.brokerExecutablePath) changed since this process started; using the broker for the installed version at \(upgraded.socketPath)\n".utf8
+            ))
+            configuration = upgraded
+            if try await answersReadinessProbe(socketPath: configuration.socketPath, timeoutSeconds: pingTimeout) {
+                return false
+            }
         }
 
         if await isSocketLiveOffPool(socketPath: configuration.socketPath) {
@@ -163,7 +181,7 @@ package enum AgentBrokerClient {
                 return false
             }
             if try await restartMuteOwnedBroker(configuration: configuration) {
-                return try await startBrokerIfNeeded(
+                return try await startBrokerTakingOverOutdated(
                     configuration: configuration,
                     timeoutSeconds: startTimeoutSecondsOverride ?? startTimeoutSeconds,
                     onBrokerLaunched: onBrokerLaunched
@@ -174,12 +192,87 @@ package enum AgentBrokerClient {
             )
         }
 
-        return try await startBrokerIfNeeded(
+        return try await startBrokerTakingOverOutdated(
             configuration: configuration,
             timeoutSeconds: startTimeoutSecondsOverride ?? startTimeoutSeconds,
             onBrokerLaunched: onBrokerLaunched
         )
     }
+
+    /// Hand-offs one start may make. A second covers an outdated client restarting
+    /// its broker in the moment between the first hand-off and our start.
+    private static let maxHandoffsPerStart = 2
+
+    /// ``startBrokerIfNeeded(configuration:timeoutSeconds:onBrokerLaunched:)``, but when
+    /// another broker holds the store, asks ``BrokerHandoff`` whether that broker is
+    /// outdated, takes the store over from it if so, and starts again.
+    private static func startBrokerTakingOverOutdated(
+        configuration: AgentBrokerConfiguration,
+        timeoutSeconds: TimeInterval,
+        onBrokerLaunched: (@Sendable (pid_t) -> Void)?
+    ) async throws -> Bool {
+        var handoffs = 0
+        while true {
+            do {
+                return try await startBrokerIfNeeded(
+                    configuration: configuration,
+                    timeoutSeconds: timeoutSeconds,
+                    onBrokerLaunched: onBrokerLaunched
+                )
+            } catch let locked as BrokerStoreLockedError {
+                guard handoffs < maxHandoffsPerStart else {
+                    throw BrokerClientError(
+                        "\(locked.message) The store was locked again after \(handoffs) hand-offs, so an outdated client keeps restarting its broker. \(BrokerHandoff.restartAdvice)"
+                    )
+                }
+                handoffs += 1
+                try await BrokerHandoff.resolveContention(
+                    configuration: configuration,
+                    startFailure: locked.message
+                )
+            }
+        }
+    }
+
+    /// The configuration requests for `configuration` go to: itself, or the one an
+    /// earlier call followed after the broker binary was upgraded under this process.
+    package static func resolvedConfiguration(_ configuration: AgentBrokerConfiguration) -> AgentBrokerConfiguration {
+        followedUpgrades.lookup(configuration.socketPath) ?? configuration
+    }
+
+    /// When the broker binary `configuration` was resolved against has changed on disk,
+    /// because Wax was upgraded or reinstalled while this process ran, the configuration
+    /// a fresh client gets for the binary there now. Nil when nothing changed, or for a
+    /// configuration built by hand. Throws when the binary is gone.
+    package static func upgradedConfiguration(
+        for configuration: AgentBrokerConfiguration,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> AgentBrokerConfiguration? {
+        guard let recorded = configuration.executableIdentity,
+              AgentBrokerPathing.executableIdentity(path: configuration.brokerExecutablePath) != recorded else {
+            return nil
+        }
+        guard FileManager.default.isExecutableFile(atPath: configuration.brokerExecutablePath) else {
+            throw BrokerClientError(
+                "The Wax broker binary \(configuration.brokerExecutablePath) was removed or moved after this process started, most likely by a Wax upgrade or uninstall. \(BrokerHandoff.restartAdvice)"
+            )
+        }
+        let upgraded = try AgentBrokerPathing.configuration(
+            brokerExecutablePath: configuration.brokerExecutablePath,
+            storePath: configuration.storePath,
+            sessionRootPath: configuration.sessionRootPath,
+            socketRootPath: configuration.socketRootPath,
+            embedderChoice: configuration.embedderChoice,
+            noEmbedder: configuration.noEmbedder,
+            requireVector: configuration.requireVector,
+            embedderTuning: configuration.embedderTuning,
+            noRerank: configuration.noRerank,
+            environment: environment
+        )
+        return upgraded.socketPath == configuration.socketPath ? nil : upgraded
+    }
+
+    private static let followedUpgrades = FollowedUpgrades()
 
     /// `ping` is answered without waiting for running commands, so a broker busy
     /// with a long one is not taken for a mute one and killed. A broker that
@@ -335,11 +428,10 @@ package enum AgentBrokerClient {
             let lead = failedFast
                 ? "Broker startup failed: peer exited with status \(observedExitStatus)\(stderrSuffix)"
                 : "Timed out waiting for broker startup after a peer exited with status \(observedExitStatus)\(stderrSuffix)"
-            var message = lead
             if let observedStderr, Self.isLockContention(observedStderr) {
-                message += " Another Wax server holds this store with a different configuration. Use identical server settings so both attach to one broker daemon, or share a single HTTP server (http://127.0.0.1:3000/mcp) across clients."
+                throw BrokerStoreLockedError(message: lead)
             }
-            throw BrokerClientError(message)
+            throw BrokerClientError(lead)
         }
 
         throw BrokerClientError(Self.startupTimeoutMessage(
@@ -420,6 +512,7 @@ package enum AgentBrokerClient {
     }
 
     private static func shutdownStartedBroker(configuration: AgentBrokerConfiguration) async throws {
+        let configuration = resolvedConfiguration(configuration)
         guard try await BlockingWork.run({ try requestShutdown(configuration: configuration) }) else { return }
         let deadline = ContinuousClock.Instant.deadline(afterSeconds: shutdownTimeoutSeconds)
         while ContinuousClock.now < deadline {
@@ -554,7 +647,7 @@ package enum AgentBrokerClient {
         }
     }
 
-    private static func peerPID(socketPath: String) -> pid_t? {
+    static func peerPID(socketPath: String) -> pid_t? {
         let fd = socket(AF_UNIX, unixStreamSocketType, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -594,7 +687,7 @@ package enum AgentBrokerClient {
     /// ``sendIfAvailable(_:socketPath:timeoutSeconds:treatTimeoutAsUnavailable:)`` for async
     /// callers. A round trip blocks its thread for the broker's whole command, up to
     /// `responseTimeoutSeconds`, so it must not hold a cooperative thread.
-    private static func sendOffPool(
+    static func sendOffPool(
         _ request: AgentBrokerRequest,
         socketPath: String,
         timeoutSeconds: Double? = nil,
@@ -819,7 +912,28 @@ package struct BrokerUnresponsiveError: LocalizedError, Sendable {
     package var errorDescription: String? { message }
 }
 
-private struct BrokerClientError: LocalizedError {
+/// Starting a broker failed because another process holds the store's lock.
+struct BrokerStoreLockedError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Socket of a configuration whose broker binary changed under this process, mapped
+/// to the configuration for the binary now on disk.
+private final class FollowedUpgrades: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bySocket: [String: AgentBrokerConfiguration] = [:]
+
+    func lookup(_ socketPath: String) -> AgentBrokerConfiguration? {
+        lock.withLock { bySocket[socketPath] }
+    }
+
+    func record(_ configuration: AgentBrokerConfiguration, for socketPath: String) {
+        lock.withLock { bySocket[socketPath] = configuration }
+    }
+}
+
+struct BrokerClientError: LocalizedError {
     let message: String
     let isTransientDisconnect: Bool
 
