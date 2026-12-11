@@ -162,6 +162,17 @@ package enum AgentBrokerClient {
             return false
         }
 
+        // An attached broker (another client's, serving this store) went away: drop
+        // the attachment and start this client's own broker the usual way. Never
+        // restart or signal a broker this client only attached to.
+        if attachedHolders.lookup(requested.socketPath) != nil {
+            attachedHolders.remove(requested.socketPath)
+            configuration = resolvedConfiguration(requested)
+            if try await answersReadinessProbe(socketPath: configuration.socketPath, timeoutSeconds: pingTimeout) {
+                return false
+            }
+        }
+
         // Nothing answers. If Wax was upgraded under this process, a broker started
         // from the old configuration would lock the store under a socket that current
         // clients never look at. Follow the upgrade to the socket they use instead.
@@ -183,6 +194,7 @@ package enum AgentBrokerClient {
             if try await restartMuteOwnedBroker(configuration: configuration) {
                 return try await startBrokerTakingOverOutdated(
                     configuration: configuration,
+                    requestedSocketPath: requested.socketPath,
                     timeoutSeconds: startTimeoutSecondsOverride ?? startTimeoutSeconds,
                     onBrokerLaunched: onBrokerLaunched
                 )
@@ -194,6 +206,7 @@ package enum AgentBrokerClient {
 
         return try await startBrokerTakingOverOutdated(
             configuration: configuration,
+            requestedSocketPath: requested.socketPath,
             timeoutSeconds: startTimeoutSecondsOverride ?? startTimeoutSeconds,
             onBrokerLaunched: onBrokerLaunched
         )
@@ -205,9 +218,12 @@ package enum AgentBrokerClient {
 
     /// ``startBrokerIfNeeded(configuration:timeoutSeconds:onBrokerLaunched:)``, but when
     /// another broker holds the store, asks ``BrokerHandoff`` whether that broker is
-    /// outdated, takes the store over from it if so, and starts again.
+    /// outdated, takes the store over from it if so, and starts again. A current broker
+    /// that can serve this client is attached to instead: later requests for
+    /// `requestedSocketPath` go to it (``resolvedConfiguration(_:)``).
     private static func startBrokerTakingOverOutdated(
         configuration: AgentBrokerConfiguration,
+        requestedSocketPath: String,
         timeoutSeconds: TimeInterval,
         onBrokerLaunched: (@Sendable (pid_t) -> Void)?
     ) async throws -> Bool {
@@ -226,19 +242,56 @@ package enum AgentBrokerClient {
                     )
                 }
                 handoffs += 1
-                try await BrokerHandoff.resolveContention(
+                switch try await BrokerHandoff.resolveContention(
                     configuration: configuration,
                     startFailure: locked.message
-                )
+                ) {
+                case .startAgain:
+                    continue
+                case .attach(let holder):
+                    attachedHolders.record(
+                        attachedConfiguration(configuration, socketPath: holder.socketPath),
+                        for: requestedSocketPath
+                    )
+                    return false
+                }
             }
         }
     }
 
-    /// The configuration requests for `configuration` go to: itself, or the one an
-    /// earlier call followed after the broker binary was upgraded under this process.
+    /// The configuration requests for `configuration` go to: another client's broker this
+    /// process attached to, the one an earlier call followed after the broker binary was
+    /// upgraded under this process, or itself.
     package static func resolvedConfiguration(_ configuration: AgentBrokerConfiguration) -> AgentBrokerConfiguration {
-        followedUpgrades.lookup(configuration.socketPath) ?? configuration
+        attachedHolders.lookup(configuration.socketPath)
+            ?? followedUpgrades.lookup(configuration.socketPath)
+            ?? configuration
     }
+
+    /// `configuration` pointed at another client's broker. It carries no executable
+    /// identity, so it never follows an upgrade of a binary this client does not own.
+    static func attachedConfiguration(
+        _ configuration: AgentBrokerConfiguration,
+        socketPath: String
+    ) -> AgentBrokerConfiguration {
+        AgentBrokerConfiguration(
+            brokerExecutablePath: configuration.brokerExecutablePath,
+            storePath: configuration.storePath,
+            sessionRootPath: configuration.sessionRootPath,
+            socketPath: socketPath,
+            embedderChoice: configuration.embedderChoice,
+            noEmbedder: configuration.noEmbedder,
+            requireVector: configuration.requireVector,
+            embedderTuning: configuration.embedderTuning,
+            noRerank: configuration.noRerank,
+            executableIdentity: nil,
+            socketRootPath: configuration.socketRootPath
+        )
+    }
+
+    /// Brokers this process attached to, keyed by the socket it asked for, when a
+    /// current broker with other settings already held the store.
+    private static let attachedHolders = FollowedUpgrades()
 
     /// When the broker binary `configuration` was resolved against has changed on disk,
     /// because Wax was upgraded or reinstalled while this process ran, the configuration
@@ -930,6 +983,10 @@ private final class FollowedUpgrades: @unchecked Sendable {
 
     func record(_ configuration: AgentBrokerConfiguration, for socketPath: String) {
         lock.withLock { bySocket[socketPath] = configuration }
+    }
+
+    func remove(_ socketPath: String) {
+        lock.withLock { _ = bySocket.removeValue(forKey: socketPath) }
     }
 }
 
