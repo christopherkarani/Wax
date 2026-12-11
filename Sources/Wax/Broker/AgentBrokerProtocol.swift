@@ -282,6 +282,15 @@ package struct AgentBrokerConfiguration: Sendable, Equatable {
     package let embedderTuning: CommandLineEmbedderRuntimeTuning
     /// The broker keeps the merge's order for recall instead of reranking it.
     package let noRerank: Bool
+    /// The broker binary's identity (path, size, mtime) when the socket name was derived
+    /// from it. When the binary on disk no longer matches, Wax was upgraded or reinstalled
+    /// under this process, and the client follows it to the socket new clients use
+    /// (``AgentBrokerClient/upgradedConfiguration(for:environment:)``). Nil for a
+    /// configuration built by hand, which never follows.
+    package let executableIdentity: String?
+    /// The socket directory asked for before any short-path fallback, so a followed
+    /// configuration lands in the same place a fresh client's would.
+    package let socketRootPath: String?
 
     package init(
         brokerExecutablePath: String,
@@ -292,7 +301,9 @@ package struct AgentBrokerConfiguration: Sendable, Equatable {
         noEmbedder: Bool,
         requireVector: Bool,
         embedderTuning: CommandLineEmbedderRuntimeTuning,
-        noRerank: Bool = false
+        noRerank: Bool = false,
+        executableIdentity: String? = nil,
+        socketRootPath: String? = nil
     ) {
         self.brokerExecutablePath = brokerExecutablePath
         self.storePath = storePath
@@ -303,6 +314,8 @@ package struct AgentBrokerConfiguration: Sendable, Equatable {
         self.requireVector = requireVector
         self.embedderTuning = embedderTuning
         self.noRerank = noRerank
+        self.executableIdentity = executableIdentity
+        self.socketRootPath = socketRootPath
     }
 }
 
@@ -454,7 +467,9 @@ package enum AgentBrokerPathing {
             noEmbedder: noEmbedder,
             requireVector: requireVector,
             embedderTuning: embedderTuning,
-            noRerank: noRerank
+            noRerank: noRerank,
+            executableIdentity: binaryIdentity,
+            socketRootPath: preferredSocketRoot.path
         )
     }
 
@@ -537,7 +552,15 @@ package enum AgentBrokerPathing {
         return String(hash, radix: 16)
     }
 
-    private static func executableIdentity(path: String) -> String {
+    /// `path` with `~` expanded and symlinks resolved, so a broker and a client that
+    /// reached one binary through different links agree on where it lives.
+    package static func canonicalExecutablePath(_ path: String) -> String {
+        URL(fileURLWithPath: expandPath(path)).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// Path, size and mtime of the file at `path`. Changes when the file is replaced,
+    /// which is how an upgrade under a running process is noticed.
+    package static func executableIdentity(path: String) -> String {
         let expanded = expandPath(path)
         var parts = [expanded]
         if let attributes = try? FileManager.default.attributesOfItem(atPath: expanded) {
