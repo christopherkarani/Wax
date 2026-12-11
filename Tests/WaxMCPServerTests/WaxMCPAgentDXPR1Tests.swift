@@ -384,15 +384,16 @@ func omittedClientCwdRecallDoesNotBindProcessProjectIdentity() async throws {
         )
         #expect(recalled.isError != true)
         let payload = try parseDXJSON(in: recalled)
-        #expect(payload["project_miss"] as? Bool == true)
         if let processProject {
             #expect(payload["project"] as? String != processProject)
         }
         if let processRepo {
             #expect(payload["repo"] as? String != processRepo)
         }
-        let message = (payload["scope_miss_message"] as? String) ?? ""
-        #expect(message.contains("unresolved") || message.contains("no frames for project"))
+        // No cwd and no project resolves nothing, so recall searches every
+        // project and says so instead of reporting a miss.
+        #expect(payload["scope_fallback"] as? String == BrokerRecall.allProjectsFallback)
+        #expect(payload["project_miss"] as? Bool != true)
     }
 }
 
