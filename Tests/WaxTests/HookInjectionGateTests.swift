@@ -1,0 +1,243 @@
+import Foundation
+import Testing
+@testable import Wax
+
+private let dayMs: Int64 = 86_400_000
+private let nowMs: Int64 = 1_800_000_000_000
+
+private func gateCandidate(
+    _ text: String,
+    type: String = "lesson",
+    durability: String? = "durable",
+    ageDays: Int64 = 3,
+    files: [String] = []
+) -> HookInjectionGate.Candidate {
+    HookInjectionGate.Candidate(
+        text: text,
+        memoryType: type,
+        durability: durability,
+        createdAtMs: nowMs - ageDays * dayMs,
+        files: files
+    )
+}
+
+private func verdict(
+    _ candidate: HookInjectionGate.Candidate,
+    prompt: String,
+    ignoring: [String?] = ["Wax"]
+) -> HookInjectionGate.Verdict {
+    HookInjectionGate.evaluate(
+        candidate,
+        topic: HookInjectionGate.Topic(text: prompt, ignoring: ignoring),
+        nowMs: nowMs
+    )
+}
+
+@Test
+func hookGateKeepsMemoriesThatShareTopicWords() {
+    let result = verdict(
+        gateCandidate("Key the broker socket on one canonical store path."),
+        prompt: "How do we keep the broker socket path stable?"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateDropsMemoriesThatShareOneOrdinaryWord() {
+    let result = verdict(
+        gateCandidate("Never start a broker from a hook."),
+        prompt: "How do we keep the broker socket path stable?"
+    )
+    #expect(result == .drop(.irrelevant))
+}
+
+@Test
+func hookGateDropsMemoriesThatShareOnlyStopwordsOrTheProjectName() {
+    // "implementor: grok-build" style preferences and job constraints were
+    // injected into dozens of unrelated sessions.
+    let result = verdict(
+        gateCandidate("Wax job: rewrite the AGENTS file for the design pass; do not touch the code.", type: "constraint"),
+        prompt: "Why does Wax recall miss the pipe lesson when I paste an error?"
+    )
+    #expect(result == .drop(.irrelevant))
+}
+
+@Test
+func hookGateMatchesIdentifiersPathsAndQuotedErrorsOnTheirOwn() {
+    // One strong token is enough: identifiers, file names and quoted errors
+    // are specific in a way ordinary words are not.
+    #expect(verdict(
+        gateCandidate("MCPPrimeAssembly ranks constraints first."),
+        prompt: "What does MCPPrimeAssembly do with notes?"
+    ).isKept)
+    #expect(verdict(
+        gateCandidate("Prime timeouts live in HostHookInstaller.swift."),
+        prompt: "Look at Sources/WaxCLI/HostHookInstaller.swift please"
+    ).isKept)
+    #expect(verdict(
+        gateCandidate("pipe2 is missing on Darwin; use pipe plus fcntl."),
+        prompt: "Build fails on macOS around pipe2"
+    ).isKept)
+    #expect(verdict(
+        gateCandidate("If you see \"Lock unavailable\" an old broker still holds the store."),
+        prompt: "wax-mcp says \"Lock unavailable\" again"
+    ).isKept)
+    #expect(verdict(
+        gateCandidate("Tie prime output to the hook event that fired.", files: ["Sources/WaxCLI/MCPRunHookRunner.swift"]),
+        prompt: "Why is MCPRunHookRunner.swift printing nothing?"
+    ).isKept)
+}
+
+@Test
+func hookGateNeedsMoreWordsForLongTexts() {
+    // Two long texts share a couple of words by chance; that is not a topic.
+    let prompt = """
+    The broker restarts whenever the plugin upgrades, and the viewer page then shows an empty \
+    list until the session reconnects, which makes it look like memory was lost after release.
+    """
+    let chance = gateCandidate("""
+    Release notes go in CHANGELOG under Unreleased, then move into the version section with the \
+    date, the merged PR numbers and the session author.
+    """)
+    let onTopic = gateCandidate("""
+    When the plugin upgrades, the broker restarts and the viewer loses its session until it reconnects.
+    """)
+    let topic = HookInjectionGate.Topic(text: prompt)
+    // "release" and "session" overlap, but 2 of 12 comparable words is chance.
+    let chanceMatch = HookInjectionGate.match(topic, text: chance.text)
+    #expect(chanceMatch.sharedWords == 2)
+    #expect(chanceMatch.requiredWords == 3)
+    #expect(chanceMatch.passes == false)
+    #expect(HookInjectionGate.match(topic, text: onTopic.text).passes)
+}
+@Test
+func hookGateNeverInjectsCaptureBoilerplate() {
+    let line = "Claude Code session ended (other). Captured automatically by Wax hooks."
+    #expect(HookInjectionGate.isBoilerplate(line))
+    #expect(verdict(gateCandidate(line, type: "note"), prompt: "Claude Code session ended early again") == .drop(.boilerplate))
+    #expect(verdict(gateCandidate(line, durability: "locked"), prompt: "anything") == .drop(.boilerplate))
+}
+
+@Test
+func hookGateDropsOtherSessionsWorkingMemory() {
+    let working = gateCandidate("Broker socket refactor: step 3 of 5 done.", type: "note", durability: "working")
+    #expect(verdict(working, prompt: "What is left of the broker socket refactor?") == .drop(.notDurable))
+    let ephemeral = gateCandidate("Broker socket refactor scratch.", durability: "ephemeral")
+    #expect(verdict(ephemeral, prompt: "What is left of the broker socket refactor?") == .drop(.notDurable))
+}
+
+@Test
+func hookGateKeepsLockedMemoriesWithoutATopic() {
+    let empty = HookInjectionGate.Topic()
+    #expect(empty.isEmpty)
+    let locked = gateCandidate("Never push to main.", type: "constraint", durability: "locked", ageDays: 400)
+    #expect(HookInjectionGate.evaluate(locked, topic: empty, nowMs: nowMs).isKept)
+    let durable = gateCandidate("Never push to main.", type: "constraint")
+    #expect(HookInjectionGate.evaluate(durable, topic: empty, nowMs: nowMs) == .drop(.irrelevant))
+}
+
+@Test
+func hookGateRaisesTheBarAndFlagsMemoriesPastSixtyDays() {
+    let prompt = "How do we keep the broker socket path stable?"
+    let fresh = verdict(gateCandidate("Key the broker socket on one canonical store path.", ageDays: 10), prompt: prompt)
+    #expect(fresh == .keep(relevance: 3, old: false))
+    // Same overlap, but 72 days old: plain words no longer carry it.
+    let old = verdict(gateCandidate("Key the broker socket on one canonical store path.", ageDays: 72), prompt: prompt)
+    #expect(old == .drop(.old))
+    // An identifier plus a word still does, and the result is flagged.
+    let strong = verdict(
+        gateCandidate("BrokerHandoff stops outdated brokers holding the socket.", ageDays: 110),
+        prompt: "Does BrokerHandoff ever stop a newer socket owner?"
+    )
+    guard case .keep(_, let flagged) = strong else {
+        Issue.record("expected keep, got \(strong)")
+        return
+    }
+    #expect(flagged)
+    // Unknown timestamps are not treated as old.
+    #expect(!HookInjectionGate.isOld(createdAtMs: 0, nowMs: nowMs))
+    #expect(HookInjectionGate.isOld(createdAtMs: nowMs - 61 * dayMs, nowMs: nowMs))
+    #expect(!HookInjectionGate.isOld(createdAtMs: nowMs - 60 * dayMs, nowMs: nowMs))
+}
+
+@Test
+func hookGateBranchTopicDropsToolPrefixesAndRandomSuffixes() {
+    let topic = HookInjectionGate.Topic(branch: "claude/project-thread-mllxwq")
+    #expect(topic.isEmpty)
+    let named = HookInjectionGate.Topic(branch: "fix/broker-lock-timeouts")
+    #expect(named.words == ["broker", "lock", "timeout"])
+    #expect(HookInjectionGate.Topic(branch: "main").isEmpty)
+    #expect(HookInjectionGate.Topic(branch: nil).isEmpty)
+}
+
+@Test
+func hookGateStemsPluralsAndVerbForms() {
+    #expect(HookInjectionGate.stem("locks") == "lock")
+    #expect(HookInjectionGate.stem("locked") == "lock")
+    #expect(HookInjectionGate.stem("locking") == "lock")
+    #expect(HookInjectionGate.stem("entries") == "entry")
+    #expect(HookInjectionGate.stem("status") == "status")
+    #expect(HookInjectionGate.stem("class") == "class")
+}
+
+@Test
+func primeAssemblyKeepsUnscopedMemoriesForAResolvedProject() {
+    let envelope = MCPPrimeAssembly.assemble(
+        MCPPrimeAssembly.Input(
+            host: "claude",
+            includePerson: false,
+            projectMiss: false,
+            project: "Wax",
+            repo: "Wax",
+            personCandidates: [],
+            projectCandidates: [
+                MCPPrimeAssembly.Candidate(text: "unscoped SSH lesson", memoryType: "lesson", project: nil, repo: nil),
+                MCPPrimeAssembly.Candidate(text: "other project lesson", memoryType: "lesson", project: "rv", repo: nil),
+                MCPPrimeAssembly.Candidate(text: "Wax lesson", memoryType: "lesson", project: "Wax", repo: "Wax"),
+            ],
+            handoff: nil
+        )
+    )
+    #expect(Set(envelope.projectItems.map(\.text)) == ["unscoped SSH lesson", "Wax lesson"])
+}
+
+@Test
+func primeAssemblyRendersOldHintsIdsAndGateCounts() throws {
+    let envelope = MCPPrimeAssembly.assemble(
+        MCPPrimeAssembly.Input(
+            host: "claude",
+            includePerson: false,
+            projectMiss: false,
+            project: "Wax",
+            repo: "Wax",
+            personCandidates: [],
+            projectCandidates: [
+                MCPPrimeAssembly.Candidate(
+                    text: "The norm cache lives in VectorIndex.",
+                    memoryType: "fact",
+                    project: "Wax",
+                    id: "durable:7",
+                    oldHint: true
+                ),
+                MCPPrimeAssembly.Candidate(
+                    text: "Claude Code session ended (clear). Captured automatically by Wax hooks.",
+                    memoryType: "note",
+                    project: "Wax"
+                ),
+            ],
+            handoff: nil,
+            gateDropped: [.irrelevant: 4, .seen: 0]
+        )
+    )
+    #expect(envelope.projectItems.map(\.text) == ["The norm cache lives in VectorIndex."])
+    #expect(envelope.hostContext.contains("old, verify against the code"))
+    #expect(!envelope.hostContext.contains("Captured automatically"))
+    let raw = try JSONSerialization.jsonObject(with: Data(envelope.renderedJSON.utf8))
+    let object = try #require(raw as? [String: Any])
+    let dropped = try #require(object["gate_dropped"] as? [String: Any])
+    #expect(dropped["irrelevant"] as? Int == 4)
+    #expect(dropped["seen"] == nil)
+    let items = try #require(object["project_memories"] as? [[String: Any]])
+    #expect(items.first?["old_hint"] as? Bool == true)
+    #expect(items.first?["id"] as? String == "durable:7")
+}

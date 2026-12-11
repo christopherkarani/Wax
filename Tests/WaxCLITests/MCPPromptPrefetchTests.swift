@@ -129,14 +129,16 @@ struct MCPPromptPrefetchTests {
             let context = try #require(hook["additionalContext"] as? String)
             #expect(context.hasPrefix(MCPPrimeAssembly.trustHeader))
             #expect(context.contains("canonical store path"))
-            #expect(context.contains("Never start a broker"))
-            #expect(context.contains("Low relevance note"))
-            // Top three by score only.
+            // Recall's other hits share at most one word with the prompt:
+            // the gate keeps them out rather than fill the slots.
+            #expect(!context.contains("Never start a broker"))
+            #expect(!context.contains("Low relevance note"))
             #expect(!context.contains("Fourth hit"))
-            #expect(outcome.injectedTexts.count == MCPPrimeRunner.promptPrefetchMaxItems)
+            #expect(outcome.injectedTexts == ["Key the broker socket on one canonical store path."])
 
             let recorded = store.load(storePath: configuration.storePath, host: "claude", sessionID: "chat-1")
-            #expect(recorded.contains(HookPrimeSeenStore.key(forText: "Never start a broker from a hook.")))
+            #expect(recorded.contains(HookPrimeSeenStore.key(forText: "Key the broker socket on one canonical store path.")))
+            #expect(!recorded.contains(HookPrimeSeenStore.key(forText: "Never start a broker from a hook.")))
         }
     }
 
@@ -166,11 +168,17 @@ struct MCPPromptPrefetchTests {
             }
             let first = prefetch("Where does the broker socket live?")
             #expect(first.stdout.contains("canonical store path"))
-            // Same hits on the next prompt: nothing new, so nothing printed.
-            let second = prefetch("And what about broker startup from hooks?")
-            #expect(second.exitCode == 0)
-            #expect(second.stdout.isEmpty)
-            #expect(second.injectedTexts.isEmpty)
+            #expect(!first.stdout.contains("Never start a broker"))
+            // A prompt about hooks brings in the hook constraint, but not the
+            // socket decision a second time.
+            let second = prefetch("Can a broker start from hooks? Keep the socket stable.")
+            #expect(second.stdout.contains("Never start a broker"))
+            #expect(!second.stdout.contains("canonical store path"))
+            // Both already in context: nothing new, so nothing printed.
+            let third = prefetch("So the broker socket and hook start rules both still hold?")
+            #expect(third.exitCode == 0)
+            #expect(third.stdout.isEmpty)
+            #expect(third.injectedTexts.isEmpty)
         }
     }
 
@@ -219,13 +227,13 @@ struct MCPPromptPrefetchTests {
                     probe: { _, _, _ in
                         recallPayload(project: project, hits: [
                             ("Never start a broker from a hook.", "constraint", 0.8),
-                            ("Prime is probe-only and exits 0.", "lesson", 0.4),
+                            ("A hook may probe the broker socket but never start it.", "lesson", 0.4),
                         ])
                     }
                 )
             )
             #expect(!outcome.stdout.contains("Never start a broker"))
-            #expect(outcome.stdout.contains("Prime is probe-only"))
+            #expect(outcome.stdout.contains("may probe the broker socket"))
         }
     }
 
@@ -410,7 +418,8 @@ private func recallPayload(project: String, hits: [(String, String, Double)]) ->
                     "memory_type": .string(type),
                     "project": .string(project),
                     "score": .double(score),
-                    "created_at_ms": .int(1),
+                    // A day old: inside the gate's age line.
+                    "created_at_ms": .int(Int64(Date().timeIntervalSince1970 * 1000) - 86_400_000),
                 ])
             }),
         ])
