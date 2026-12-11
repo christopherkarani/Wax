@@ -58,7 +58,7 @@ package struct MatchPlan: Equatable, Sendable {
         }
 
         guard candidates.count > capped else {
-            return candidates.map(\.token)
+            return candidates.map { $0.token }
         }
         var keep = Set<Int>()
         for (index, candidate) in candidates.enumerated() where candidate.salient {
@@ -71,7 +71,31 @@ package struct MatchPlan: Equatable, Sendable {
         }
         return candidates.enumerated()
             .filter { keep.contains($0.offset) }
-            .map(\.element.token)
+            .map { $0.element.token }
+    }
+
+    /// The lowercased query terms that name something specific: identifiers,
+    /// error codes, path parts and quoted words (``isSalient(rawToken:inPathOrQuote:)``),
+    /// plus the `-`/`_` parts of an identifier. Stopwords and one-character
+    /// terms are left out.
+    package static func salientTerms(in query: String) -> Set<String> {
+        var terms = Set<String>()
+        for candidate in salienceTaggedTokens(from: query, splitIdentifierParts: true)
+        where candidate.salient {
+            let normalized = candidate.token.lowercased()
+            guard normalized.count >= 2, !ftsStopWords.contains(normalized) else { continue }
+            guard normalized.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) else {
+                continue
+            }
+            terms.insert(normalized)
+        }
+        return terms
+    }
+
+    /// Every lowercased token of `text`, with identifier parts, uncapped.
+    /// The comparison side of ``salientTerms(in:)``.
+    package static func termSet(of text: String) -> Set<String> {
+        Set(aliasTokens(from: text, splitIdentifierParts: true).map { $0.lowercased() })
     }
 
     /// Whether a raw token reads as an identifier, code or error name rather

@@ -121,3 +121,38 @@ func matchPlanSalientChunksFindPathsSymbolsAndQuotedErrors() {
     #expect(!chunks.contains("failed"))
     #expect(!chunks.contains("Nothing"))
 }
+
+@Test
+func salientTermsKeepIdentifiersAndQuotedWordsOnly() {
+    let terms = MatchPlan.salientTerms(
+        in: "rv status keeps telling me 'rvd is down'. Should I call pipe2 with O_CLOEXEC from RVDomain?"
+    )
+    #expect(terms.isSuperset(of: ["rvd", "down", "pipe2", "o_cloexec", "cloexec", "rvdomain"]))
+    #expect(!terms.contains("status"))
+    #expect(!terms.contains("is"))
+    #expect(!terms.contains("o"))
+}
+
+@Test
+func salientTermRerankLiftsTheResultNamingRareTerms() {
+    func result(_ id: UInt64, _ score: Float, _ text: String) -> SearchResponse.Result {
+        SearchResponse.Result(frameId: id, score: score, previewText: text, sources: [.text])
+    }
+    let results = [
+        result(1, 3.0, "rv rule: every MCP server change needs a test"),
+        result(2, 2.9, "rv rule: MCP server docs live in skills"),
+        result(3, 2.8, "rv rule: MCP clients reuse the broker"),
+        result(4, 1.6, "Over SSH, start the MCP HTTP server with Popen; the LaunchAgent takes over at login"),
+    ]
+    let terms = MatchPlan.salientTerms(in: "From SSH, how do I start the MCP HTTP server LaunchAgent?")
+    let reranked = UnifiedRanking.salientTermRerank(
+        results: results,
+        salientTerms: terms,
+        texts: [:],
+        maxWindow: 10
+    )
+    #expect(reranked.first?.frameId == 4)
+    // A term every result shares (mcp) moves little on its own.
+    #expect(reranked.map(\.frameId).suffix(3) == [1, 2, 3])
+    #expect(UnifiedRanking.salientTermRerank(results: results, salientTerms: [], texts: [:], maxWindow: 10) == results)
+}

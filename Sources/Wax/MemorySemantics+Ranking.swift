@@ -1,6 +1,12 @@
 import Foundation
 
 extension MemorySemantics {
+    /// Ranking credit for unscoped standing knowledge under a project scope.
+    package static let unscopedKnowledgeAdjustment: Float = 0.8
+    private static let unscopedKnowledgeTypes: Set<MemoryType> = [
+        .lesson, .decision, .constraint, .fact, .userPreference,
+    ]
+
     package static func rankingReasons(
         metadata: [String: String],
         scope: MemoryScopeContext?,
@@ -21,6 +27,14 @@ extension MemorySemantics {
         if let scope, let project = info.project, project == scope.projectName {
             adjustment += 0.7
             reasons.append("same project")
+        }
+        if let scope, scope.projectName != nil || scope.repoName != nil,
+           info.project == nil, info.repo == nil,
+           unscopedKnowledgeTypes.contains(info.type) {
+            // Saved outside any project, so it holds in this one too. Less than
+            // same repo + same project, so a scoped twin still leads a tie.
+            adjustment += unscopedKnowledgeAdjustment
+            reasons.append("unscoped knowledge")
         }
 
         switch info.type {
