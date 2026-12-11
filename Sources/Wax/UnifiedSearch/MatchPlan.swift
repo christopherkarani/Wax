@@ -75,19 +75,27 @@ package struct MatchPlan: Equatable, Sendable {
     }
 
     /// The lowercased query terms that name something specific: identifiers,
-    /// error codes, path parts and quoted words (``isSalient(rawToken:inPathOrQuote:)``),
-    /// plus the `-`/`_` parts of an identifier. Stopwords and one-character
-    /// terms are left out.
+    /// error codes, path parts and quoted words (``isSalient(rawToken:inPathOrQuote:)``).
+    /// A joined identifier counts whole (`stash-drop`, `o_cloexec`); its parts
+    /// count only when they are identifiers themselves, so `drop` or `md` alone
+    /// never lift an unrelated note. Stopwords and one-character terms are left out.
     package static func salientTerms(in query: String) -> Set<String> {
         var terms = Set<String>()
-        for candidate in salienceTaggedTokens(from: query, splitIdentifierParts: true)
-        where candidate.salient {
-            let normalized = candidate.token.lowercased()
-            guard normalized.count >= 2, !ftsStopWords.contains(normalized) else { continue }
+        func add(_ token: String) {
+            let normalized = token.lowercased()
+            guard normalized.count >= 2, !ftsStopWords.contains(normalized) else { return }
             guard normalized.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) else {
-                continue
+                return
             }
             terms.insert(normalized)
+        }
+        for candidate in salienceTaggedTokens(from: query, splitIdentifierParts: false)
+        where candidate.salient {
+            add(candidate.token)
+            for part in candidate.token.split(whereSeparator: { $0 == "-" || $0 == "_" })
+            where part.count < candidate.token.count && isSalient(rawToken: String(part), inPathOrQuote: false) {
+                add(String(part))
+            }
         }
         return terms
     }

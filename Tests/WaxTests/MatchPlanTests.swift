@@ -129,6 +129,12 @@ func salientTermsKeepIdentifiersAndQuotedWordsOnly() {
     )
     #expect(terms.isSuperset(of: ["rvd", "down", "pipe2", "o_cloexec", "cloexec", "rvdomain"]))
     #expect(!terms.contains("status"))
+    // Parts of a joined identifier count only when they are identifiers too
+    // (`CLOEXEC` is; `drop` and `fp` are not).
+    let joined = MatchPlan.salientTerms(in: "adversarial-fp.md stash-drop deny")
+    #expect(joined.contains("stash-drop"))
+    #expect(!joined.contains("drop"))
+    #expect(!joined.contains("deny"))
     #expect(!terms.contains("is"))
     #expect(!terms.contains("o"))
 }
