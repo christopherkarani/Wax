@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.53 (2026-12-10)
+
 - Fixed recall dropping memories that share a subject or wording. Recall folded any two hits with 55% or more of their words in common into one row, and chained the folds, so templated facts ("Project Mink deploys to sa-east-1 every Saturday." beside "Project Dingo deploys to sa-east-1 every Friday.") came back as a single result with a nonzero `collapsed`, often the newest rather than the one the query named, and even an exact-text query could miss its memory. Near-duplicate pairs ("Project Orca deploys on Tuesday." and "... on Thursday.") lost the older fact entirely. Recall now folds only exact duplicates, paraphrases that name exactly the same identifiers (the same tickets, types or SHAs), and a memory whose every word another memory repeats with more detail (same negation and identifiers). Shared wording alone never folds, so distinct memories all come back.
 - Fixed `remember` with `memory_type: note` (or `handoff`) and `durability: durable` failing with "session writes cannot use durability durable or locked" whenever the MCP server had attached a session. An explicit `durable` or `locked` durability (or `lock`) now writes durable memory; the type only picks the session by default. With an explicit `scope: session` the call still fails, and the error now says to drop `scope: session` to write durable memory.
 
