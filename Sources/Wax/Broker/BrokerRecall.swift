@@ -376,6 +376,12 @@ package enum BrokerRecall {
         if let scopeMissMessage = result.scopeMissMessage {
             lines.append(scopeMissMessage)
         }
+        let allProjectsNote = result.searchedAllProjects
+            ? allProjectsFallbackNote(clientCWD: command.clientCWD)
+            : nil
+        if let allProjectsNote {
+            lines.append(allProjectsNote)
+        }
         lines.append(contentsOf: [
             "Query: \(query)",
             "Total tokens: \(result.hits.reduce(0) { $0 + max(1, $1.text.split(whereSeparator: \.isWhitespace).count) })",
@@ -461,12 +467,28 @@ package enum BrokerRecall {
         if result.projectMiss {
             payload["next_action"] = .string("retry explicitly with scope=global")
         }
+        if let allProjectsNote {
+            payload["scope_fallback"] = .string(allProjectsFallback)
+            payload["scope_note"] = .string(allProjectsNote)
+        }
         return PackedRecall(
             payload: .object(payload),
             hits: result.hits,
             scope: result.scope,
             identity: result.identity
         )
+    }
+
+    /// `scope_fallback` value when a project-scoped recall resolved no project.
+    package static let allProjectsFallback = "all_projects"
+
+    /// Explains a recall that searched every project because none resolved.
+    package static func allProjectsFallbackNote(clientCWD: String?) -> String {
+        let cwd = clientCWD?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let place = cwd.isEmpty
+            ? "No project resolved (no project, repo, session project or working directory was given)"
+            : "No project resolved for \(cwd) (it is not inside a git repository)"
+        return place + ", so recall searched every project. Pass project to narrow it."
     }
 
     /// Unresolved identity keeps unstamped durable and drops stamped foreign.

@@ -370,35 +370,7 @@ struct LayeredRecallTests {
     }
 
     @Test
-    func layeredRecallSelectHitsUnresolvedIdentityKeepsWorkingLaneWithoutForeignDurable() {
-        let merged = [
-            layeredHit(
-                frameID: 1,
-                score: 1.0,
-                text: "foreign durable note",
-                horizon: .durable,
-                metadata: [MemoryMetadataKeys.project: "other"]
-            ),
-            layeredHit(
-                frameID: 2,
-                score: 0.4,
-                text: "live session note",
-                horizon: .working
-            ),
-        ]
-        let selected = LayeredRecall.selectHits(
-            merged: merged,
-            scope: .project,
-            identity: LayeredRecall.Identity()
-        )
-        #expect(selected.projectMiss == false)
-        #expect(selected.hits.map(\.text) == ["live session note"])
-        #expect(selected.scopeDropped.count == 0)
-        #expect(selected.scopeDropped.top.isEmpty)
-    }
-
-    @Test
-    func layeredRecallSelectHitsUnresolvedIdentityKeepsUnstampedDurableWithWorkingLane() {
+    func layeredRecallSelectHitsUnresolvedIdentitySearchesEveryProject() {
         let merged = [
             layeredHit(
                 frameID: 1,
@@ -426,10 +398,13 @@ struct LayeredRecallTests {
             identity: LayeredRecall.Identity()
         )
         #expect(selected.projectMiss == false)
-        #expect(selected.hits.contains { $0.text == "live session note" })
-        #expect(selected.hits.contains { $0.text == "unstamped durable fact" })
-        #expect(!selected.hits.contains { $0.text == "foreign durable note" })
+        #expect(selected.scopeMissMessage == nil)
+        #expect(selected.hits.map(\.text) == ["foreign durable note", "unstamped durable fact", "live session note"])
         #expect(selected.scopeDropped.count == 0)
+        #expect(LayeredRecall.searchesAllProjects(scope: .project, identity: LayeredRecall.Identity()))
+        #expect(!LayeredRecall.searchesAllProjects(scope: .project, identity: LayeredRecall.Identity(project: "wax")))
+        #expect(!LayeredRecall.searchesAllProjects(scope: .project, identity: LayeredRecall.Identity(repo: "wax")))
+        #expect(!LayeredRecall.searchesAllProjects(scope: .session, identity: LayeredRecall.Identity()))
     }
 
     @Test
@@ -458,28 +433,6 @@ struct LayeredRecallTests {
         ]
         let filtered = LayeredRecall.filterHitsByProject(hits, project: "Wax", repo: nil)
         #expect(filtered.map(\.text) == ["unstamped durable", "home durable"])
-    }
-
-    @Test
-    func layeredRecallSelectHitsUnresolvedIdentityWithoutWorkingLaneIsContentFreeMiss() {
-        let merged = [
-            layeredHit(
-                frameID: 1,
-                score: 1.0,
-                text: "foreign durable note",
-                horizon: .durable,
-                metadata: [MemoryMetadataKeys.project: "other"]
-            ),
-        ]
-        let selected = LayeredRecall.selectHits(
-            merged: merged,
-            scope: .project,
-            identity: LayeredRecall.Identity()
-        )
-        #expect(selected.hits.isEmpty)
-        #expect(selected.projectMiss == true)
-        #expect(selected.scopeDropped.count == 0)
-        #expect(selected.scopeDropped.top.isEmpty)
     }
 
     @Test

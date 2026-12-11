@@ -20,6 +20,8 @@ instructions instead of restating them here. Aliases stay callable.
 explicit-open.
 
 Recall defaults to the current project after project/repo resolution.
+Outside a git repository no project resolves, so recall searches every
+project and says so (`scope_fallback: all_projects`).
 Pass `scope=global` only for cross-project retrieval (person facts,
 standing preferences). Global searches the entire local store with no
 current-project rank boost. It is not an authorization boundary.

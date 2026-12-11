@@ -105,7 +105,8 @@ extension LayeredRecall.PreparedRecall.Outline {
             searchTopK: request.searchTopK,
             retrievalTopK: retrievalTopK,
             limit: request.limit,
-            collapsed: LayeredRecall.collapsedTotal(in: keptHits)
+            collapsed: LayeredRecall.collapsedTotal(in: keptHits),
+            searchedAllProjects: LayeredRecall.searchesAllProjects(scope: request.scope, identity: identity)
         )
     }
 }

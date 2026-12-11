@@ -567,35 +567,32 @@ extension LayeredRecall {
         return lowered.contains("do not follow") || lowered.contains("stale frames")
     }
 
+    /// Whether a project-scoped recall has no project to fence on, and so ranks
+    /// every project. That happens when neither project nor repo is passed and
+    /// neither the session nor the working directory (not a git repository)
+    /// names one. Fencing to unstamped memories there returned nothing for a
+    /// fact filed under any project, which pushed agents to widen by hand.
+    package static func searchesAllProjects(scope: Scope, identity: Identity) -> Bool {
+        scope == .project && identity.project == nil && identity.repo == nil
+    }
+
     /// Scope selection after merge (project hard-filter + miss messaging).
-    /// `scope=session` and `scope=global` skip project hard-filter (C7).
+    /// `scope=session` and `scope=global` skip project hard-filter (C7), and so
+    /// does a project scope that resolved no project (``searchesAllProjects``).
     package static func selectHits(
         merged: [Hit],
         scope: Scope,
         identity: Identity
     ) -> (hits: [Hit], projectMiss: Bool, scopeMissMessage: String?, scopeDropped: ScopeDropped) {
-        if scope == .global || scope == .session {
+        if scope == .global || scope == .session || searchesAllProjects(scope: scope, identity: identity) {
             return (merged, false, nil, .empty)
         }
         let filtered = filterHitsByProject(merged, project: identity.project, repo: identity.repo)
         if filtered.isEmpty {
-            if identity.project == nil && identity.repo == nil {
-                return (
-                    [],
-                    true,
-                    "no frames for project (unresolved); pass project/repo or scope=global",
-                    .empty
-                )
-            }
             let label = identity.project.map { "project \($0)" }
                 ?? identity.repo.map { "repo \($0)" }
                 ?? "project"
             return ([], true, "no frames for \(label)", .empty)
-        }
-        if identity.project == nil && identity.repo == nil {
-            // Unresolved project keeps the live session and unstamped durable;
-            // stamped foreign durable was already dropped by the filter.
-            return (filtered, false, nil, .empty)
         }
         return (filtered, false, nil, louderDropped(merged: merged, kept: filtered, identity: identity))
     }

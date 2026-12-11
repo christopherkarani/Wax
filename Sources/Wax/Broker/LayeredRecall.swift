@@ -423,6 +423,8 @@ package enum LayeredRecall {
         package var retrievalTopK: Int
         package var limit: Int
         package var collapsed: Int = 0
+        /// A project-scoped recall resolved no project, so it ranked every project.
+        package var searchedAllProjects: Bool = false
 
         package var requestedModeSummary: String { diagnostics.wireRequestedMode }
         package var effectiveModeSummary: String { diagnostics.wireEffectiveMode }

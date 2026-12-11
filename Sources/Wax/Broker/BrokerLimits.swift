@@ -8,8 +8,9 @@ package enum BrokerLimits {
     package static let maxContentBytes = 128 * 1024
     package static let maxTopK = 200
     package static let maxRecallLimit = 100
-    /// Most memory IDs one `recall(ids:)` fetch returns.
-    package static let maxRecallFetchIDs = 20
+    /// Most memory IDs one `recall(ids:)` fetch returns. Matches
+    /// ``maxRecallLimit``, so every id of the largest recall fits one fetch.
+    package static let maxRecallFetchIDs = 100
     /// Most hits a `recall(file:)` lookup returns.
     package static let maxRecallFileLimit = 20
     package static let maxGraphLimit = 500
