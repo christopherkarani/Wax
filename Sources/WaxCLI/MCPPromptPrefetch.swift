@@ -390,6 +390,9 @@ extension MCPPrimeRunner {
                     .string(MemoryType.decision.rawValue),
                     .string(MemoryType.constraint.rawValue),
                     .string(MemoryType.note.rawValue),
+                    // Preferences are no longer injected at every session
+                    // start; they come in when a prompt matches them.
+                    .string(MemoryType.userPreference.rawValue),
                 ]),
             ]
         )
@@ -429,26 +432,30 @@ extension MCPPrimeRunner {
             return MCPPrimeOutcome(exitCode: 0, stdout: "", stderr: debugLine)
         }
 
+        let preference = MemoryType.userPreference.rawValue
+        let freshPerson = fresh.filter { $0.memoryType == preference }
+        let freshProject = fresh.filter { $0.memoryType != preference }
         let envelope = MCPPrimeAssembly.assemble(
             MCPPrimeAssembly.Input(
                 host: request.host,
-                includePerson: false,
+                includePerson: !freshPerson.isEmpty,
                 projectMiss: false,
                 project: attribution.project,
                 repo: attribution.repo,
-                personCandidates: [],
-                projectCandidates: fresh,
+                personCandidates: freshPerson,
+                projectCandidates: freshProject,
                 handoff: nil,
                 gateDropped: gated.dropped
             ),
             maxTokens: promptPrefetchMaxTokens
         )
-        guard !envelope.projectItems.isEmpty, !envelope.hostContext.isEmpty else {
+        let injectedItems = envelope.personItems + envelope.projectItems
+        guard !injectedItems.isEmpty, !envelope.hostContext.isEmpty else {
             return silent
         }
         if !sessionID.isEmpty {
             seenStore.append(
-                keys: envelope.projectItems.flatMap { HookPrimeSeenStore.keys(for: $0) },
+                keys: injectedItems.flatMap { HookPrimeSeenStore.keys(for: $0) },
                 storePath: configuration.storePath,
                 host: request.host,
                 sessionID: sessionID
@@ -462,7 +469,7 @@ extension MCPPrimeRunner {
                 hookEventName: promptPrefetchEventName
             ),
             stderr: debugLine,
-            injectedTexts: envelope.projectItems.map(\.text)
+            injectedTexts: injectedItems.map(\.text)
         )
     }
 }

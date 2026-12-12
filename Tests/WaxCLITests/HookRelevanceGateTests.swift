@@ -13,7 +13,7 @@ struct HookRelevanceGateTests {
 
     // MARK: - Session start
 
-    @Test func gatedSessionStartWithoutATopicInjectsOnlyLockedMemoryAndPreferences() throws {
+    @Test func gatedSessionStartWithoutATopicInjectsOnlyLockedMemory() throws {
         try withProject { root, project, configuration in
             let outcome = sessionPrime(root: root, configuration: configuration, sessionID: "s-1") { request in
                 switch request.command {
@@ -21,7 +21,8 @@ struct HookRelevanceGateTests {
                     return AgentBrokerResponse.success(payload: .object(["found": .bool(false)]))
                 case "recall" where request.arguments["scope"] == .string("global"):
                     return Self.recall(project: nil, hits: [
-                        Self.hit("Prefers short replies.", type: "user_preference", project: nil),
+                        Self.hit("Prefers short replies.", type: "user_preference", project: nil, durability: "locked"),
+                        Self.hit("implementor: grok-build", type: "user_preference", project: nil),
                     ])
                 default:
                     return Self.recall(project: project, hits: [
@@ -33,6 +34,8 @@ struct HookRelevanceGateTests {
             }
             #expect(outcome.stdout.contains("Never push to main."))
             #expect(outcome.stdout.contains("Prefers short replies."))
+            // Unlocked preferences wait for a prompt that matches them.
+            #expect(!outcome.stdout.contains("grok-build"))
             #expect(!outcome.stdout.contains("AGENTS rewrite"))
             #expect(!outcome.stdout.contains("Captured automatically"))
         }
@@ -171,7 +174,7 @@ struct HookRelevanceGateTests {
             switch request.command {
             case "recall" where request.arguments["scope"] == .string("global"):
                 return Self.recall(project: nil, hits: [
-                    Self.hit("Prefers short replies.", type: "user_preference", project: nil),
+                    Self.hit("Prefers short replies.", type: "user_preference", project: nil, durability: "locked"),
                 ])
             case "handoff_latest":
                 return AgentBrokerResponse.success(payload: .object([
@@ -200,7 +203,7 @@ struct HookRelevanceGateTests {
                     return AgentBrokerResponse.success(payload: .object(["found": .bool(false)]))
                 case "recall" where request.arguments["scope"] == .string("global"):
                     return Self.recall(project: nil, hits: [
-                        Self.hit("Prefers short replies.", type: "user_preference", project: nil),
+                        Self.hit("Prefers short replies.", type: "user_preference", project: nil, durability: "locked"),
                     ])
                 default:
                     return Self.recall(project: project, hits: [
@@ -253,6 +256,28 @@ struct HookRelevanceGateTests {
             }
             #expect(outcome.stdout.isEmpty)
             #expect(outcome.injectedTexts.isEmpty)
+        }
+    }
+
+    @Test func promptPrefetchBringsPreferencesThatMatchThePrompt() throws {
+        try withProject { root, project, configuration in
+            let types = Box<[String]>([])
+            let outcome = promptPrefetch(
+                root: root,
+                configuration: configuration,
+                prompt: "Which Grok thinking tier should the Pi subagent use for reviews?"
+            ) { request in
+                if case .array(let values)? = request.arguments["memory_types"] {
+                    types.mutate { $0 = values.compactMap(\.stringValue) }
+                }
+                return Self.recall(project: project, results: [
+                    Self.hit("Pi subagent Grok thinking tiers: high for reviews, low for edits.", type: "user_preference", project: nil),
+                    Self.hit("Prefers short replies.", type: "user_preference", project: nil),
+                ])
+            }
+            #expect(types.value.contains("user_preference"))
+            #expect(outcome.stdout.contains("Grok thinking tiers"))
+            #expect(!outcome.stdout.contains("short replies"))
         }
     }
 
