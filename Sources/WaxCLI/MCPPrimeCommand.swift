@@ -73,7 +73,20 @@ enum MCPPrimeRunner {
         /// prefetch in the same session does not repeat them. Nil records nothing.
         var seenSessionID: String? = nil
         var seenStore: HookPrimeSeenStore? = nil
+        /// Hook primes inject only memories that match the session's topic
+        /// (handoff, branch) or are locked; see ``HookInjectionGate``. The
+        /// standalone `mcp prime` command keeps the ungated operator view.
+        var relevanceGate: Bool = false
+        /// How this prime treats the session's seen-record.
+        var seenMode: HookPrimeSeenMode = .replace
+        /// Clock for the gate's age check; nil means now.
+        var nowMs: Int64? = nil
     }
+
+    /// Project lines a gated session prime may add. A session start has no
+    /// prompt yet, so it carries only the few memories that match the
+    /// handoff or branch; the prompt prefetch brings the rest when asked.
+    static let gatedSessionMaxProjectItems = 3
 
     static func run(_ request: Request) -> MCPPrimeOutcome {
         let attribution = MCPProjectAttributionResolver.resolve(
@@ -123,7 +136,11 @@ enum MCPPrimeRunner {
                 probe: probe
             )
             let injected = (envelope.personItems + envelope.projectItems).map(\.text)
-            recordSeen(injected, request: request, configuration: configuration)
+            recordSeen(
+                (envelope.personItems + envelope.projectItems).flatMap { HookPrimeSeenStore.keys(for: $0) },
+                request: request,
+                configuration: configuration
+            )
             return MCPPrimeOutcome(
                 exitCode: 0,
                 stdout: MCPPrimeAssembly.render(
@@ -150,11 +167,12 @@ enum MCPPrimeRunner {
         }
     }
 
-    /// Starts the host session's seen-record over with what this prime
-    /// injected. Runs even when nothing was injected, so a clear or
-    /// compaction forgets lines that are no longer in context.
+    /// Records what this prime injected in the host session's seen-record.
+    /// A fresh start, clear or compaction starts the record over (even when
+    /// nothing was injected, so lines no longer in context may come back);
+    /// a resume keeps the restored transcript's record and adds to it.
     private static func recordSeen(
-        _ injected: [String],
+        _ keys: [String],
         request: Request,
         configuration: AgentBrokerConfiguration
     ) {
@@ -164,12 +182,38 @@ enum MCPPrimeRunner {
             return
         }
         let store = request.seenStore ?? HookPrimeSeenStore(storePath: configuration.storePath)
-        store.replace(
-            keys: injected.map(HookPrimeSeenStore.key(forText:)),
-            storePath: configuration.storePath,
-            host: request.host,
-            sessionID: sessionID
-        )
+        switch request.seenMode {
+        case .replace:
+            store.replace(
+                keys: keys,
+                storePath: configuration.storePath,
+                host: request.host,
+                sessionID: sessionID
+            )
+        case .merge:
+            store.append(
+                keys: keys,
+                storePath: configuration.storePath,
+                host: request.host,
+                sessionID: sessionID
+            )
+        }
+    }
+
+    /// Keys already injected in this session that a resumed prime must not
+    /// repeat. Empty for a fresh start, clear or compaction.
+    private static func alreadySeen(
+        request: Request,
+        configuration: AgentBrokerConfiguration
+    ) -> Set<String> {
+        guard request.seenMode == .merge,
+              let sessionID = request.seenSessionID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !sessionID.isEmpty
+        else {
+            return []
+        }
+        let store = request.seenStore ?? HookPrimeSeenStore(storePath: configuration.storePath)
+        return store.load(storePath: configuration.storePath, host: request.host, sessionID: sessionID)
     }
 
     private static func loadEnvelope(
@@ -198,37 +242,67 @@ enum MCPPrimeRunner {
         // error and keep whatever partial results arrive.
         var probeError: String?
         var firstFailureKind: ProbeFailureKind?
+        var handoffProbed = false
 
-        if attribution.isResolved, remaining() > 0.02 {
+        // A gated prime needs the session's topic before it recalls, and a
+        // handoff is the best topic a session start has: probe it first.
+        if request.relevanceGate, attribution.isResolved, remaining() > 0.02 {
+            handoffProbed = true
             let response = probeCatching(
                 probe,
                 AgentBrokerRequest(
-                    command: "recall",
-                    arguments: [
-                        // Notes stay eligible via the types filter below but get no
-                        // query keyword: assembly already ranks them last, and
-                        // a keyword would bias broker-side top-8 scoring so
-                        // notes could displace higher-signal hits.
-                        "query": .string(
-                            "\(attribution.project ?? attribution.repo ?? "project") lessons facts decisions constraints"
-                        ),
-                        // Pool deeper than the rendered slots: assembly drops
-                        // secrets/mismatches and demotes stale hints.
-                        "limit": .from(12),
-                        "scope": .string("project"),
-                        "cwd": .string(request.cwd),
-                        "project": .from(attribution.project),
-                        "repo": .from(attribution.repo),
-                        "memory_types": .array([
-                            .string(MemoryType.lesson.rawValue),
-                            .string(MemoryType.fact.rawValue),
-                            .string(MemoryType.decision.rawValue),
-                            .string(MemoryType.constraint.rawValue),
-                            .string(MemoryType.note.rawValue),
-                        ]),
-                        "mode": .string("text"),
-                    ]
+                    command: "handoff_latest",
+                    arguments: ["project": .from(attribution.project)]
                 ),
+                configuration,
+                remaining(),
+                brokerWait: &brokerWait,
+                recordedError: &probeError,
+                recordedKind: &firstFailureKind
+            )
+            if let payload = response?.payload {
+                sawBroker = true
+                handoff = MCPPrimeAssembly.handoff(from: payload)
+            }
+        }
+        let topic = request.relevanceGate
+            ? sessionTopic(handoff: handoff, cwd: request.cwd, attribution: attribution)
+            : HookInjectionGate.Topic()
+
+        if attribution.isResolved, remaining() > 0.02 {
+            var recallArguments: [String: AgentBrokerValue] = [
+                // Notes stay eligible via the types filter below but get no
+                // query keyword: assembly already ranks them last, and
+                // a keyword would bias broker-side top-8 scoring so
+                // notes could displace higher-signal hits.
+                "query": .string(
+                    "\(attribution.project ?? attribution.repo ?? "project") lessons facts decisions constraints"
+                ),
+                // Pool deeper than the rendered slots: assembly drops
+                // secrets/mismatches and demotes stale hints.
+                "limit": .from(12),
+                "scope": .string("project"),
+                "cwd": .string(request.cwd),
+                "project": .from(attribution.project),
+                "repo": .from(attribution.repo),
+                "memory_types": .array([
+                    .string(MemoryType.lesson.rawValue),
+                    .string(MemoryType.fact.rawValue),
+                    .string(MemoryType.decision.rawValue),
+                    .string(MemoryType.constraint.rawValue),
+                    .string(MemoryType.note.rawValue),
+                ]),
+                "mode": .string("text"),
+            ]
+            if request.relevanceGate, let topicQuery = sessionTopicQuery(handoff: handoff, cwd: request.cwd) {
+                // Recall what the handoff/branch is about, with the broker's
+                // default hybrid ranking for natural-language text.
+                recallArguments["query"] = .string(topicQuery)
+                recallArguments["mode"] = nil
+            }
+            let response = probeCatching(
+                probe,
+                AgentBrokerRequest(command: "recall", arguments: recallArguments),
                 configuration,
                 remaining(),
                 brokerWait: &brokerWait,
@@ -244,18 +318,24 @@ enum MCPPrimeRunner {
         }
 
         if request.includePerson, remaining() > 0.02 {
+            var personArguments: [String: AgentBrokerValue] = [
+                "query": .string("standing preferences how this person works"),
+                "limit": .from(6),
+                "scope": .string("global"),
+                "memory_types": .array([.string(MemoryType.userPreference.rawValue)]),
+                "mode": .string("text"),
+            ]
+            if request.relevanceGate, attribution.isResolved {
+                // With the project known, the broker drops preferences stamped
+                // for other projects (an rv-only habit stays out of Wax work)
+                // and keeps unscoped ones.
+                personArguments["cwd"] = .string(request.cwd)
+                personArguments["project"] = .from(attribution.project)
+                personArguments["repo"] = .from(attribution.repo)
+            }
             let response = probeCatching(
                 probe,
-                AgentBrokerRequest(
-                    command: "recall",
-                    arguments: [
-                        "query": .string("standing preferences how this person works"),
-                        "limit": .from(6),
-                        "scope": .string("global"),
-                        "memory_types": .array([.string(MemoryType.userPreference.rawValue)]),
-                        "mode": .string("text"),
-                    ]
-                ),
+                AgentBrokerRequest(command: "recall", arguments: personArguments),
                 configuration,
                 remaining(),
                 brokerWait: &brokerWait,
@@ -268,7 +348,7 @@ enum MCPPrimeRunner {
             }
         }
 
-        if attribution.isResolved, !projectMiss, remaining() > 0.02 {
+        if !handoffProbed, attribution.isResolved, !projectMiss, remaining() > 0.02 {
             let response = probeCatching(
                 probe,
                 AgentBrokerRequest(
@@ -291,6 +371,30 @@ enum MCPPrimeRunner {
             projectMiss = true
         }
 
+        var gateDropped: [HookInjectionGate.DropReason: Int] = [:]
+        if request.relevanceGate {
+            let seen = alreadySeen(request: request, configuration: configuration)
+            let nowMs = request.nowMs ?? Int64(Date().timeIntervalSince1970 * 1000)
+            let gatedProject = HookPrimeGate.apply(
+                project,
+                topic: topic,
+                seen: seen,
+                nowMs: nowMs,
+                limit: gatedSessionMaxProjectItems
+            )
+            project = gatedProject.kept
+            gateDropped = gatedProject.dropped
+            // Standing preferences need no topic, but a resumed session
+            // already has them in its restored transcript.
+            let freshPerson = person.filter { candidate in
+                !HookPrimeSeenStore.keys(for: candidate).contains(where: { seen.contains($0) })
+            }
+            if freshPerson.count < person.count {
+                gateDropped[.seen, default: 0] += person.count - freshPerson.count
+            }
+            person = freshPerson
+        }
+
         return MCPPrimeAssembly.assemble(
             MCPPrimeAssembly.Input(
                 host: request.host,
@@ -307,9 +411,51 @@ enum MCPPrimeRunner {
                     firstFailureKind: firstFailureKind,
                     probeFailed: probeError != nil,
                     projectMiss: projectMiss
-                )
+                ),
+                gateDropped: gateDropped
             )
         )
+    }
+
+    /// Topic of a session start: what the last handoff said and what the
+    /// branch is called. Empty on a default branch with no handoff.
+    static func sessionTopic(
+        handoff: MCPPrimeAssembly.Handoff?,
+        cwd: String,
+        attribution: MCPProjectAttribution
+    ) -> HookInjectionGate.Topic {
+        let ignoring = [attribution.project, attribution.repo]
+        var topic = HookInjectionGate.Topic(
+            branch: MemorySemantics.snapshotGitCheckout(startingAt: cwd).branch,
+            ignoring: ignoring
+        )
+        if let handoff, handoff.found {
+            let text = ([handoff.content] + handoff.pendingTasks).joined(separator: "\n")
+            topic = topic.union(HookInjectionGate.Topic(text: text, ignoring: ignoring))
+        }
+        return topic
+    }
+
+    /// Recall query for a gated session start, or nil when there is no topic.
+    static func sessionTopicQuery(handoff: MCPPrimeAssembly.Handoff?, cwd: String) -> String? {
+        var parts: [String] = []
+        if let handoff, handoff.found {
+            let text = ([handoff.content] + handoff.pendingTasks)
+                .joined(separator: " ")
+                .split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            if !text.isEmpty {
+                parts.append(String(text.prefix(400)))
+            }
+        }
+        if let branch = MemorySemantics.snapshotGitCheckout(startingAt: cwd).branch {
+            let words = HookInjectionGate.Topic(branch: branch).words
+            if !words.isEmpty {
+                parts.append(words.sorted().joined(separator: " "))
+            }
+        }
+        let query = parts.joined(separator: " ")
+        return query.isEmpty ? nil : query
     }
 
     /// Coarse class of one probe attempt's failure. Timeouts are retryable;
