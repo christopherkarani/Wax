@@ -81,13 +81,13 @@ struct HookRelevanceGateTests {
                 default:
                     return Self.recall(project: project, hits: [
                         Self.hit("VectorIndex keeps a norm cache beside the mmap path.", type: "fact", project: project, ageDays: 110),
-                        Self.hit("Norm reads go through the cache.", type: "fact", project: project, ageDays: 90),
+                        Self.hit("Norm reads are slow.", type: "fact", project: project, ageDays: 90),
                     ])
                 }
             }
             #expect(outcome.stdout.contains("VectorIndex keeps a norm cache"))
             #expect(outcome.stdout.contains("old, verify against the code"))
-            #expect(!outcome.stdout.contains("Norm reads go through"))
+            #expect(!outcome.stdout.contains("Norm reads are slow"))
         }
     }
 

@@ -141,9 +141,13 @@ func hookGateRaisesTheBarAndFlagsMemoriesPastSixtyDays() {
     let prompt = "How do we keep the broker socket path stable?"
     let fresh = verdict(gateCandidate("Key the broker socket on one canonical store path.", ageDays: 10), prompt: prompt)
     #expect(fresh == .keep(relevance: 3, old: false))
-    // Same overlap, but 72 days old: plain words no longer carry it.
+    // Two shared words carry a fresh memory but not a 72-day-old one.
+    let twoWords = "Key the broker socket on one canonical store."
+    #expect(verdict(gateCandidate(twoWords, ageDays: 10), prompt: prompt).isKept)
+    #expect(verdict(gateCandidate(twoWords, ageDays: 72), prompt: prompt) == .drop(.old))
+    // Three shared words still carry an old memory, flagged for checking.
     let old = verdict(gateCandidate("Key the broker socket on one canonical store path.", ageDays: 72), prompt: prompt)
-    #expect(old == .drop(.old))
+    #expect(old == .keep(relevance: 3, old: true))
     // An identifier plus a word still does, and the result is flagged.
     let strong = verdict(
         gateCandidate("BrokerHandoff stops outdated brokers holding the socket.", ageDays: 110),
