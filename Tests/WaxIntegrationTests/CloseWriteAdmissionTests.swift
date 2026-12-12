@@ -32,6 +32,11 @@ private actor BatchParkingEmbedder: EmbeddingProvider {
     }
 }
 
+private actor CloseFinishedFlag {
+    private(set) var isSet = false
+    func set() { isSet = true }
+}
+
 private func isClosedSessionError(_ error: any Error) -> Bool {
     String(describing: error).contains("session is closed")
 }
@@ -52,14 +57,23 @@ func batchSaveInFlightWhenCloseStartsIsDrainedAndDurable() async throws {
         }
         while !(await embedder.hasParked()) { await Task.yield() }
 
-        let close = Task { try await orchestrator.close() }
-        let deadline = ContinuousClock.now + .seconds(10)
+        let closeFinished = CloseFinishedFlag()
+        let close = Task {
+            try await orchestrator.close()
+            await closeFinished.set()
+        }
+        // Wait for an event, not a clock: close() either reaches the drain wait (pass) or
+        // finishes while the batch is still parked (fail). Under CPU load close() can take
+        // well over 10 s to get there, so a tight deadline failed on loaded CI runners. The
+        // long bound only stops a hang.
+        let hangGuard = ContinuousClock.now + .seconds(300)
         var closeWaitedForTheBatch = false
-        while ContinuousClock.now < deadline {
+        while ContinuousClock.now < hangGuard {
             if await orchestrator.isWaitingForWritesToDrainForTesting() {
                 closeWaitedForTheBatch = true
                 break
             }
+            if await closeFinished.isSet { break }
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(closeWaitedForTheBatch, "close() must wait for the batch save it admitted")
