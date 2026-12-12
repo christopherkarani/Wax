@@ -190,12 +190,14 @@ package enum HookInjectionGate {
         }
 
         /// Bar for a memory older than ``HookInjectionGate/oldAfterDays``:
-        /// an identifier plus a word, two identifiers, or twice the words.
+        /// an identifier plus a word, two identifiers, or one word more than
+        /// a fresh memory needs (and at least three). Doubling the word bar
+        /// dropped old lessons that a prompt plainly named.
         package var passesForOldMemory: Bool {
             let strongHits = sharedStrong + sharedPhrases
             if strongHits >= 2 { return true }
             if strongHits >= 1, sharedWords >= 1 { return true }
-            return comparableWords > 0 && sharedWords >= max(2, requiredWords * 2)
+            return comparableWords > 0 && sharedWords >= max(3, requiredWords + 1)
         }
     }
 
@@ -305,6 +307,21 @@ package enum HookInjectionGate {
         for chunk in text.split(whereSeparator: { $0.isWhitespace }) {
             let trimmed = String(chunk).trimmingCharacters(in: chunkEdgeCharacters)
             guard !trimmed.isEmpty else { continue }
+            // A URL's path names the thing (a repo, a package, a plugin):
+            // its components are identifiers, its scheme and host are not.
+            if let schemeEnd = trimmed.range(of: "://") {
+                let afterScheme = trimmed[schemeEnd.upperBound...]
+                let pathParts = afterScheme.split(separator: "/").dropFirst()
+                for part in pathParts {
+                    let lowered = part.lowercased()
+                    guard lowered.count >= 4,
+                          lowered.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
+                          !urlPathNoise.contains(lowered),
+                          !stopwords.contains(lowered)
+                    else { continue }
+                    strong.insert(lowered)
+                }
+            }
             if looksLikePath(trimmed) {
                 let lowered = trimmed.lowercased()
                 strong.insert(lowered)
@@ -570,6 +587,11 @@ package enum HookInjectionGate {
     private static let uppercaseNoise: Set<String> = [
         "THE", "AND", "FOR", "NOT", "BUT", "YOU", "ARE", "TODO", "FIXME", "NOTE", "API", "CLI", "URL",
         "JSON", "HTTP", "HTTPS", "PR", "CI", "OK", "IMPORTANT", "MUST", "NEVER", "ALWAYS",
+    ]
+
+    private static let urlPathNoise: Set<String> = [
+        "tree", "blob", "main", "master", "pull", "pulls", "issues", "commit", "commits", "releases",
+        "download", "docs", "wiki", "raw", "refs", "heads", "tags", "plugins", "packages", "index", "html",
     ]
 
     static let branchNoise: Set<String> = [

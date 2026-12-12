@@ -310,3 +310,32 @@ func standingEnvironmentLessonsAreRecognized() {
     #expect(!HookInjectionGate.isStandingEnvironmentLesson("Swift type-system job: finish the AGENTS rewrite first."))
     #expect(!HookInjectionGate.isStandingEnvironmentLesson("Docker images are tagged with the commit sha."))
 }
+
+@Test
+func hookGateTreatsURLPathNamesAsIdentifiers() {
+    let result = verdict(
+        gateCandidate(
+            "Cursor marketplace plugins such as pstack install with a trust flag; do not copy SKILL.md by hand.",
+            ageDays: 114
+        ),
+        prompt: "https://github.com/cursor/plugins/tree/main/pstack add this to my setup"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateOldMemoryNeedsOneWordMoreThanAFreshOne() {
+    let topic = HookInjectionGate.Topic(text: "door lanes scoreboard pins retrained model")
+    let fresh = HookInjectionGate.evaluate(
+        gateCandidate("Corpus door scoreboard: pins stay put.", ageDays: 3), topic: topic, nowMs: nowMs
+    )
+    let oldTwoWords = HookInjectionGate.evaluate(
+        gateCandidate("Corpus door scoreboard is noisy.", ageDays: 90), topic: topic, nowMs: nowMs
+    )
+    let oldThreeWords = HookInjectionGate.evaluate(
+        gateCandidate("Corpus door scoreboard: pins stay put.", ageDays: 90), topic: topic, nowMs: nowMs
+    )
+    #expect(fresh.isKept)
+    #expect(oldTwoWords == .drop(.old))
+    #expect(oldThreeWords.isKept)
+}

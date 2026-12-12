@@ -280,6 +280,28 @@ extension MCPPrimeRunner {
         var probe: (@Sendable (AgentBrokerRequest, AgentBrokerConfiguration, TimeInterval) throws -> AgentBrokerResponse?)? = nil
         /// Clock for the gate's age check; nil means now.
         var nowMs: Int64? = nil
+        /// Write one JSON line to stderr with the recalled ids, what the
+        /// gate kept and why it dropped the rest (`WAX_HOOK_DEBUG=1`).
+        var debug: Bool = false
+    }
+
+    /// Debug line for a prompt prefetch: recall ids in broker order, kept
+    /// ids and gate drops by reason.
+    static func promptDebugLine(
+        recalled: [MCPPrimeAssembly.Candidate],
+        kept: [MCPPrimeAssembly.Candidate],
+        dropped: [HookInjectionGate.DropReason: Int]
+    ) -> String {
+        let object: [String: Any] = [
+            "wax_hook_debug": "prompt_prefetch",
+            "recalled": recalled.map { $0.id ?? String($0.text.prefix(40)) },
+            "kept": kept.map { $0.id ?? String($0.text.prefix(40)) },
+            "gate_dropped": Dictionary(uniqueKeysWithValues: dropped.map { ($0.key.rawValue, $0.value) }),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let line = String(data: data, encoding: .utf8)
+        else { return "" }
+        return line + "\n"
     }
 
     /// Topic of a submitted prompt. Claude Code's paste marker lines are
@@ -387,8 +409,11 @@ extension MCPPrimeRunner {
             limit: promptPrefetchMaxItems
         )
         let fresh = gated.kept
+        let debugLine = request.debug
+            ? promptDebugLine(recalled: parsed.items, kept: fresh, dropped: gated.dropped)
+            : ""
         guard !fresh.isEmpty else {
-            return silent
+            return MCPPrimeOutcome(exitCode: 0, stdout: "", stderr: debugLine)
         }
 
         let envelope = MCPPrimeAssembly.assemble(
@@ -423,7 +448,7 @@ extension MCPPrimeRunner {
                 format: request.format,
                 hookEventName: promptPrefetchEventName
             ),
-            stderr: "",
+            stderr: debugLine,
             injectedTexts: envelope.projectItems.map(\.text)
         )
     }

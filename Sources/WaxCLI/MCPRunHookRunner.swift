@@ -156,10 +156,11 @@ enum MCPRunHookRunner {
                     format: format,
                     storePath: storePath,
                     noEmbedder: noEmbedder,
-                    embedderChoice: embedderChoice
+                    embedderChoice: embedderChoice,
+                    debug: ProcessInfo.processInfo.environment["WAX_HOOK_DEBUG"] == "1"
                 )
             )
-            return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: "")
+            return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: outcome.stderr)
         }
         // Session start (startup, resume, clear, compact): the hook is the
         // opt-in that wires prime, so it also carries the person lane
