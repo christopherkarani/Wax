@@ -77,8 +77,9 @@ jobs:
 
   # The gate script's harness uses BSD `script -q -F`, so its self-tests run on
   # macOS. No Xcode selection or Swift build is needed.
+  # Runs on the self-hosted Mac when WAX_SELF_HOSTED_MACOS is "true" (see gates).
   gate-script-tests:
-    runs-on: macos-15
+    runs-on: ${{ fromJSON((vars.WAX_SELF_HOSTED_MACOS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","macOS","ARM64","wax-gates"]' || '"macos-15"') }}
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -90,17 +91,30 @@ jobs:
     # Keep the verification runner aligned with the release build. macos-latest
     # currently resolves to macOS 26, whose CoreML MiniLM runtime emits
     # non-finite vectors for this model on every compute-unit configuration.
-    # 90m is well above a healthy full/soak/burn/opt-in run and fails a
-    # deadlock instead of sitting on the 6h GitHub default.
+    # 90m is well above a healthy full/opt-in run and fails a deadlock instead
+    # of sitting on the 6h GitHub default.
     #
     # opt-in-configs covers what `full` skips: real MiniLM inference
     # (WAX_TEST_MINILM=1) and the WaxRepo trait build + smoke tests.
+    # The soak and burn stability runs and the quarantined flaky tests run nightly
+    # (nightly-gates.yml) so they don't hold up PRs.
+    #
+    # `full` runs on the self-hosted Mac (labels self-hosted, macOS, ARM64,
+    # wax-gates) when the repository variable WAX_SELF_HOSTED_MACOS is "true",
+    # instead of waiting in GitHub's macOS queue. Unset the variable to go back
+    # to macos-15. Fork PRs never use it: this repo is public, and a fork's code
+    # must not run on a personal machine. opt-in-configs stays on macos-15
+    # because of the macOS 26 MiniLM issue above.
     timeout-minutes: 90
-    runs-on: macos-15
+    runs-on: ${{ fromJSON(matrix.runner) }}
     strategy:
       fail-fast: false
       matrix:
-        mode: [full, soak-smoke, burn-smoke, opt-in-configs]
+        include:
+          - mode: full
+            runner: ${{ (vars.WAX_SELF_HOSTED_MACOS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","macOS","ARM64","wax-gates"]' || '"macos-15"' }}
+          - mode: opt-in-configs
+            runner: '"macos-15"'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -108,7 +122,9 @@ jobs:
       # Pinned to the Xcode the floating "latest stable" selector resolved to on macos-15
       # (runner image 20260907) so a runner-image bump cannot change the
       # toolchain under the gate. Keep in sync with release-waxmcp.yml.
+      # The self-hosted Mac uses its own selected Xcode (logged below).
       - name: Select release Xcode
+        if: runner.environment == 'github-hosted'
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
           xcode-version: "26.3"
@@ -117,6 +133,16 @@ jobs:
         env:
           GATE_LOG_DIR: ${{ runner.temp }}/wax-gate-logs
         run: |
+          if [[ "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
+            # Keep tests away from the owner's real ~/.wax store, brokers and
+            # ~/.claude settings: give the job its own HOME that persists
+            # between jobs (SwiftPM caches live there).
+            export HOME="$RUNNER_WORKSPACE/.wax-ci-home"
+            export WAX_BROKER_DIR="$RUNNER_TEMP/wax-broker"
+            mkdir -p "$HOME" "$WAX_BROKER_DIR"
+            sw_vers
+            xcodebuild -version
+          fi
           bash Resources/scripts/quality/production_readiness_gates.sh ${{ matrix.mode }}
 
       # The job log shows only the failures; the full logs carry every test's duration.

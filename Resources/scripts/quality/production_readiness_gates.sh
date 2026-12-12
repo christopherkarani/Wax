@@ -163,6 +163,68 @@ full_gate_skip_regex() {
     "(RAGPerformanceBenchmarks|RAGMiniLMBenchmarks|RAGBenchmarks|RAGBenchmarksMiniLM|WALCompactionBenchmarks|LongMemoryBenchmarkHarness|BatchEmbeddingBenchmark|MetalVectorEngineBenchmark|OptimizationComparisonBenchmark|TokenizerBenchmark|BufferSerializationBenchmark|HybridVectorEngineBenchmark|HandoffLookupBenchmarks|PayloadLivenessBenchmarks|SessionRuntimeStatsBenchmarks|StoreBloatBenchmarks|RememberDedupBenchmarks|SurrogateSourceBenchmarks|ArcticPerformanceBenchmark|AccessStatsBootstrapBenchmarks|ProductionReadinessStabilityTests)"
 }
 
+# Quarantined tests: known-flaky tests that must not block PRs. `full` and
+# `opt-in-configs` leave them out; the nightly `quarantine` mode still runs each
+# one and fails if it fails, so they stay visible until fixed. One per line:
+#   <Target>.<testName> [ENV=value ...]  # why, and the tracking PR/issue
+QUARANTINE_FILE="${GATE_QUARANTINE_FILE:-$ROOT_DIR/Resources/scripts/quality/quarantined_tests.txt}"
+
+# Prints "<target> <name> [ENV=value ...]" per quarantined test.
+quarantined_tests() {
+  [[ -f "$QUARANTINE_FILE" ]] || return 0
+  sed -E 's/#.*$//' "$QUARANTINE_FILE" | awk 'NF {
+    split($1, id, ".")
+    if (id[1] == "" || id[2] == "") next
+    line = id[1] " " id[2]
+    for (i = 2; i <= NF; i++) line = line " " $i
+    print line
+  }'
+}
+
+# "|name1|name2" to append to a --skip alternation; empty when nothing is quarantined.
+quarantine_skip_suffix() {
+  quarantined_tests | awk '{ printf "|%s", $2 }'
+}
+
+is_quarantined() {
+  quarantined_tests | awk -v n="$1" '$2 == n { found = 1 } END { exit !found }'
+}
+
+# Runs every quarantined test alone. Fails if any fails, so the nightly run
+# shows whether a quarantined test can come back.
+run_quarantine() {
+  local target name envs line log_file failed=() count=0
+  local entries=()
+  while IFS= read -r line; do
+    entries+=("$line")
+  done < <(quarantined_tests)
+  if [[ ${#entries[@]} -eq 0 ]]; then
+    echo "QUARANTINE: no quarantined tests"
+    return 0
+  fi
+  for line in "${entries[@]}"; do
+    read -r target name envs <<<"$line"
+    count=$((count + 1))
+    log_file="$GATE_LOG_DIR/wax-gate-quarantine-$name.log"
+    echo "QUARANTINE_TEST: $target.$name ${envs:-}"
+    # shellcheck disable=SC2086 # envs is a space-separated ENV=value list
+    if ! run_and_capture "$log_file" env $envs \
+      swift test --no-parallel --filter "${target}\.(.+/)?${name}\(\)"; then
+      failed+=("$target.$name")
+      continue
+    fi
+    if ! grep -E "Test ${name}\(\) passed" "$log_file" >/dev/null; then
+      echo "FAIL: quarantined test $target.$name did not run and pass" >&2
+      failed+=("$target.$name")
+    fi
+  done
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "FAIL: quarantined tests still failing: ${failed[*]}" >&2
+    return 1
+  fi
+  echo "QUARANTINE: all $count quarantined tests passed"
+}
+
 assert_full_pass_rate() {
   local log_file="$1"
 
@@ -351,6 +413,7 @@ run_full() {
   local mcp_process_log="$GATE_LOG_DIR/wax-gate-full-mcp-process.log"
   local skip_regex
   skip_regex="$(full_gate_skip_regex)"
+  skip_regex="${skip_regex%)}$(quarantine_skip_suffix))"
 
   run_and_capture "$default_list_log" \
     swift test --disable-automatic-resolution list
@@ -485,6 +548,10 @@ run_opt_in_minilm() {
     || { echo "FAIL: MiniLM quality suite did not run" >&2; return 1; }
   assert_full_pass_rate "$minilm_log" || return 1
 
+  if is_quarantined "$MINILM_FOOTPRINT_TEST"; then
+    echo "QUARANTINED: $MINILM_FOOTPRINT_TEST runs in the nightly quarantine mode"
+    return 0
+  fi
   run_and_capture "$footprint_log" env WAX_TEST_MINILM=1 \
     swift test --no-parallel --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}" || return 1
   grep -E "Test ${MINILM_FOOTPRINT_TEST}\(\) passed" "$footprint_log" >/dev/null \
@@ -520,13 +587,16 @@ main() {
     opt-in-configs)
       run_opt_in_configs
       ;;
+    quarantine)
+      run_quarantine
+      ;;
     all)
       run_full
       run_soak_smoke
       run_burn_smoke
       ;;
     *)
-      echo "Usage: $0 [full|soak-smoke|burn-smoke|opt-in-configs|all]" >&2
+      echo "Usage: $0 [full|soak-smoke|burn-smoke|opt-in-configs|quarantine|all]" >&2
       exit 64
       ;;
   esac
