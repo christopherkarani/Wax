@@ -339,3 +339,15 @@ func hookGateOldMemoryNeedsOneWordMoreThanAFreshOne() {
     #expect(oldTwoWords == .drop(.old))
     #expect(oldThreeWords.isKept)
 }
+
+@Test
+func hookGateSupersedesOlderVersionsOfTheSameFact() {
+    let day: Int64 = 86_400_000
+    let entries: [(text: String, memoryType: String, createdAtMs: Int64)] = [
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.41 on 127.0.0.1:3000.", "fact", 10 * day),
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.46 on 127.0.0.1:3000.", "fact", 30 * day),
+        ("On the home Mac, launchctl bootstrap fails over SSH; run the start script instead.", "lesson", 5 * day),
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.45 on 127.0.0.1:3000.", "fact", 20 * day),
+    ]
+    #expect(HookInjectionGate.supersededIndices(entries) == [0, 3])
+}

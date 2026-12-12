@@ -36,6 +36,37 @@ package enum HookInjectionGate {
         case old
         /// Already injected earlier in this host session.
         case seen
+        /// An older version of another kept memory of the same type.
+        case superseded
+    }
+
+    /// Word overlap (Jaccard) at which two memories of one type are taken
+    /// as versions of the same statement.
+    package static let supersedeSimilarity = 0.5
+
+    /// Indices of entries that an entry of the same type, written later,
+    /// restates (word Jaccard at or above ``supersedeSimilarity``). Entries
+    /// with no timestamp are never superseded or superseding.
+    package static func supersededIndices(
+        _ entries: [(text: String, memoryType: String, createdAtMs: Int64)]
+    ) -> Set<Int> {
+        let words = entries.map { features(of: $0.text).words }
+        var superseded = Set<Int>()
+        for older in entries.indices where entries[older].createdAtMs > 0 {
+            for newer in entries.indices where newer != older {
+                guard entries[newer].createdAtMs > entries[older].createdAtMs,
+                      entries[newer].memoryType == entries[older].memoryType
+                else { continue }
+                let union = words[older].union(words[newer]).count
+                guard union > 0 else { continue }
+                let shared = words[older].intersection(words[newer]).count
+                if Double(shared) / Double(union) >= supersedeSimilarity {
+                    superseded.insert(older)
+                    break
+                }
+            }
+        }
+        return superseded
     }
 
     package struct Candidate: Sendable, Equatable {

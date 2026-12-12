@@ -199,6 +199,16 @@ enum HookPrimeGate {
                 passing.append((offset: offset, relevance: relevance, candidate: copy))
             }
         }
+        // Several versions of one fact ("the LaunchAgent now runs 0.1.41",
+        // "... 0.1.45", "... 0.1.46") outvote the one lesson that matters
+        // and contradict each other. Keep the newest of each.
+        let superseded = HookInjectionGate.supersededIndices(
+            passing.map { (text: $0.candidate.text, memoryType: $0.candidate.memoryType, createdAtMs: $0.candidate.createdAtMs) }
+        )
+        if !superseded.isEmpty {
+            dropped[.superseded, default: 0] += superseded.count
+            passing = passing.enumerated().filter { !superseded.contains($0.offset) }.map(\.element)
+        }
         let ranked = passing.sorted { lhs, rhs in
             if lhs.relevance != rhs.relevance { return lhs.relevance > rhs.relevance }
             return lhs.offset < rhs.offset
