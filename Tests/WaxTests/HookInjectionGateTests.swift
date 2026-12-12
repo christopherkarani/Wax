@@ -355,3 +355,23 @@ func hookGateSupersedesOlderVersionsOfTheSameFact() {
     ]
     #expect(HookInjectionGate.supersededIndices(entries) == [0, 3])
 }
+
+@Test
+func hookGateSupersedesFactsThatOpenWithTheSameWords() {
+    let day: Int64 = 86_400_000
+    let entries: [(text: String, memoryType: String, createdAtMs: Int64)] = [
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.45 on 127.0.0.1:3000 with the broker keepalive and a fresh store.", "fact", 20 * day),
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.46 on 127.0.0.1:3000; the old plist was removed by hand.", "fact", 30 * day),
+        ("Wax repo lesson: Package.resolved is gitignored.", "lesson", 5 * day),
+        ("Wax repo lesson: run the hygiene script first.", "lesson", 6 * day),
+    ]
+    #expect(HookInjectionGate.supersededIndices(entries) == [0])
+}
+
+@Test
+func statusRecordsAreNotStandingLessons() {
+    #expect(HookInjectionGate.readsAsStatus("Wax PRs #181-#186 squash-merged to main in order."))
+    #expect(HookInjectionGate.readsAsStatus("Release 0.2.0 shipped (tag a1797c9)."))
+    #expect(!HookInjectionGate.readsAsStatus("MetalANNS environment lessons (2026-08-22): TSan is unavailable on this machine."))
+    #expect(!HookInjectionGate.readsAsStatus("On this machine the rv hook blocks shell redirects into TMPDIR."))
+}

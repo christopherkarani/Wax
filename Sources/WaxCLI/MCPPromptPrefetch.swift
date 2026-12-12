@@ -196,7 +196,10 @@ enum HookPrimeGate {
                 keysTaken.formUnion(keys)
                 var copy = candidate
                 copy.oldHint = old
-                passing.append((offset: offset, relevance: relevance, candidate: copy))
+                // A lesson says what to do; at equal overlap it outranks the
+                // facts and notes around it.
+                let typeBonus = candidate.memoryType == MemoryType.lesson.rawValue ? 0.5 : 0
+                passing.append((offset: offset, relevance: relevance + typeBonus, candidate: copy))
             }
         }
         // Several versions of one fact ("the LaunchAgent now runs 0.1.41",

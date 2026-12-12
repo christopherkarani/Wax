@@ -44,19 +44,30 @@ package enum HookInjectionGate {
     /// as versions of the same statement.
     package static let supersedeSimilarity = 0.5
 
+    /// Leading words two memories must share to be taken as versions of one
+    /// statement whatever the rest says ("LaunchAgent ai.wax.mcp-http now
+    /// runs staged 0.1.45 …" and "… 0.1.46 …").
+    package static let supersedeLeadingWords = 5
+
     /// Indices of entries that an entry of the same type, written later,
-    /// restates (word Jaccard at or above ``supersedeSimilarity``). Entries
-    /// with no timestamp are never superseded or superseding.
+    /// restates: word Jaccard at or above ``supersedeSimilarity``, or the
+    /// same first ``supersedeLeadingWords`` words. Entries with no timestamp
+    /// are never superseded or superseding.
     package static func supersededIndices(
         _ entries: [(text: String, memoryType: String, createdAtMs: Int64)]
     ) -> Set<Int> {
         let words = entries.map { features(of: $0.text).words }
+        let leads = entries.map { leadingWords(of: $0.text) }
         var superseded = Set<Int>()
         for older in entries.indices where entries[older].createdAtMs > 0 {
             for newer in entries.indices where newer != older {
                 guard entries[newer].createdAtMs > entries[older].createdAtMs,
                       entries[newer].memoryType == entries[older].memoryType
                 else { continue }
+                if leads[older].count == supersedeLeadingWords, leads[older] == leads[newer] {
+                    superseded.insert(older)
+                    break
+                }
                 let union = words[older].union(words[newer]).count
                 guard union > 0 else { continue }
                 let shared = words[older].intersection(words[newer]).count
@@ -420,6 +431,38 @@ package enum HookInjectionGate {
         )
         return !tokens.isDisjoint(with: environmentTools)
     }
+
+    /// First words of a text, lowercased, letters only (numbers and
+    /// versions skipped), up to ``supersedeLeadingWords``.
+    static func leadingWords(of text: String) -> [String] {
+        var words: [String] = []
+        for token in text.split(whereSeparator: { !($0.isLetter || $0.isNumber) }) {
+            guard token.contains(where: \.isLetter), !token.contains(where: \.isNumber) else { continue }
+            words.append(token.lowercased())
+            if words.count == supersedeLeadingWords { break }
+        }
+        return words
+    }
+
+    /// Whether a text reads as a status record (a PR number, a commit
+    /// hash, "merged", "shipped") rather than a lasting lesson, whatever
+    /// type it was saved with.
+    package static func readsAsStatus(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        if statusWords.contains(where: { lowered.contains($0) }) { return true }
+        for token in lowered.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "#") }) {
+            if token.hasPrefix("#"), token.count >= 3, token.dropFirst().allSatisfy(\.isNumber) { return true }
+            if (7...40).contains(token.count), token.allSatisfy(\.isHexDigit),
+               token.contains(where: \.isNumber), token.contains(where: \.isLetter) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static let statusWords: [String] = [
+        "merged", "squash-merged", "shipped", "released", "tagged", "published", " is complete", "complete (",
+    ]
 
     /// What an environment cannot do or needs.
     private static let environmentLimits: [String] = [

@@ -502,13 +502,17 @@ enum MCPPrimeRunner {
                 || durability == MemoryDurability.locked.rawValue
             else { continue }
             guard !HookInjectionGate.isBoilerplate(candidate.text),
-                  HookInjectionGate.isStandingEnvironmentLesson(candidate.text)
+                  HookInjectionGate.isStandingEnvironmentLesson(candidate.text),
+                  !HookInjectionGate.readsAsStatus(candidate.text)
             else { continue }
             let keys = HookPrimeSeenStore.keys(for: candidate)
             guard !keys.contains(where: { taken.contains($0) }) else { continue }
             taken.formUnion(keys)
+            // No "verify against the code" mark: an environment lesson is
+            // about the machine, not the code, and the mark made agents hedge
+            // on a lesson that still held. The rendered age still shows.
             var copy = candidate
-            copy.oldHint = HookInjectionGate.isOld(createdAtMs: candidate.createdAtMs, nowMs: nowMs)
+            copy.oldHint = false
             kept.append(copy)
         }
         return kept

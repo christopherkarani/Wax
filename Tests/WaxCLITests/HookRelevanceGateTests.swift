@@ -129,13 +129,17 @@ struct HookRelevanceGateTests {
                         Self.hit("The release job fails without a version bump.", type: "lesson", project: project, durability: "working"),
                         Self.hit("Norm cache lives beside the mmap path.", type: "fact", project: project),
                         Self.hit("Apple fm CLI is missing on this Mac before macOS 27.", type: "fact", project: project),
+                        Self.hit("Wax PRs #181-#186 squash-merged; the macOS gate was blocked until then.", type: "lesson", project: project),
                     ])
                 default:
                     return Self.recall(project: project, hits: [])
                 }
             }
             #expect(outcome.stdout.contains("TSan is unavailable on this machine."))
-            #expect(outcome.stdout.contains("old, verify against the code"))
+            // An environment lesson is about the machine, not the code: no
+            // "verify against the code" mark to hedge on.
+            #expect(!outcome.stdout.contains("verify against the code"))
+            #expect(!outcome.stdout.contains("PRs #181"))
             // Unscoped and working memories wait for a topic match.
             #expect(!outcome.stdout.contains("SSH to the build host"))
             #expect(!outcome.stdout.contains("version bump"))
