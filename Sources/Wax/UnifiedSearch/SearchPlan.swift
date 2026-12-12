@@ -95,8 +95,6 @@ package extension SearchPlan {
     private static func needsCallerFilterOverfetch(_ filter: FrameFilter) -> Bool {
         if filter.frameIds != nil { return true }
         guard let metadataFilter = filter.metadataFilter else { return false }
-        return !metadataFilter.requiredEntries.isEmpty
-            || !metadataFilter.requiredTags.isEmpty
-            || !metadataFilter.requiredLabels.isEmpty
+        return !metadataFilter.isEmpty
     }
 }

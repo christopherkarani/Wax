@@ -331,14 +331,40 @@ package struct MetadataFilter: Sendable, Equatable {
     package var requiredEntries: [String: String]
     package var requiredTags: [TagPair]
     package var requiredLabels: [String]
+    /// Per key, the values a frame may carry: any one of them matches (OR
+    /// within a key, AND across keys). ``unsetValue`` in a set also accepts a
+    /// frame that has no entry for the key, or an empty one.
+    package var acceptedValues: [String: Set<String>]
+
+    /// Stands for "no entry, or an empty one" in ``acceptedValues``.
+    package static let unsetValue = ""
 
     package init(
         requiredEntries: [String: String] = [:],
         requiredTags: [TagPair] = [],
-        requiredLabels: [String] = []
+        requiredLabels: [String] = [],
+        acceptedValues: [String: Set<String>] = [:]
     ) {
         self.requiredEntries = requiredEntries
         self.requiredTags = requiredTags
         self.requiredLabels = requiredLabels
+        self.acceptedValues = acceptedValues
+    }
+
+    package var isEmpty: Bool {
+        requiredEntries.isEmpty && requiredTags.isEmpty && requiredLabels.isEmpty
+            && acceptedValues.isEmpty
+    }
+
+    /// Whether `entries` satisfies ``requiredEntries`` and ``acceptedValues``.
+    package func matchesEntries(_ entries: [String: String]?) -> Bool {
+        for (key, value) in requiredEntries where entries?[key] != value {
+            return false
+        }
+        for (key, accepted) in acceptedValues {
+            let actual = entries?[key] ?? Self.unsetValue
+            guard accepted.contains(actual) else { return false }
+        }
+        return true
     }
 }

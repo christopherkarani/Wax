@@ -583,6 +583,17 @@ extension Wax {
             maxWindow: min(max(SearchPlan.boundedMultiply(request.topK, by: 3), 12), 48)
         )
         if let trimmedQuery, !trimmedQuery.isEmpty {
+            let salientTerms = MatchPlan.salientTerms(in: trimmedQuery)
+            if !salientTerms.isEmpty {
+                let window = min(max(SearchPlan.boundedMultiply(request.topK, by: 3), 12), 48)
+                let texts = await salientTermTexts(for: Array(filtered.prefix(window)))
+                filtered = UnifiedRanking.salientTermRerank(
+                    results: filtered,
+                    salientTerms: salientTerms,
+                    texts: texts,
+                    maxWindow: window
+                )
+            }
             filtered = UnifiedRanking.distinctiveTokenRerank(
                 results: filtered,
                 query: trimmedQuery,

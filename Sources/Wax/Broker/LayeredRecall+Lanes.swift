@@ -106,7 +106,8 @@ extension LayeredRecall {
             base: Self.frameFilterForScopedRetrieval(
                 base: request.frameFilter,
                 scope: request.scope,
-                identity: identity
+                identity: identity,
+                includeUnscoped: request.includesUnscopedKnowledge
             ),
             types: request.memoryTypes
         )

@@ -4,6 +4,30 @@ import WaxTextSearch
 import WaxVectorSearch
 
 extension Wax {
+    /// Bytes of each frame the salient-term rerank reads. A text hit's preview is a
+    /// ten-token snippet, too short to show which of the query's terms it holds.
+    static let salientTermPreviewBytes = 2048
+
+    /// The opening text of each result's frame, for ``UnifiedRanking/salientTermRerank``.
+    /// Best-effort: a failed read leaves the snippet to stand in.
+    func salientTermTexts(for results: [SearchResponse.Result]) async -> [UInt64: String] {
+        guard !results.isEmpty else { return [:] }
+        do {
+            let previews = try await framePreviews(
+                frameIds: results.map(\.frameId),
+                maxBytes: Self.salientTermPreviewBytes
+            )
+            return previews.mapValues { String(decoding: $0, as: UTF8.self) }
+        } catch {
+            WaxDiagnostics.logSwallowed(
+                error,
+                context: "salient-term rerank previews",
+                fallback: "rank on snippets"
+            )
+            return [:]
+        }
+    }
+
     func timelineFallbackResults(request: SearchRequest, filter: FrameFilter, nowMs: Int64) async -> [SearchResponse.Result] {
         if request.timelineFallbackLimit <= 0 { return [] }
         let query = TimelineQuery(

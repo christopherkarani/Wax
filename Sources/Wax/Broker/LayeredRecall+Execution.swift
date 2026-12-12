@@ -120,11 +120,16 @@ extension LayeredRecall {
                 project: identity.project,
                 repo: identity.repo
             )
-            let scopedDurable = searchAll ? ownDurable : Self.filterHitsByProject(
+            var scopedDurable = searchAll ? ownDurable : Self.filterHitsByProject(
                 ownDurable,
                 project: identity.project,
                 repo: identity.repo
             )
+            if request.includesUnscopedKnowledge, !searchAll {
+                // Unscoped standing knowledge (a lesson saved outside any repo)
+                // holds here too; unscoped notes and handoffs do not.
+                scopedDurable = Self.filterUnscopedToKnowledge(scopedDurable, identity: identity)
+            }
             let relations = await resolvedCheckoutRelations(
                 for: scopedSession + scopedDurable,
                 live: liveCheckout,

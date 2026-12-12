@@ -83,11 +83,20 @@ func t01DefaultRecallHardFiltersForeignAndUnlabeledFrames() async throws {
             ]
         ))).ok == true)
 
-        // Historical/unlabeled frame: write past broker inference so wax.project is absent (C3).
+        // Historical/unlabeled frames: written past broker inference so wax.project
+        // is absent (C3). An unlabeled decision is standing knowledge and holds in
+        // every project; an unlabeled note is not and stays out.
         try await service.longTermMemory.remember(
             "UNLABELED-TOKEN frame with no project metadata at all.",
             metadata: [
                 MemoryMetadataKeys.type: MemoryType.decision.rawValue,
+                MemoryMetadataKeys.durability: MemoryDurability.durable.rawValue,
+            ]
+        )
+        try await service.longTermMemory.remember(
+            "UNLABELED-NOTE-TOKEN note with no project metadata at all.",
+            metadata: [
+                MemoryMetadataKeys.type: MemoryType.note.rawValue,
                 MemoryMetadataKeys.durability: MemoryDurability.durable.rawValue,
             ]
         )
@@ -108,7 +117,12 @@ func t01DefaultRecallHardFiltersForeignAndUnlabeledFrames() async throws {
         let defaultTexts = resultTexts(defaultPayload)
         #expect(defaultTexts.contains { $0.contains("PROJECT-A-TOKEN") })
         #expect(!defaultTexts.contains { $0.contains("PROJECT-B-TOKEN") })
-        #expect(!defaultTexts.contains { $0.contains("UNLABELED-TOKEN") })
+        #expect(!defaultTexts.contains { $0.contains("UNLABELED-NOTE-TOKEN") })
+        // The unlabeled decision may join, but never ahead of the project's own.
+        if let unlabeled = defaultTexts.firstIndex(where: { $0.contains("UNLABELED-TOKEN") }) {
+            let own = try #require(defaultTexts.firstIndex { $0.contains("PROJECT-A-TOKEN") })
+            #expect(own < unlabeled)
+        }
         #expect(defaultPayload["project_miss"]?.boolValue == false)
 
         let globalForeign = await service.handle(.init(

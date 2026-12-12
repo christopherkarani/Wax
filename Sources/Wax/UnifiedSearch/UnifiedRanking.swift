@@ -65,6 +65,70 @@ package enum UnifiedRanking {
         return combined
     }
 
+    /// Points one salient query term adds when a result's text contains it and
+    /// no other result in the window does. Sized against ``semanticMemoryRerank``'s
+    /// metadata adjustments (same repo 0.9, same project 0.7, lesson 0.4,
+    /// constraint 0.45, locked 0.6): without it a project's many locked rules
+    /// and notes outrank the one lesson that names the prompt's symbol or error,
+    /// because fused retrieval scores span only ~0.1 across the window.
+    package static let salientTermBonus: Float = 0.8
+    /// Most salient terms that count toward one result's bonus.
+    package static let salientTermMaxMatches = 3
+
+    /// Lifts results whose text contains the query's specific terms
+    /// (``MatchPlan/salientTerms(in:)``: identifiers, error codes, path parts,
+    /// quoted words).
+    ///
+    /// A term counts in full when one result in the window holds it and less
+    /// the more results share it (`log(1 + N/df) / log(1 + N)`), so a word every
+    /// note in the project uses (`mcp` in Wax) barely moves anything while a
+    /// symbol only the right lesson names (`RulePreview`) lifts it. Each result
+    /// sums its best ``salientTermMaxMatches`` terms. `texts` holds each
+    /// result's opening text by frame id; a result without one uses its snippet.
+    package static func salientTermRerank(
+        results: [SearchResponse.Result],
+        salientTerms: Set<String>,
+        texts: [UInt64: String],
+        maxWindow: Int
+    ) -> [SearchResponse.Result] {
+        guard !salientTerms.isEmpty else { return results }
+        let cappedWindow = min(max(0, maxWindow), results.count)
+        guard cappedWindow > 1 else { return results }
+
+        let head = Array(results.prefix(cappedWindow))
+        let matched: [Set<String>] = head.map { result in
+            let text = texts[result.frameId] ?? dehighlightedPreviewText(result.previewText ?? "")
+            return salientTerms.intersection(MatchPlan.termSet(of: text))
+        }
+        var documentFrequency: [String: Int] = [:]
+        for terms in matched {
+            for term in terms { documentFrequency[term, default: 0] += 1 }
+        }
+        guard !documentFrequency.isEmpty else { return results }
+        let count = Float(cappedWindow)
+        func weight(_ term: String) -> Float {
+            let df = Float(max(1, documentFrequency[term] ?? 1))
+            return log(1 + count / df) / log(1 + count)
+        }
+
+        let scored = head.enumerated().map { index, result -> (index: Int, composite: Float, result: SearchResponse.Result) in
+            let weights = matched[index].map(weight).sorted(by: >).prefix(salientTermMaxMatches)
+            let bonus = weights.reduce(0, +) * salientTermBonus
+            var updated = result
+            if bonus > 0 {
+                let names = matched[index].sorted().prefix(salientTermMaxMatches).joined(separator: ", ")
+                updated.explanations = dedupedExplanations(result.explanations + ["names \(names)"])
+                updated.score = result.score + bonus
+            }
+            return (index, updated.score, updated)
+        }
+        let ranked = scored.sorted { lhs, rhs in
+            if lhs.composite != rhs.composite { return lhs.composite > rhs.composite }
+            return lhs.index < rhs.index
+        }.map { $0.result }
+        return ranked + results.dropFirst(cappedWindow)
+    }
+
     /// Lift a strong lexical hit above a vector-only neighbor that shares no
     /// distinctive query tokens. Order-only: published scores stay on the fused
     /// scale except a `nextUp` bump so later score-sorts keep the new order.

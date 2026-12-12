@@ -5,11 +5,8 @@ import WaxVectorSearch
 
 extension Wax {
     private static func matches(metadataFilter: MetadataFilter, meta: FrameMeta) -> Bool {
-        if !metadataFilter.requiredEntries.isEmpty {
-            guard let entries = meta.metadata?.entries else { return false }
-            for (key, value) in metadataFilter.requiredEntries {
-                guard entries[key] == value else { return false }
-            }
+        if !metadataFilter.requiredEntries.isEmpty || !metadataFilter.acceptedValues.isEmpty {
+            guard metadataFilter.matchesEntries(meta.metadata?.entries) else { return false }
         }
 
         if !metadataFilter.requiredTags.isEmpty {

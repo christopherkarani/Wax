@@ -142,7 +142,8 @@ package enum BrokerRecall {
             timeRange: command.filters.timeRange,
             memoryTypes: command.memoryTypes,
             includeWorking: command.includeWorking,
-            searchesAllProjectsWhenUnresolved: true
+            searchesAllProjectsWhenUnresolved: true,
+            includesUnscopedKnowledge: true
         )
         // Snapshot acquisition lives inside the module: working-lane lookup
         // and scope inference can never skew from each other.

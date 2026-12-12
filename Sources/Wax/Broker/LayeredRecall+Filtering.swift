@@ -182,28 +182,54 @@ extension LayeredRecall {
         return min(max(bounded * 8, 48), maxTopK)
     }
 
+    /// Memory types an unscoped (no project, no repo) durable memory needs to
+    /// enter a resolved project's recall: standing knowledge that holds
+    /// anywhere. Unscoped notes, handoffs and task state stay out.
+    package static let unscopedKnowledgeTypes: Set<String> = [
+        MemoryType.lesson.rawValue,
+        MemoryType.decision.rawValue,
+        MemoryType.constraint.rawValue,
+        MemoryType.fact.rawValue,
+        MemoryType.userPreference.rawValue,
+    ]
+
     /// Merges resolved project/repo identity into the caller's frame filter for retrieval (C1/C3).
     /// Only `scope=project` injects the hard-filter; session/global leave the base filter alone (C7).
+    ///
+    /// With `includeUnscoped`, a frame with no project (or no repo) entry also
+    /// passes, so lessons saved outside any project reach project recall. Frames
+    /// stamped with another project still drop.
     package static func frameFilterForScopedRetrieval(
         base: FrameFilter?,
         scope: Scope,
-        identity: Identity
+        identity: Identity,
+        includeUnscoped: Bool = false
     ) -> FrameFilter? {
         guard scope == .project else { return base }
         guard identity.project != nil || identity.repo != nil else { return base }
 
         var entries = base?.metadataFilter?.requiredEntries ?? [:]
+        var accepted = base?.metadataFilter?.acceptedValues ?? [:]
+        func fence(_ key: String, _ value: String) {
+            if includeUnscoped, entries[key] == nil {
+                accepted[key] = (accepted[key] ?? [value, MetadataFilter.unsetValue])
+                    .intersection([value, MetadataFilter.unsetValue])
+            } else {
+                entries[key] = value
+            }
+        }
         if let project = identity.project {
-            entries[MemoryMetadataKeys.project] = project
+            fence(MemoryMetadataKeys.project, project)
         }
         if let repo = identity.repo {
-            entries[MemoryMetadataKeys.repo] = repo
+            fence(MemoryMetadataKeys.repo, repo)
         }
 
         let metadataFilter = MetadataFilter(
             requiredEntries: entries,
             requiredTags: base?.metadataFilter?.requiredTags ?? [],
-            requiredLabels: base?.metadataFilter?.requiredLabels ?? []
+            requiredLabels: base?.metadataFilter?.requiredLabels ?? [],
+            acceptedValues: accepted
         )
         return FrameFilter(
             includeDeleted: base?.includeDeleted ?? false,
@@ -214,20 +240,42 @@ extension LayeredRecall {
         )
     }
 
-    /// Single-type `memory_types` is a retrieval hard-filter. Multiple types stay
-    /// post-filter because metadata entries are exact AND matches, not OR.
+    /// Drops unscoped durable hits that are not standing knowledge
+    /// (``unscopedKnowledgeTypes``) from a resolved project's recall.
+    /// Hits stamped with this project, and every working-lane hit, stay.
+    package static func filterUnscopedToKnowledge(_ hits: [Hit], identity: Identity) -> [Hit] {
+        guard identity.project != nil || identity.repo != nil else { return hits }
+        return hits.filter { hit in
+            guard hit.horizon != .working, !hasExplicitProjectOrRepo(hit) else { return true }
+            guard let type = hit.metadata[MemoryMetadataKeys.type] else { return false }
+            return unscopedKnowledgeTypes.contains(type)
+        }
+    }
+
+    /// `memory_types` becomes a retrieval filter so other types cannot fill the
+    /// window before the post-filter runs: one type is an exact entry, several
+    /// are accepted values (any one matches).
     package static func frameFilterForMemoryTypes(
         base: FrameFilter?,
         types: [MemoryType]
     ) -> FrameFilter? {
         let unique = Set(types)
-        guard unique.count == 1, let type = unique.first else { return base }
+        guard !unique.isEmpty else { return base }
         var entries = base?.metadataFilter?.requiredEntries ?? [:]
-        entries[MemoryMetadataKeys.type] = type.rawValue
+        var accepted = base?.metadataFilter?.acceptedValues ?? [:]
+        if unique.count == 1, let type = unique.first {
+            entries[MemoryMetadataKeys.type] = type.rawValue
+        } else if entries[MemoryMetadataKeys.type] == nil {
+            let wanted = Set(unique.map(\.rawValue))
+            accepted[MemoryMetadataKeys.type] = accepted[MemoryMetadataKeys.type].map {
+                $0.intersection(wanted)
+            } ?? wanted
+        }
         let metadataFilter = MetadataFilter(
             requiredEntries: entries,
             requiredTags: base?.metadataFilter?.requiredTags ?? [],
-            requiredLabels: base?.metadataFilter?.requiredLabels ?? []
+            requiredLabels: base?.metadataFilter?.requiredLabels ?? [],
+            acceptedValues: accepted
         )
         return FrameFilter(
             includeDeleted: base?.includeDeleted ?? false,
