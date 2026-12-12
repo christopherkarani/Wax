@@ -616,6 +616,13 @@ assert_quarantine_contract() {
     return 1
   fi
 
+  # Own stub: earlier tests redefine run_and_capture to write an empty log.
+  run_and_capture() {
+    local log_file="$1"
+    shift
+    printf '%s\n' "$*" >>"$CAPTURED_COMMANDS"
+    printf '%s\n' "$STUB_LOG_CONTENT" >"$log_file"
+  }
   : >"$CAPTURED_COMMANDS"
   STUB_LOG_CONTENT=$'Test flakyOne() passed after 1.0 seconds.\nTest flakyTwo() passed after 1.0 seconds.'
   if ! run_quarantine >/dev/null 2>&1; then
