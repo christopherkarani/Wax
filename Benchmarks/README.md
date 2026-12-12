@@ -12,6 +12,7 @@ depends on the parent package with the `MiniLMEmbeddings`, `ArcticEmbeddings` an
 | LongMemEval-S retrieval | Does Wax find the evidence sessions/turns? | LongMemEval `src/retrieval` (commit 9e0b455f) |
 | LongMemEval-S QA | Answer accuracy with Wax as the memory | LongMemEval `src/generation`, `src/evaluation` |
 | LoCoMo retrieval + QA | Evidence recall and LLM-judge accuracy (J) | Mem0 `evaluation/` (commit aae5989e) |
+| BEAM retrieval + QA (100K, 500K, 1M) | Rubric-judge score over ten memory abilities | BEAM `src/` (commit b2da22ea) |
 | Systems | Ingest rate, disk, cold open, query latency, recall@10 vs exact | MS MARCO passages + all-MiniLM-L6-v2 |
 
 ## Layout
@@ -26,6 +27,7 @@ scripts/longmemeval_baselines.py  bm25 / bm25norm / minilm / contriever / stella
 scripts/longmemeval_qa.py         reader prompts (CoT, json history), per-type judge prompts, scoring
 scripts/locomo.py                 LoCoMo prepare / recall / reader / judge / score (Mem0 prompts)
 scripts/llm_run.py                resumable parallel runner over `claude -p`
+scripts/beam.py                   BEAM prepare / reader / judge / score (BEAM's prompts, read from its checkout)
 scripts/mem0_locomo.py            mem0 (open-source mem0ai) on LoCoMo: ingest, search, reader prompts
 scripts/embed_server.py           local HTTP embedder, so Wax and a baseline can share one model
 scripts/perf_*.py, perf_run_all.sh  systems benchmark data prep, competitors, driver, summary
@@ -169,7 +171,35 @@ $PY -I $S/mem0_locomo.py reader --gold $RUNS/locomo.gold.jsonl --memories $RUNS/
 # then llm_run.py (haiku), locomo.py judge, llm_run.py (sonnet), locomo.py score, as above
 ```
 
-## 4. Systems benchmark
+## 4. BEAM
+
+BEAM ([paper](https://arxiv.org/abs/2510.27246), [code and data](https://github.com/mohammadtavakoli78/BEAM),
+MIT) has 20 / 35 / 35 chats at 100K / 500K / 1M tokens, 20 probing questions per chat over ten
+abilities. `beam.py` follows its code: one doc per turn, its RAG answer prompt (top 5 turns by
+default, capped at 29k tokens), its rubric judge (0 / 0.5 / 1 per rubric item), and Kendall tau-b
+for event ordering after LLM alignment. It reads the prompts from the BEAM checkout with `ast`
+and never imports it. 10M chats are not supported yet.
+
+```bash
+git clone https://github.com/mohammadtavakoli78/BEAM $DATA/beam && git -C $DATA/beam checkout b2da22ea
+python3 -I $S/beam.py prepare --beam $DATA/beam --size 100K --jobs $RUNS/beam100k.jobs.jsonl --gold $RUNS/beam100k.gold.jsonl
+$BIN retrieve --input $RUNS/beam100k.jobs.jsonl --output $RUNS/beam100k-wax.ranked.jsonl --embedder e5 --top-k 100
+python3 -I $S/beam.py reader --beam $DATA/beam --gold $RUNS/beam100k.gold.jsonl --jobs $RUNS/beam100k.jobs.jsonl \
+  --ranked $RUNS/beam100k-wax.ranked.jsonl --top-k 5 --out reader.jsonl        # or --context full
+python3 -I $S/llm_run.py --input reader.jsonl --output reader.responses.jsonl --model claude-sonnet-5-5
+python3 -I $S/beam.py judge --beam $DATA/beam --gold $RUNS/beam100k.gold.jsonl --hypotheses reader.responses.jsonl --out judge.jsonl
+python3 -I $S/llm_run.py --input judge.jsonl --output judge.responses.jsonl --model claude-sonnet-5-5
+python3 -I $S/beam.py score --gold $RUNS/beam100k.gold.jsonl --hypotheses reader.responses.jsonl \
+  --judgements judge.responses.jsonl --json-out beam.metrics.json
+```
+
+The judge step writes one prompt per rubric item, plus one equivalence prompt per (response line,
+rubric item) pair for event-ordering questions; `score` replays BEAM's greedy alignment from them.
+The overall score is the mean of the ten per-ability means. BEAM's long-context baseline is
+`reader --context full`. A degenerate event-ordering answer whose tau is undefined scores 0
+(BEAM's code would carry NaN into the mean).
+
+## 5. Systems benchmark
 
 ```bash
 export PERF_DIR=/path/to/perf   # needs a venv at $PERF_DIR/venv with the competitor packages, or set PYTHON
