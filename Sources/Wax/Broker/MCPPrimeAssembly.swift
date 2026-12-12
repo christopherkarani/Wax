@@ -72,6 +72,15 @@ package enum MCPPrimeAssembly {
         package var repo: String?
         package var score: Double
         package var createdAtMs: Int64
+        /// Wire id (`durable:42`), when recall returned one. Hooks dedupe on it.
+        package var id: String? = nil
+        /// `durable`, `locked`, `working` or `ephemeral`, when recall returned it.
+        package var durability: String? = nil
+        /// Repo-relative files the memory is tied to (`wax.files`).
+        package var files: [String] = []
+        /// Set by the hook gate for memories past ``HookInjectionGate/oldAfterDays``:
+        /// the rendered line asks the agent to check it against the code.
+        package var oldHint: Bool = false
 
         package init(
             text: String,
@@ -79,7 +88,11 @@ package enum MCPPrimeAssembly {
             project: String? = nil,
             repo: String? = nil,
             score: Double = 0,
-            createdAtMs: Int64 = 0
+            createdAtMs: Int64 = 0,
+            id: String? = nil,
+            durability: String? = nil,
+            files: [String] = [],
+            oldHint: Bool = false
         ) {
             self.text = text
             self.memoryType = memoryType
@@ -87,6 +100,21 @@ package enum MCPPrimeAssembly {
             self.repo = repo
             self.score = score
             self.createdAtMs = createdAtMs
+            self.id = id
+            self.durability = durability
+            self.files = files
+            self.oldHint = oldHint
+        }
+
+        /// The hook gate's view of this candidate.
+        package var gateCandidate: HookInjectionGate.Candidate {
+            HookInjectionGate.Candidate(
+                text: text,
+                memoryType: memoryType,
+                durability: durability,
+                createdAtMs: createdAtMs,
+                files: files
+            )
         }
     }
 
@@ -103,6 +131,11 @@ package enum MCPPrimeAssembly {
         /// Topic signature of the full sanitized candidate text, so `staleHint`
         /// does not compare two items by their token-truncated `text`.
         package var topicSignature: MemorySemantics.TextSignature? = nil
+        /// Wire id of the memory, when known.
+        package var id: String? = nil
+        /// Older than ``HookInjectionGate/oldAfterDays``: rendered with a
+        /// "verify" mark so the agent checks it before relying on it.
+        package var oldHint: Bool = false
     }
 
     package struct Handoff: Sendable, Equatable {
@@ -146,6 +179,8 @@ package enum MCPPrimeAssembly {
         /// Coarse failure class. Suffixed to the fixed model line and echoed
         /// in operator JSON so hosts that drop probe_error still report why.
         package var probeReason: ProbeReason? = nil
+        /// Candidates the hook gate held back, by reason. Operator JSON only.
+        package var gateDropped: [HookInjectionGate.DropReason: Int] = [:]
 
         package init(
             host: String,
@@ -158,7 +193,8 @@ package enum MCPPrimeAssembly {
             handoff: Handoff?,
             probeFailed: Bool = false,
             probeError: String? = nil,
-            probeReason: ProbeReason? = nil
+            probeReason: ProbeReason? = nil,
+            gateDropped: [HookInjectionGate.DropReason: Int] = [:]
         ) {
             self.host = host
             self.includePerson = includePerson
@@ -171,6 +207,7 @@ package enum MCPPrimeAssembly {
             self.probeFailed = probeFailed
             self.probeError = probeError
             self.probeReason = probeReason
+            self.gateDropped = gateDropped
         }
     }
 
@@ -437,7 +474,10 @@ package enum MCPPrimeAssembly {
                 project: hitObject["project"]?.stringValue,
                 repo: hitObject["repo"]?.stringValue,
                 score: hitObject["score"]?.doubleValue ?? 0,
-                createdAtMs: hitObject["created_at_ms"]?.intValue ?? 0
+                createdAtMs: hitObject["created_at_ms"]?.intValue ?? 0,
+                id: hitObject["id"]?.stringValue,
+                durability: hitObject["durability"]?.stringValue,
+                files: hitObject["files"]?.arrayValue?.compactMap(\.stringValue) ?? []
             )
         }
         return (items, projectMiss, project, repo)
@@ -502,6 +542,11 @@ package enum MCPPrimeAssembly {
             if SecretHeuristics.detectSecretLikeContent(candidate.text) != nil {
                 continue
             }
+            // Wax capture boilerplate records that a session happened, not
+            // anything learned: never worth a slot.
+            if HookInjectionGate.isBoilerplate(candidate.text) {
+                continue
+            }
             let sanitized = sanitize(candidate.text)
             guard !sanitized.isEmpty else { continue }
             let byteLimited = SessionOpenAssembly.utf8Prefix(sanitized, maxBytes: maxItemBytes)
@@ -516,7 +561,9 @@ package enum MCPPrimeAssembly {
                     ageDays: ageDays(createdAtMs: candidate.createdAtMs, nowMs: nowMs),
                     score: candidate.score,
                     createdAtMs: candidate.createdAtMs,
-                    topicSignature: MemorySemantics.TextSignature(sanitized)
+                    topicSignature: MemorySemantics.TextSignature(sanitized),
+                    id: candidate.id,
+                    oldHint: candidate.oldHint
                 )
             )
         }
@@ -529,7 +576,12 @@ package enum MCPPrimeAssembly {
         resolvedRepo: String?
     ) -> Bool {
         if let resolvedProject {
-            guard let project = candidate.project, equalsNormalized(project, resolvedProject) else {
+            // Unscoped memories (no project stamp) are not another project's:
+            // recall returns them for lessons that apply everywhere. Only a
+            // positively different project drops.
+            if let project = candidate.project?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !project.isEmpty,
+               !equalsNormalized(project, resolvedProject) {
                 return false
             }
         }
@@ -721,6 +773,9 @@ package enum MCPPrimeAssembly {
         if item.staleHint {
             meta += " · stale"
         }
+        if item.oldHint {
+            meta += " · old, verify against the code"
+        }
         return "[\(meta)] \(item.text)"
     }
 
@@ -749,6 +804,15 @@ package enum MCPPrimeAssembly {
         }
         if let probeReason = input.probeReason {
             object["probe_reason"] = probeReason.rawValue
+        }
+        if !input.gateDropped.isEmpty {
+            var dropped: [String: Any] = [:]
+            for (reason, count) in input.gateDropped where count > 0 {
+                dropped[reason.rawValue] = count
+            }
+            if !dropped.isEmpty {
+                object["gate_dropped"] = dropped
+            }
         }
         if let project = input.project {
             object["project"] = project
@@ -791,6 +855,12 @@ package enum MCPPrimeAssembly {
         }
         if item.staleHint {
             object["stale_hint"] = true
+        }
+        if item.oldHint {
+            object["old_hint"] = true
+        }
+        if let id = item.id {
+            object["id"] = id
         }
         return object
     }

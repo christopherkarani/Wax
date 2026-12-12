@@ -7,6 +7,9 @@ struct HostHookStdinEvent: Equatable, Sendable {
     var cwd: String
     /// Submitted prompt text (`UserPromptSubmit`). Empty for other events.
     var prompt: String = ""
+    /// SessionStart source (`startup`, `resume`, `clear`, `compact`). Empty
+    /// for other events.
+    var source: String = ""
 
     var isPromptSubmit: Bool {
         eventName.caseInsensitiveCompare(HostHookInstallPolicy.promptPrefetchEventName) == .orderedSame
@@ -34,11 +37,13 @@ enum HostHookStdinParser {
         )
         let cwd = firstString(in: object, keys: ["cwd", "workspace_root", "workspaceRoot"])
         let prompt = firstString(in: object, keys: ["prompt", "user_prompt", "userPrompt"])
+        let source = firstString(in: object, keys: ["source"])
         return HostHookStdinEvent(
             eventName: eventName,
             conversationID: conversationID,
             cwd: cwd,
-            prompt: prompt
+            prompt: prompt,
+            source: source
         )
     }
 
@@ -171,7 +176,12 @@ enum MCPRunHookRunner {
                 noEmbedder: noEmbedder,
                 embedderChoice: embedderChoice,
                 hookEventName: event.eventName.isEmpty ? nil : event.eventName,
-                seenSessionID: event.conversationID
+                seenSessionID: event.conversationID,
+                // A hook injects into every session, so it carries only what
+                // matches the session's topic, and a resume does not repeat
+                // what the restored transcript already holds.
+                relevanceGate: true,
+                seenMode: HookPrimeSeenMode.forSessionStart(source: event.source)
             )
         )
         return Outcome(exitCode: 0, stdout: outcome.stdout, stderr: "")
