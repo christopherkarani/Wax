@@ -91,6 +91,29 @@ struct HookRelevanceGateTests {
         }
     }
 
+    @Test func gatedSessionStartIgnoresAutoCapturedHandoffs() throws {
+        try withProject { root, project, configuration in
+            let outcome = sessionPrime(root: root, configuration: configuration, sessionID: "s-cap") { request in
+                switch request.command {
+                case "handoff_latest":
+                    return AgentBrokerResponse.success(payload: .object([
+                        "found": .bool(true),
+                        "content": .string("Claude Code session ended (other). Captured automatically by Wax hooks.\nCommands run: `git fetch origin hook-stress`"),
+                        "project": .string(project),
+                    ]))
+                case "recall" where request.arguments["scope"] == .string("global"):
+                    return Self.recall(project: nil, hits: [])
+                default:
+                    return Self.recall(project: project, hits: [
+                        Self.hit("Hook stress run: git fetch of the stress branch took 4s.", type: "fact", project: project),
+                    ])
+                }
+            }
+            #expect(!outcome.stdout.contains("Captured automatically"))
+            #expect(!outcome.stdout.contains("Hook stress run"))
+        }
+    }
+
     @Test func gatedSessionStartKeepsStandingEnvironmentLessonsForTheRepo() throws {
         try withProject { root, project, configuration in
             let outcome = sessionPrime(root: root, configuration: configuration, sessionID: "s-env") { request in

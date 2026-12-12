@@ -279,6 +279,16 @@ enum MCPPrimeRunner {
                 handoff = MCPPrimeAssembly.handoff(from: payload)
             }
         }
+        // A handoff written by Wax's own capture hooks lists the last
+        // session's commands and files, not a plan: as context it is noise
+        // in an unrelated session, and as a topic it pulls in memories about
+        // shell commands. A resumed or compacted session already has that
+        // context from the host. Hand-written handoffs still apply.
+        var gateDropped: [HookInjectionGate.DropReason: Int] = [:]
+        if request.relevanceGate, let found = handoff, HookInjectionGate.isBoilerplate(found.content) {
+            handoff = nil
+            gateDropped[.boilerplate, default: 0] += 1
+        }
         let topic = request.relevanceGate
             ? sessionTopic(handoff: handoff, cwd: request.cwd, attribution: attribution)
             : HookInjectionGate.Topic()
@@ -415,7 +425,6 @@ enum MCPPrimeRunner {
             projectMiss = true
         }
 
-        var gateDropped: [HookInjectionGate.DropReason: Int] = [:]
         if request.relevanceGate {
             let seen = alreadySeen(request: request, configuration: configuration)
             let nowMs = request.nowMs ?? Int64(Date().timeIntervalSince1970 * 1000)
@@ -427,7 +436,7 @@ enum MCPPrimeRunner {
                 limit: gatedSessionMaxProjectItems
             )
             project = gatedProject.kept
-            gateDropped = gatedProject.dropped
+            gateDropped.merge(gatedProject.dropped, uniquingKeysWith: +)
             project += standingLessons(
                 standing,
                 attribution: attribution,
