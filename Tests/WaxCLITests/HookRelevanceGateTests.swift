@@ -81,14 +81,110 @@ struct HookRelevanceGateTests {
                 default:
                     return Self.recall(project: project, hits: [
                         Self.hit("VectorIndex keeps a norm cache beside the mmap path.", type: "fact", project: project, ageDays: 110),
-                        Self.hit("Norm reads go through the cache.", type: "fact", project: project, ageDays: 90),
+                        Self.hit("Norm reads are slow.", type: "fact", project: project, ageDays: 90),
                     ])
                 }
             }
             #expect(outcome.stdout.contains("VectorIndex keeps a norm cache"))
             #expect(outcome.stdout.contains("old, verify against the code"))
-            #expect(!outcome.stdout.contains("Norm reads go through"))
+            #expect(!outcome.stdout.contains("Norm reads are slow"))
         }
+    }
+
+    @Test func gatedSessionStartIgnoresAutoCapturedHandoffs() throws {
+        try withProject { root, project, configuration in
+            let outcome = sessionPrime(root: root, configuration: configuration, sessionID: "s-cap") { request in
+                switch request.command {
+                case "handoff_latest":
+                    return AgentBrokerResponse.success(payload: .object([
+                        "found": .bool(true),
+                        "content": .string("Claude Code session ended (other). Captured automatically by Wax hooks.\nCommands run: `git fetch origin hook-stress`"),
+                        "project": .string(project),
+                    ]))
+                case "recall" where request.arguments["scope"] == .string("global"):
+                    return Self.recall(project: nil, hits: [])
+                default:
+                    return Self.recall(project: project, hits: [
+                        Self.hit("Hook stress run: git fetch of the stress branch took 4s.", type: "fact", project: project),
+                    ])
+                }
+            }
+            #expect(!outcome.stdout.contains("Captured automatically"))
+            #expect(!outcome.stdout.contains("Hook stress run"))
+        }
+    }
+
+    @Test func gatedSessionStartKeepsStandingEnvironmentLessonsForTheRepo() throws {
+        try withProject { root, project, configuration in
+            let outcome = sessionPrime(root: root, configuration: configuration, sessionID: "s-env") { request in
+                switch request.command {
+                case "handoff_latest":
+                    return AgentBrokerResponse.success(payload: .object(["found": .bool(false)]))
+                case "recall" where request.arguments["scope"] == .string("global"):
+                    return Self.recall(project: nil, hits: [])
+                case "recall" where request.arguments["query"] == .string(HookInjectionGate.standingLessonQuery):
+                    return Self.recall(project: project, hits: [
+                        Self.hit("TSan is unavailable on this machine.", type: "lesson", project: project, ageDays: 110),
+                        Self.hit("SSH to the build host doesn't work from the sandbox.", type: "lesson", project: nil),
+                        Self.hit("The release job fails without a version bump.", type: "lesson", project: project, durability: "working"),
+                        Self.hit("Norm cache lives beside the mmap path.", type: "fact", project: project),
+                        Self.hit("Apple fm CLI is missing on this Mac before macOS 27.", type: "fact", project: project),
+                    ])
+                default:
+                    return Self.recall(project: project, hits: [])
+                }
+            }
+            #expect(outcome.stdout.contains("TSan is unavailable on this machine."))
+            #expect(outcome.stdout.contains("old, verify against the code"))
+            // Unscoped and working memories wait for a topic match.
+            #expect(!outcome.stdout.contains("SSH to the build host"))
+            #expect(!outcome.stdout.contains("version bump"))
+            #expect(!outcome.stdout.contains("Norm cache"))
+            // Facts describe state that changes; only lessons are standing.
+            #expect(!outcome.stdout.contains("fm CLI"))
+        }
+    }
+
+    @Test func gatedSessionStartOutsideARepoInjectsOnlyThePersonLane() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wax-hook-norepo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = AgentBrokerConfiguration(
+            brokerExecutablePath: "/usr/bin/true",
+            storePath: root.appendingPathComponent("store.wax").path,
+            sessionRootPath: root.appendingPathComponent("sessions").path,
+            socketPath: root.appendingPathComponent("missing.sock").path,
+            embedderChoice: "minilm",
+            noEmbedder: true,
+            requireVector: false,
+            embedderTuning: CommandLineEmbedderRuntimeTuning()
+        )
+        let commands = Box<[String]>([])
+        let outcome = sessionPrime(root: root, configuration: configuration, sessionID: "s-norepo") { request in
+            let scope = request.arguments["scope"]?.stringValue ?? "-"
+            commands.mutate { $0.append("\(request.command):\(scope)") }
+            switch request.command {
+            case "recall" where request.arguments["scope"] == .string("global"):
+                return Self.recall(project: nil, hits: [
+                    Self.hit("Prefers short replies.", type: "user_preference", project: nil),
+                ])
+            case "handoff_latest":
+                return AgentBrokerResponse.success(payload: .object([
+                    "found": .bool(true),
+                    "content": .string("Was tuning rvd pipe2 handling."),
+                ]))
+            default:
+                return Self.recall(project: nil, results: [
+                    Self.hit("rvd pipe2 handling: close both ends on exec.", type: "lesson", project: "rv"),
+                    Self.hit("Swift type-system job: finish the AGENTS rewrite first.", type: "constraint", project: "other"),
+                ])
+            }
+        }
+        #expect(outcome.stdout.contains("Prefers short replies."))
+        #expect(!outcome.stdout.contains("pipe2"))
+        #expect(!outcome.stdout.contains("AGENTS rewrite"))
+        #expect(commands.value == ["recall:global"])
     }
 
     @Test func resumeDoesNotRepeatWhatTheSessionAlreadyHas() throws {

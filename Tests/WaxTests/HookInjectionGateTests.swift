@@ -141,9 +141,13 @@ func hookGateRaisesTheBarAndFlagsMemoriesPastSixtyDays() {
     let prompt = "How do we keep the broker socket path stable?"
     let fresh = verdict(gateCandidate("Key the broker socket on one canonical store path.", ageDays: 10), prompt: prompt)
     #expect(fresh == .keep(relevance: 3, old: false))
-    // Same overlap, but 72 days old: plain words no longer carry it.
+    // Two shared words carry a fresh memory but not a 72-day-old one.
+    let twoWords = "Key the broker socket on one canonical store."
+    #expect(verdict(gateCandidate(twoWords, ageDays: 10), prompt: prompt).isKept)
+    #expect(verdict(gateCandidate(twoWords, ageDays: 72), prompt: prompt) == .drop(.old))
+    // Three shared words still carry an old memory, flagged for checking.
     let old = verdict(gateCandidate("Key the broker socket on one canonical store path.", ageDays: 72), prompt: prompt)
-    #expect(old == .drop(.old))
+    #expect(old == .keep(relevance: 3, old: true))
     // An identifier plus a word still does, and the result is flagged.
     let strong = verdict(
         gateCandidate("BrokerHandoff stops outdated brokers holding the socket.", ageDays: 110),
@@ -240,4 +244,114 @@ func primeAssemblyRendersOldHintsIdsAndGateCounts() throws {
     let items = try #require(object["project_memories"] as? [[String: Any]])
     #expect(items.first?["old_hint"] as? Bool == true)
     #expect(items.first?["id"] as? String == "durable:7")
+}
+
+// MARK: - Abbreviations
+
+@Test
+func hookGateMatchesAnAbbreviationInTheMemoryToItsSpelledOutPrompt() {
+    let result = verdict(
+        gateCandidate("TSan is unavailable on this machine; don't gate releases on it."),
+        prompt: "Should the release pipeline require a clean Thread Sanitizer run?"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateMatchesASpelledOutMemoryToAnAbbreviatedPrompt() {
+    let result = verdict(
+        gateCandidate("Address Sanitizer builds need the debug toolchain."),
+        prompt: "ASan build keeps failing at link time"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateMatchesCamelCaseSpellings() {
+    let result = verdict(
+        gateCandidate("UBSan reports are noise from the vendored zlib."),
+        prompt: "UndefinedBehaviorSanitizer flagged something in the decoder"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateDoesNotSpellAbbreviationsFromStopwords() {
+    #expect(!HookInjectionGate.spellsOut("tsan", in: ["the", "sanitizer"]))
+    #expect(!HookInjectionGate.spellsOut("tsan", in: ["thread"]))
+    #expect(HookInjectionGate.spellsOut("tsan", in: ["run", "thread", "sanitizer"]))
+    #expect(HookInjectionGate.spellsOut("llvm", in: ["low", "level", "virtual", "machine"]))
+    #expect(!HookInjectionGate.spellsOut("tsan", in: ["thread", "", "sanitizer"]))
+}
+
+@Test
+func hookGateTreatsOnlyCapitalizedShortTokensAsAbbreviations() {
+    #expect(HookInjectionGate.isAcronym("TSan"))
+    #expect(HookInjectionGate.isAcronym("LLVM"))
+    #expect(!HookInjectionGate.isAcronym("Thread"))
+    #expect(!HookInjectionGate.isAcronym("JSON"))
+    #expect(!HookInjectionGate.isAcronym("tsan"))
+    #expect(!HookInjectionGate.isAcronym("VectorIndexStore"))
+}
+
+@Test
+func hookGateStillDropsUnrelatedMemoriesWithAbbreviations() {
+    let result = verdict(
+        gateCandidate("MCP server must log to stderr only."),
+        prompt: "Why is the thread pool starving during Thread Sanitizer runs?"
+    )
+    #expect(result == .drop(.irrelevant))
+}
+
+// MARK: - Standing environment lessons
+
+@Test
+func standingEnvironmentLessonsAreRecognized() {
+    #expect(HookInjectionGate.isStandingEnvironmentLesson("TSan is unavailable on this machine."))
+    #expect(HookInjectionGate.isStandingEnvironmentLesson("xcodebuild test hangs on the iOS 18 simulator; use swift test instead."))
+    #expect(HookInjectionGate.isStandingEnvironmentLesson("SSH to the build box doesn't work from the sandbox."))
+    #expect(!HookInjectionGate.isStandingEnvironmentLesson("VectorIndex keeps a norm cache beside the mmap path."))
+    #expect(!HookInjectionGate.isStandingEnvironmentLesson("Swift type-system job: finish the AGENTS rewrite first."))
+    #expect(!HookInjectionGate.isStandingEnvironmentLesson("Docker images are tagged with the commit sha."))
+}
+
+@Test
+func hookGateTreatsURLPathNamesAsIdentifiers() {
+    let result = verdict(
+        gateCandidate(
+            "Cursor marketplace plugins such as pstack install with a trust flag; do not copy SKILL.md by hand.",
+            ageDays: 114
+        ),
+        prompt: "https://github.com/cursor/plugins/tree/main/pstack add this to my setup"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateOldMemoryNeedsOneWordMoreThanAFreshOne() {
+    let topic = HookInjectionGate.Topic(text: "door lanes scoreboard pins retrained model")
+    let fresh = HookInjectionGate.evaluate(
+        gateCandidate("Corpus door scoreboard: pins stay put.", ageDays: 3), topic: topic, nowMs: nowMs
+    )
+    let oldTwoWords = HookInjectionGate.evaluate(
+        gateCandidate("Corpus door scoreboard is noisy.", ageDays: 90), topic: topic, nowMs: nowMs
+    )
+    let oldThreeWords = HookInjectionGate.evaluate(
+        gateCandidate("Corpus door scoreboard: pins stay put.", ageDays: 90), topic: topic, nowMs: nowMs
+    )
+    #expect(fresh.isKept)
+    #expect(oldTwoWords == .drop(.old))
+    #expect(oldThreeWords.isKept)
+}
+
+@Test
+func hookGateSupersedesOlderVersionsOfTheSameFact() {
+    let day: Int64 = 86_400_000
+    let entries: [(text: String, memoryType: String, createdAtMs: Int64)] = [
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.41 on 127.0.0.1:3000.", "fact", 10 * day),
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.46 on 127.0.0.1:3000.", "fact", 30 * day),
+        ("On the home Mac, launchctl bootstrap fails over SSH; run the start script instead.", "lesson", 5 * day),
+        ("LaunchAgent ai.wax.mcp-http now runs staged 0.1.45 on 127.0.0.1:3000.", "fact", 20 * day),
+    ]
+    #expect(HookInjectionGate.supersededIndices(entries) == [0, 3])
 }
