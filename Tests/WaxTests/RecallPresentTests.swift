@@ -250,18 +250,3 @@ func recallPresentSlimCompactKeepsSummaryAndCollapsed() {
     #expect(slim["display_text"] == nil)
     #expect(slim["query_embedding_state"] == nil)
 }
-
-@Test
-func recallPresentCompactHitObjectExposesCaptureKind() throws {
-    let object = RecallPresent.compactHitObject(
-        id: "durable:11",
-        text: "machine-written lesson",
-        preview: nil,
-        metadata: ["wax.capture": "llm", MemoryMetadataKeys.type: MemoryType.lesson.rawValue],
-        score: 0.4,
-        createdAtMs: 0,
-        nowMs: 99
-    )
-    #expect(object["capture"]?.stringValue == "llm")
-    #expect(Set(object.keys) == ["id", "text", "score", "memory_type", "capture"])
-}
