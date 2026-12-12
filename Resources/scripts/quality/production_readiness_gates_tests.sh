@@ -589,4 +589,102 @@ if grep -F 'swift test --parallel --skip "$skip_regex"' "$SCRIPT" >/dev/null; th
   exit 1
 fi
 
+# Quarantine: the list file parses into target/name/env, feeds the full skip
+# list, keeps the footprint test out of opt-in-configs, and the nightly
+# quarantine mode runs each entry alone and fails if one fails.
+assert_quarantine_contract() {
+  local qfile="$TMP_DIR/quarantine.txt"
+  printf '%s\n' \
+    '# comment line' \
+    '' \
+    'WaxIntegrationTests.flakyOne WAX_TEST_MINILM=1  # reason' \
+    'waxTests.flakyTwo' >"$qfile"
+  local saved_file="$QUARANTINE_FILE"
+  QUARANTINE_FILE="$qfile"
+
+  if [[ "$(quarantined_tests)" != $'WaxIntegrationTests flakyOne WAX_TEST_MINILM=1\nwaxTests flakyTwo' ]]; then
+    echo "FAIL: quarantined_tests must parse target, name and env (got: $(quarantined_tests))" >&2
+    return 1
+  fi
+  if [[ "$(quarantine_skip_suffix)" != "|flakyOne|flakyTwo" ]]; then
+    echo "FAIL: quarantine_skip_suffix must list quarantined names (got: $(quarantine_skip_suffix))" >&2
+    return 1
+  fi
+  is_quarantined flakyTwo || { echo "FAIL: is_quarantined must find a listed test" >&2; return 1; }
+  if is_quarantined flaky; then
+    echo "FAIL: is_quarantined must match whole names only" >&2
+    return 1
+  fi
+
+  # Own stub: earlier tests redefine run_and_capture to write an empty log.
+  run_and_capture() {
+    local log_file="$1"
+    shift
+    printf '%s\n' "$*" >>"$CAPTURED_COMMANDS"
+    printf '%s\n' "$STUB_LOG_CONTENT" >"$log_file"
+  }
+  : >"$CAPTURED_COMMANDS"
+  STUB_LOG_CONTENT=$'Test flakyOne() passed after 1.0 seconds.\nTest flakyTwo() passed after 1.0 seconds.'
+  if ! run_quarantine >/dev/null 2>&1; then
+    echo "FAIL: quarantine mode must pass when every quarantined test passes" >&2
+    return 1
+  fi
+  local expected
+  expected="$(printf '%s\n' \
+    'env WAX_TEST_MINILM=1 swift test --no-parallel --filter WaxIntegrationTests\.(.+/)?flakyOne\(\)' \
+    'env swift test --no-parallel --filter waxTests\.(.+/)?flakyTwo\(\)')"
+  if [[ "$(cat "$CAPTURED_COMMANDS")" != "$expected" ]]; then
+    echo "FAIL: quarantine mode must run each test alone with its env" >&2
+    echo "Expected: $expected" >&2
+    echo "Captured: $(cat "$CAPTURED_COMMANDS")" >&2
+    return 1
+  fi
+  STUB_LOG_CONTENT='Test flakyOne() passed after 1.0 seconds.'
+  if run_quarantine >/dev/null 2>&1; then
+    echo "FAIL: quarantine mode must fail when a quarantined test does not pass" >&2
+    return 1
+  fi
+
+  printf '%s\n' '# empty' >"$qfile"
+  run_quarantine >/dev/null 2>&1 || { echo "FAIL: an empty quarantine list must pass" >&2; return 1; }
+  [[ -z "$(quarantine_skip_suffix)" ]] || { echo "FAIL: empty list must add nothing to --skip" >&2; return 1; }
+
+  QUARANTINE_FILE="$saved_file"
+  STUB_LOG_CONTENT="Executed 1 test, with 0 failures"
+}
+
+assert_quarantine_contract
+if ! grep -Fq 'skip_regex="${skip_regex%)}$(quarantine_skip_suffix))"' "$SCRIPT"; then
+  echo "FAIL: full must leave quarantined tests out of the PR gate" >&2
+  exit 1
+fi
+if ! grep -Eq '^WaxIntegrationTests\.miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches ' "$ROOT_DIR/Resources/scripts/quality/quarantined_tests.txt"; then
+  echo "FAIL: the flaky MiniLM footprint test must stay quarantined until fixed" >&2
+  exit 1
+fi
+
+# soak-smoke and burn-smoke run nightly, not on every PR; the nightly workflow
+# also runs the quarantine mode.
+NIGHTLY="$ROOT_DIR/.github/workflows/nightly-gates.yml"
+if grep -Eq 'soak-smoke|burn-smoke' "$QUALITY_GATES"; then
+  echo "FAIL: soak-smoke and burn-smoke belong in nightly-gates.yml, not the PR gate" >&2
+  exit 1
+fi
+for mode in soak-smoke burn-smoke quarantine; do
+  if ! grep -Fq "$mode" "$NIGHTLY"; then
+    echo "FAIL: nightly-gates.yml must run $mode" >&2
+    exit 1
+  fi
+done
+if ! grep -Fq 'schedule:' "$NIGHTLY"; then
+  echo "FAIL: nightly-gates.yml must run on a schedule" >&2
+  exit 1
+fi
+# A self-hosted runner on a public repo must never run fork PR code.
+if grep -Fq 'self-hosted' "$QUALITY_GATES" \
+   && ! grep -Fq 'github.event.pull_request.head.repo.full_name == github.repository' "$QUALITY_GATES"; then
+  echo "FAIL: the self-hosted macOS runner must be limited to same-repo PRs and pushes" >&2
+  exit 1
+fi
+
 echo "production_readiness_gates_tests: ok"

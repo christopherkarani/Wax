@@ -1,0 +1,52 @@
+name: Nightly Gates
+
+# Long stability runs and quarantined flaky tests. They used to run on every
+# PR (soak-smoke, burn-smoke) or block it (quarantined tests); here they run
+# once a night on main, and a failure shows up as a red nightly run instead
+# of a stuck PR. Run by hand from the Actions tab with "Run workflow".
+on:
+  schedule:
+    # 02:17 UTC daily; off the top of the hour, when GitHub's queue is busiest.
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    # Same runner and Xcode as the PR gate (see quality-gates.yml).
+    timeout-minutes: 120
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [soak-smoke, burn-smoke, quarantine]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Keep in sync with quality-gates.yml.
+      - name: Select release Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        with:
+          xcode-version: "26.3"
+
+      - name: Run gate
+        env:
+          GATE_LOG_DIR: ${{ runner.temp }}/wax-gate-logs
+        run: |
+          bash Resources/scripts/quality/production_readiness_gates.sh ${{ matrix.mode }}
+
+      - name: Upload gate logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-logs-${{ matrix.mode }}
+          path: ${{ runner.temp }}/wax-gate-logs
+          retention-days: 14
+          if-no-files-found: ignore

@@ -1,0 +1,10 @@
+# Known-flaky tests kept out of the PR gates (full, opt-in-configs) so they
+# don't block unrelated changes. They are not deleted: the nightly workflow
+# runs each one alone (production_readiness_gates.sh quarantine) and fails
+# if it fails. Remove a line once the test is fixed and passes nightly.
+#
+# Format: <Target>.<testName> [ENV=value ...]  # reason, tracking link
+
+# Process-footprint test: one-off ~50 MB step after warm-up on GitHub's
+# macos-15 VMs fails the < 5 MB second-half bound (runs 48802671663, PR #314).
+WaxIntegrationTests.miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches WAX_TEST_MINILM=1  # flaky footprint on CI VMs
