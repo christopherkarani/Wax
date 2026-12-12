@@ -501,7 +501,10 @@ enum MCPPrimeRunner {
         var taken = taken
         var kept: [MCPPrimeAssembly.Candidate] = []
         for candidate in candidates where kept.count < limit {
-            guard candidate.memoryType == MemoryType.lesson.rawValue,
+            // Machine-written notes (capture llm/hook/import) only arrive
+            // through topic matching, never as a topic-free standing item.
+            guard candidate.capture == nil,
+                  candidate.memoryType == MemoryType.lesson.rawValue,
                   same(candidate.project, attribution.project) || same(candidate.repo, attribution.repo)
             else { continue }
             let durability = candidate.durability?.lowercased()

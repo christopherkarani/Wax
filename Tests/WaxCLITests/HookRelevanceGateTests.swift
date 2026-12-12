@@ -133,6 +133,7 @@ struct HookRelevanceGateTests {
                         Self.hit("Norm cache lives beside the mmap path.", type: "fact", project: project),
                         Self.hit("Apple fm CLI is missing on this Mac before macOS 27.", type: "fact", project: project),
                         Self.hit("Wax PRs #181-#186 squash-merged; the macOS gate was blocked until then.", type: "lesson", project: project),
+                        Self.hit("Metal shader cache fails to load on this machine after an Xcode update.", type: "lesson", project: project, capture: "llm"),
                     ])
                 default:
                     return Self.recall(project: project, hits: [])
@@ -143,6 +144,7 @@ struct HookRelevanceGateTests {
             // "verify against the code" mark to hedge on.
             #expect(!outcome.stdout.contains("verify against the code"))
             #expect(!outcome.stdout.contains("PRs #181"))
+            #expect(!outcome.stdout.contains("shader cache"))
             // Unscoped and working memories wait for a topic match.
             #expect(!outcome.stdout.contains("SSH to the build host"))
             #expect(!outcome.stdout.contains("version bump"))
@@ -267,7 +269,8 @@ struct HookRelevanceGateTests {
                 configuration: configuration,
                 prompt: "Which Grok thinking tier should the Pi subagent use for reviews?"
             ) { request in
-                if case .array(let values)? = request.arguments["memory_types"] {
+                if request.arguments["scope"] == .string("project"),
+                   case .array(let values)? = request.arguments["memory_types"] {
                     types.mutate { $0 = values.compactMap(\.stringValue) }
                 }
                 return Self.recall(project: project, results: [
@@ -278,6 +281,29 @@ struct HookRelevanceGateTests {
             #expect(types.value.contains("user_preference"))
             #expect(outcome.stdout.contains("Grok thinking tiers"))
             #expect(!outcome.stdout.contains("short replies"))
+        }
+    }
+
+    @Test func promptPrefetchAddsUnscopedLessonsThatMatchThePrompt() throws {
+        try withProject { root, project, configuration in
+            let outcome = promptPrefetch(
+                root: root,
+                configuration: configuration,
+                prompt: "Over SSH, how do I start the HTTP LaunchAgent? launchctl bootstrap keeps failing."
+            ) { request in
+                if request.arguments["scope"] == .string("global") {
+                    return Self.recall(project: nil, results: [
+                        Self.hit("launchctl bootstrap gui/<uid> fails over SSH on this Mac; spawn the start script detached instead.", type: "lesson", project: nil, ageDays: 90),
+                        Self.hit("Other repo: launchctl bootstrap order for rvd.", type: "lesson", project: "rv"),
+                    ])
+                }
+                return Self.recall(project: project, results: [
+                    Self.hit("HTTP server listens on 127.0.0.1:3000.", type: "fact", project: project),
+                ])
+            }
+            #expect(outcome.stdout.contains("spawn the start script detached"))
+            #expect(!outcome.stdout.contains("verify against the code"))
+            #expect(!outcome.stdout.contains("rvd"))
         }
     }
 
@@ -394,7 +420,8 @@ struct HookRelevanceGateTests {
         score: Double = 0.5,
         ageDays: Int64 = 2,
         durability: String = "durable",
-        id: String? = nil
+        id: String? = nil,
+        capture: String? = nil
     ) -> AgentBrokerValue {
         var object: [String: AgentBrokerValue] = [
             "text": .string(text),
@@ -408,6 +435,9 @@ struct HookRelevanceGateTests {
         }
         if let id {
             object["id"] = .string(id)
+        }
+        if let capture {
+            object["capture"] = .string(capture)
         }
         return .object(object)
     }

@@ -195,7 +195,9 @@ enum HookPrimeGate {
                 guard !keys.contains(where: { keysTaken.contains($0) }) else { continue }
                 keysTaken.formUnion(keys)
                 var copy = candidate
-                copy.oldHint = old
+                // Environment lessons are about the machine, not the code;
+                // a "verify against the code" mark only makes agents hedge.
+                copy.oldHint = old && !HookInjectionGate.isStandingEnvironmentLesson(candidate.text)
                 // A lesson says what to do; at equal overlap it outranks the
                 // facts and notes around it.
                 let typeBonus = candidate.memoryType == MemoryType.lesson.rawValue ? 0.5 : 0
@@ -396,9 +398,41 @@ extension MCPPrimeRunner {
                 ]),
             ]
         )
+        let timeout = max(0.05, request.timeoutSeconds)
+        // Lessons saved without a project ("launchctl bootstrap fails over
+        // SSH on this Mac") apply in every repo but rank below the repo's
+        // own memories and fall out of the project recall's top hits. Ask
+        // for them in a second recall, run alongside the first so the hook
+        // takes no longer; the gate still decides what is injected.
+        let inRepo = attribution.project != nil || attribution.repo != nil
+        let unscopedBox = PrefetchResultBox()
+        let unscopedDone = DispatchGroup()
+        if inRepo {
+            let unscopedRecall = AgentBrokerRequest(
+                command: "recall",
+                arguments: [
+                    "query": .string(query),
+                    "limit": .from(6),
+                    "scope": .string("global"),
+                    "memory_types": .array([.string(MemoryType.lesson.rawValue)]),
+                ]
+            )
+            unscopedDone.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { unscopedDone.leave() }
+                if let unscoped = try? probe(unscopedRecall, configuration, timeout),
+                   unscoped.error == nil,
+                   let payload = unscoped.payload {
+                    unscopedBox.set(MCPPrimeAssembly.candidates(fromRecall: payload).items.filter {
+                        $0.project == nil && $0.repo == nil
+                    })
+                }
+            }
+        }
+        let started = Date()
         let response: AgentBrokerResponse?
         do {
-            response = try probe(recall, configuration, max(0.05, request.timeoutSeconds))
+            response = try probe(recall, configuration, timeout)
         } catch {
             return silent
         }
@@ -409,6 +443,13 @@ extension MCPPrimeRunner {
         guard !parsed.projectMiss else {
             return silent
         }
+        var candidates = parsed.items
+        if inRepo {
+            let left = max(0, timeout - Date().timeIntervalSince(started))
+            if unscopedDone.wait(timeout: .now() + left) == .success {
+                candidates += unscopedBox.get()
+            }
+        }
 
         let sessionID = request.sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
         let seenStore = request.seenStore ?? HookPrimeSeenStore(storePath: configuration.storePath)
@@ -418,7 +459,7 @@ extension MCPPrimeRunner {
         // Inject only what clearly matches this prompt and is not already in
         // context; recall always returns its top hits, relevant or not.
         let gated = HookPrimeGate.apply(
-            parsed.items,
+            candidates,
             topic: promptTopic(request.prompt, attribution: attribution),
             seen: seen,
             nowMs: request.nowMs ?? Int64(Date().timeIntervalSince1970 * 1000),
@@ -426,7 +467,7 @@ extension MCPPrimeRunner {
         )
         let fresh = gated.kept
         let debugLine = request.debug
-            ? promptDebugLine(recalled: parsed.items, kept: fresh, dropped: gated.dropped)
+            ? promptDebugLine(recalled: candidates, kept: fresh, dropped: gated.dropped)
             : ""
         guard !fresh.isEmpty else {
             return MCPPrimeOutcome(exitCode: 0, stdout: "", stderr: debugLine)
@@ -471,5 +512,19 @@ extension MCPPrimeRunner {
             stderr: debugLine,
             injectedTexts: injectedItems.map(\.text)
         )
+    }
+}
+
+/// Hand-off for the unscoped-lessons recall that runs beside the project recall.
+private final class PrefetchResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [MCPPrimeAssembly.Candidate] = []
+    func set(_ value: [MCPPrimeAssembly.Candidate]) {
+        lock.lock(); defer { lock.unlock() }
+        items = value
+    }
+    func get() -> [MCPPrimeAssembly.Candidate] {
+        lock.lock(); defer { lock.unlock() }
+        return items
     }
 }
