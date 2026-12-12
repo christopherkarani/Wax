@@ -88,6 +88,11 @@ package enum RecallPresent {
         if let host = metadata[MemoryMetadataKeys.host], !host.isEmpty {
             object["host"] = .string(host)
         }
+        // How the memory was captured (`hook`, `import`, `llm`), so hooks can
+        // treat machine-written notes differently from ones an agent chose to save.
+        if let capture = metadata["wax.capture"], !capture.isEmpty {
+            object["capture"] = .string(capture)
+        }
         let files = MemoryFileTags.decode(metadata)
         if !files.isEmpty {
             object["files"] = .array(files.map(AgentBrokerValue.string))
