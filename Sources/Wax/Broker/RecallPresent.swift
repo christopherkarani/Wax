@@ -92,6 +92,11 @@ package enum RecallPresent {
         if !files.isEmpty {
             object["files"] = .array(files.map(AgentBrokerValue.string))
         }
+        // How the memory was written without an agent asking (hook, import,
+        // llm). Hooks keep machine-written notes out of topic-free slots.
+        if let capture = metadata["wax.capture"], !capture.isEmpty {
+            object["capture"] = .string(capture)
+        }
         return object
     }
 

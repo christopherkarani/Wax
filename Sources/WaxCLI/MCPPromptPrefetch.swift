@@ -398,10 +398,41 @@ extension MCPPrimeRunner {
                 ]),
             ]
         )
-        let deadline = Date().addingTimeInterval(max(0.05, request.timeoutSeconds))
+        let timeout = max(0.05, request.timeoutSeconds)
+        // Lessons saved without a project ("launchctl bootstrap fails over
+        // SSH on this Mac") apply in every repo but rank below the repo's
+        // own memories and fall out of the project recall's top hits. Ask
+        // for them in a second recall, run alongside the first so the hook
+        // takes no longer; the gate still decides what is injected.
+        let inRepo = attribution.project != nil || attribution.repo != nil
+        let unscopedBox = PrefetchResultBox()
+        let unscopedDone = DispatchGroup()
+        if inRepo {
+            let unscopedRecall = AgentBrokerRequest(
+                command: "recall",
+                arguments: [
+                    "query": .string(query),
+                    "limit": .from(6),
+                    "scope": .string("global"),
+                    "memory_types": .array([.string(MemoryType.lesson.rawValue)]),
+                ]
+            )
+            unscopedDone.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { unscopedDone.leave() }
+                if let unscoped = try? probe(unscopedRecall, configuration, timeout),
+                   unscoped.error == nil,
+                   let payload = unscoped.payload {
+                    unscopedBox.set(MCPPrimeAssembly.candidates(fromRecall: payload).items.filter {
+                        $0.project == nil && $0.repo == nil
+                    })
+                }
+            }
+        }
+        let started = Date()
         let response: AgentBrokerResponse?
         do {
-            response = try probe(recall, configuration, max(0.05, request.timeoutSeconds))
+            response = try probe(recall, configuration, timeout)
         } catch {
             return silent
         }
@@ -413,28 +444,10 @@ extension MCPPrimeRunner {
             return silent
         }
         var candidates = parsed.items
-        // Lessons saved without a project ("launchctl bootstrap fails over
-        // SSH on this Mac") apply in every repo but rank below the repo's
-        // own memories and fall out of the project recall's top hits. Ask
-        // for them separately; the gate still decides what is injected.
-        let inRepo = attribution.project != nil || attribution.repo != nil
-        let remaining = deadline.timeIntervalSinceNow
-        if inRepo, remaining > 0.1 {
-            let unscopedRecall = AgentBrokerRequest(
-                command: "recall",
-                arguments: [
-                    "query": .string(query),
-                    "limit": .from(6),
-                    "scope": .string("global"),
-                    "memory_types": .array([.string(MemoryType.lesson.rawValue)]),
-                ]
-            )
-            if let unscoped = try? probe(unscopedRecall, configuration, remaining),
-               unscoped.error == nil,
-               let unscopedPayload = unscoped.payload {
-                candidates += MCPPrimeAssembly.candidates(fromRecall: unscopedPayload).items.filter {
-                    $0.project == nil && $0.repo == nil
-                }
+        if inRepo {
+            let left = max(0, timeout - Date().timeIntervalSince(started))
+            if unscopedDone.wait(timeout: .now() + left) == .success {
+                candidates += unscopedBox.get()
             }
         }
 
@@ -499,5 +512,19 @@ extension MCPPrimeRunner {
             stderr: debugLine,
             injectedTexts: injectedItems.map(\.text)
         )
+    }
+}
+
+/// Hand-off for the unscoped-lessons recall that runs beside the project recall.
+private final class PrefetchResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [MCPPrimeAssembly.Candidate] = []
+    func set(_ value: [MCPPrimeAssembly.Candidate]) {
+        lock.lock(); defer { lock.unlock() }
+        items = value
+    }
+    func get() -> [MCPPrimeAssembly.Candidate] {
+        lock.lock(); defer { lock.unlock() }
+        return items
     }
 }

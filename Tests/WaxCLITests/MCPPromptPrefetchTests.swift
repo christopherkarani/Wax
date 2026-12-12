@@ -130,11 +130,11 @@ struct MCPPromptPrefetchTests {
             #expect(outcome.exitCode == 0)
             #expect(outcome.stderr.isEmpty)
 
-            let request = try #require(seen.value.first)
-            // Project recall, then the unscoped-lessons recall.
+            // The project recall, plus the unscoped-lessons recall beside it.
             #expect(seen.value.count == 2)
-            #expect(seen.value.last?.arguments["scope"] == .string("global"))
-            #expect(seen.value.last?.arguments["memory_types"] == .array([.string("lesson")]))
+            let request = try #require(seen.value.first { $0.arguments["scope"] == .string("project") })
+            let unscoped = try #require(seen.value.first { $0.arguments["scope"] == .string("global") })
+            #expect(unscoped.arguments["memory_types"] == .array([.string("lesson")]))
             #expect(request.command == "recall")
             #expect(request.arguments["query"] == .string("How do we keep the broker socket path stable?"))
             #expect(request.arguments["mode"] == nil)

@@ -81,6 +81,9 @@ package enum MCPPrimeAssembly {
         /// Set by the hook gate for memories past ``HookInjectionGate/oldAfterDays``:
         /// the rendered line asks the agent to check it against the code.
         package var oldHint: Bool = false
+        /// `wax.capture` (hook, import, llm) when the memory was written
+        /// without an agent asking for it.
+        package var capture: String? = nil
 
         package init(
             text: String,
@@ -92,7 +95,8 @@ package enum MCPPrimeAssembly {
             id: String? = nil,
             durability: String? = nil,
             files: [String] = [],
-            oldHint: Bool = false
+            oldHint: Bool = false,
+            capture: String? = nil
         ) {
             self.text = text
             self.memoryType = memoryType
@@ -104,6 +108,7 @@ package enum MCPPrimeAssembly {
             self.durability = durability
             self.files = files
             self.oldHint = oldHint
+            self.capture = capture
         }
 
         /// The hook gate's view of this candidate.
@@ -477,7 +482,8 @@ package enum MCPPrimeAssembly {
                 createdAtMs: hitObject["created_at_ms"]?.intValue ?? 0,
                 id: hitObject["id"]?.stringValue,
                 durability: hitObject["durability"]?.stringValue,
-                files: hitObject["files"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                files: hitObject["files"]?.arrayValue?.compactMap(\.stringValue) ?? [],
+                capture: hitObject["capture"]?.stringValue
             )
         }
         return (items, projectMiss, project, repo)

@@ -133,6 +133,7 @@ struct HookRelevanceGateTests {
                         Self.hit("Norm cache lives beside the mmap path.", type: "fact", project: project),
                         Self.hit("Apple fm CLI is missing on this Mac before macOS 27.", type: "fact", project: project),
                         Self.hit("Wax PRs #181-#186 squash-merged; the macOS gate was blocked until then.", type: "lesson", project: project),
+                        Self.hit("Metal shader cache fails to load on this machine after an Xcode update.", type: "lesson", project: project, capture: "llm"),
                     ])
                 default:
                     return Self.recall(project: project, hits: [])
@@ -143,6 +144,7 @@ struct HookRelevanceGateTests {
             // "verify against the code" mark to hedge on.
             #expect(!outcome.stdout.contains("verify against the code"))
             #expect(!outcome.stdout.contains("PRs #181"))
+            #expect(!outcome.stdout.contains("shader cache"))
             // Unscoped and working memories wait for a topic match.
             #expect(!outcome.stdout.contains("SSH to the build host"))
             #expect(!outcome.stdout.contains("version bump"))
@@ -418,7 +420,8 @@ struct HookRelevanceGateTests {
         score: Double = 0.5,
         ageDays: Int64 = 2,
         durability: String = "durable",
-        id: String? = nil
+        id: String? = nil,
+        capture: String? = nil
     ) -> AgentBrokerValue {
         var object: [String: AgentBrokerValue] = [
             "text": .string(text),
@@ -432,6 +435,9 @@ struct HookRelevanceGateTests {
         }
         if let id {
             object["id"] = .string(id)
+        }
+        if let capture {
+            object["capture"] = .string(capture)
         }
         return .object(object)
     }
