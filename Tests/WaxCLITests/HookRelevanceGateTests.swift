@@ -267,7 +267,8 @@ struct HookRelevanceGateTests {
                 configuration: configuration,
                 prompt: "Which Grok thinking tier should the Pi subagent use for reviews?"
             ) { request in
-                if case .array(let values)? = request.arguments["memory_types"] {
+                if request.arguments["scope"] == .string("project"),
+                   case .array(let values)? = request.arguments["memory_types"] {
                     types.mutate { $0 = values.compactMap(\.stringValue) }
                 }
                 return Self.recall(project: project, results: [
