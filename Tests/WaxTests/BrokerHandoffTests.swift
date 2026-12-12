@@ -131,6 +131,43 @@ import WaxCore
         #expect(decision == .otherInstall)
     }
 
+    /// A current broker left running is attached to, so a client with other flags or
+    /// from another install shares it instead of failing on the store lock.
+    @Test func aCurrentBrokerLeftRunningIsAttachedTo() {
+        var other = Self.settings
+        other.embedderChoice = "minilm"
+        let otherSettings = Self.holder(settings: other)
+        #expect(BrokerHandoff.canAttach(
+            decision: Self.decide(otherSettings),
+            holder: otherSettings,
+            clientSettings: Self.settings
+        ))
+        let otherInstall = Self.holder(executablePath: "/opt/homebrew/Cellar/waxmcp/0.1.54/bin/wax-cli")
+        #expect(BrokerHandoff.canAttach(
+            decision: Self.decide(otherInstall),
+            holder: otherInstall,
+            clientSettings: Self.settings
+        ))
+    }
+
+    /// A newer broker, an outdated one, or a text-only one for a client that requires
+    /// vector search is never attached to.
+    @Test func attachingIsLimitedToBrokersThatCanServeTheClient() {
+        let newer = Self.holder(version: "0.1.55")
+        #expect(!BrokerHandoff.canAttach(decision: Self.decide(newer), holder: newer, clientSettings: Self.settings))
+
+        let older = Self.holder(version: "0.1.53")
+        #expect(!BrokerHandoff.canAttach(decision: Self.decide(older), holder: older, clientSettings: Self.settings))
+
+        var textOnly = Self.settings
+        textOnly.noEmbedder = true
+        var needsVectors = Self.settings
+        needsVectors.requireVector = true
+        let holder = Self.holder(settings: textOnly)
+        let decision = Self.decide(holder, clientSettings: needsVectors)
+        #expect(!BrokerHandoff.canAttach(decision: decision, holder: holder, clientSettings: needsVectors))
+    }
+
     /// The upgrade bug itself: a client left open across an upgrade started the new
     /// binary under the socket it had derived from the old one, so this build holds
     /// the store where current clients never look.

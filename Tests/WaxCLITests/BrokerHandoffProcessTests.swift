@@ -54,6 +54,52 @@ import Testing
         #expect(try await fixture.frameCount(client) == framesBefore)
     }
 
+    /// A session started with other flags (here another embedder choice) used to fail
+    /// every call on the store lock while a current broker served the store. It now
+    /// sends its requests to that broker, never stops it, and starts its own broker
+    /// once that one is gone.
+    @Test(.timeLimit(.minutes(3)))
+    func aClientWithOtherSettingsAttachesToTheCurrentBrokerInsteadOfFailing() async throws {
+        let fixture = try HandoffFixture()
+        defer { fixture.remove() }
+        let client = try fixture.clientConfiguration()
+        let holder = try fixture.launchDaemon(
+            socketPath: fixture.staleSocketPath,
+            like: client,
+            embedderChoice: "minilm"
+        )
+        defer { holder.stop() }
+        let holderClient = fixture.handBuiltConfiguration(socketPath: fixture.staleSocketPath, like: client)
+        try await fixture.waitUntilAnswering(holderClient, daemon: holder)
+        let remembered = try await AgentBrokerClient.perform(
+            request: AgentBrokerRequest(command: "remember", arguments: ["content": .string("\(fixture.token) via holder")]),
+            configuration: holderClient
+        )
+        #expect(remembered.ok, "remember failed: \(String(describing: remembered.error))")
+        let framesBefore = try await fixture.frameCount(holderClient)
+
+        let started = try await AgentBrokerClient.ensureAvailable(configuration: client)
+        #expect(!started, "the client started a second broker instead of attaching")
+        #expect(holder.process.isRunning, "attaching stopped the other client's broker")
+        #expect(AgentBrokerClient.resolvedConfiguration(client).socketPath == fixture.staleSocketPath)
+
+        let viaClient = try await AgentBrokerClient.perform(
+            request: AgentBrokerRequest(command: "remember", arguments: ["content": .string("\(fixture.token) via attached client")]),
+            configuration: client
+        )
+        #expect(viaClient.ok, "attached remember failed: \(String(describing: viaClient.error))")
+        #expect(try await fixture.frameCount(holderClient) > framesBefore)
+        #expect(!FileManager.default.fileExists(atPath: client.socketPath))
+
+        // The holder goes away: the client drops the attachment and starts its own.
+        holder.stop()
+        _ = try await holder.waitForExit(seconds: 30)
+        let restarted = try await AgentBrokerClient.ensureAvailable(configuration: client)
+        defer { try? AgentBrokerClient.shutdownOwnedBrokerIfReachable(configuration: client) }
+        #expect(restarted, "the client did not start its own broker after the holder left")
+        #expect(AgentBrokerClient.resolvedConfiguration(client).socketPath == client.socketPath)
+    }
+
     @Test(.timeLimit(.minutes(3)))
     func aDaemonThatCannotLockTheStoreNamesTheBrokerHoldingIt() async throws {
         let fixture = try HandoffFixture()
@@ -123,14 +169,19 @@ private struct HandoffFixture {
     }
 
     /// Launches a daemon with exactly the arguments a client with `client`'s settings passes.
-    func launchDaemon(socketPath: String, like client: AgentBrokerConfiguration) throws -> HandoffDaemon {
+    /// `embedderChoice` overrides the client's, for a daemon started with other settings.
+    func launchDaemon(
+        socketPath: String,
+        like client: AgentBrokerConfiguration,
+        embedderChoice: String? = nil
+    ) throws -> HandoffDaemon {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: client.brokerExecutablePath)
         process.arguments = [
             "daemon",
             "--store-path", client.storePath,
             "--session-root", client.sessionRootPath,
-            "--embedder", client.embedderChoice,
+            "--embedder", embedderChoice ?? client.embedderChoice,
             "--socket-path", socketPath,
             "--idle-timeout-secs", "300",
         ] + client.embedderTuning.daemonArguments() + ["--no-embedder"]

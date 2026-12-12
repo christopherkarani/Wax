@@ -150,6 +150,7 @@ extension WaxCLI.MCP {
             }
 
             printHostRegistrationMatrix(name: name)
+            warnings.append(contentsOf: ClaudeHookTimeoutAudit.warnings())
 
             for warning in warnings {
                 print("WARN: \(warning)")
