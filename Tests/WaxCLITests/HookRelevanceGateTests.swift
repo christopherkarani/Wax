@@ -128,6 +128,7 @@ struct HookRelevanceGateTests {
                         Self.hit("SSH to the build host doesn't work from the sandbox.", type: "lesson", project: nil),
                         Self.hit("The release job fails without a version bump.", type: "lesson", project: project, durability: "working"),
                         Self.hit("Norm cache lives beside the mmap path.", type: "fact", project: project),
+                        Self.hit("Apple fm CLI is missing on this Mac before macOS 27.", type: "fact", project: project),
                     ])
                 default:
                     return Self.recall(project: project, hits: [])
@@ -139,6 +140,8 @@ struct HookRelevanceGateTests {
             #expect(!outcome.stdout.contains("SSH to the build host"))
             #expect(!outcome.stdout.contains("version bump"))
             #expect(!outcome.stdout.contains("Norm cache"))
+            // Facts describe state that changes; only lessons are standing.
+            #expect(!outcome.stdout.contains("fm CLI"))
         }
     }
 

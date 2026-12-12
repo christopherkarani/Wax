@@ -383,11 +383,10 @@ enum MCPPrimeRunner {
                     "cwd": .string(request.cwd),
                     "project": .from(attribution.project),
                     "repo": .from(attribution.repo),
-                    "memory_types": .array([
-                        .string(MemoryType.lesson.rawValue),
-                        .string(MemoryType.constraint.rawValue),
-                        .string(MemoryType.fact.rawValue),
-                    ]),
+                    // Lessons only: project facts ("T4 compile chain on
+                    // arch/…", "fm CLI on this Mac") describe past work or
+                    // state and filled these slots with noise.
+                    "memory_types": .array([.string(MemoryType.lesson.rawValue)]),
                     "mode": .string("text"),
                 ]),
                 configuration,
@@ -477,7 +476,7 @@ enum MCPPrimeRunner {
         )
     }
 
-    /// Lessons stamped for this project that describe how its environment
+    /// Lessons (not facts or constraints) stamped for this project that describe how its environment
     /// behaves (see ``HookInjectionGate/isStandingEnvironmentLesson(_:)``),
     /// minus anything already kept or seen. Unscoped memories are left to
     /// topic matching: a standing lesson must belong to this repo.
@@ -495,7 +494,9 @@ enum MCPPrimeRunner {
         var taken = taken
         var kept: [MCPPrimeAssembly.Candidate] = []
         for candidate in candidates where kept.count < limit {
-            guard same(candidate.project, attribution.project) || same(candidate.repo, attribution.repo) else { continue }
+            guard candidate.memoryType == MemoryType.lesson.rawValue,
+                  same(candidate.project, attribution.project) || same(candidate.repo, attribution.repo)
+            else { continue }
             let durability = candidate.durability?.lowercased()
             guard durability == nil || durability == MemoryDurability.durable.rawValue
                 || durability == MemoryDurability.locked.rawValue
