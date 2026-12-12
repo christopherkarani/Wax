@@ -241,3 +241,72 @@ func primeAssemblyRendersOldHintsIdsAndGateCounts() throws {
     #expect(items.first?["old_hint"] as? Bool == true)
     #expect(items.first?["id"] as? String == "durable:7")
 }
+
+// MARK: - Abbreviations
+
+@Test
+func hookGateMatchesAnAbbreviationInTheMemoryToItsSpelledOutPrompt() {
+    let result = verdict(
+        gateCandidate("TSan is unavailable on this machine; don't gate releases on it."),
+        prompt: "Should the release pipeline require a clean Thread Sanitizer run?"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateMatchesASpelledOutMemoryToAnAbbreviatedPrompt() {
+    let result = verdict(
+        gateCandidate("Address Sanitizer builds need the debug toolchain."),
+        prompt: "ASan build keeps failing at link time"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateMatchesCamelCaseSpellings() {
+    let result = verdict(
+        gateCandidate("UBSan reports are noise from the vendored zlib."),
+        prompt: "UndefinedBehaviorSanitizer flagged something in the decoder"
+    )
+    #expect(result.isKept)
+}
+
+@Test
+func hookGateDoesNotSpellAbbreviationsFromStopwords() {
+    #expect(!HookInjectionGate.spellsOut("tsan", in: ["the", "sanitizer"]))
+    #expect(!HookInjectionGate.spellsOut("tsan", in: ["thread"]))
+    #expect(HookInjectionGate.spellsOut("tsan", in: ["run", "thread", "sanitizer"]))
+    #expect(HookInjectionGate.spellsOut("llvm", in: ["low", "level", "virtual", "machine"]))
+    #expect(!HookInjectionGate.spellsOut("tsan", in: ["thread", "", "sanitizer"]))
+}
+
+@Test
+func hookGateTreatsOnlyCapitalizedShortTokensAsAbbreviations() {
+    #expect(HookInjectionGate.isAcronym("TSan"))
+    #expect(HookInjectionGate.isAcronym("LLVM"))
+    #expect(!HookInjectionGate.isAcronym("Thread"))
+    #expect(!HookInjectionGate.isAcronym("JSON"))
+    #expect(!HookInjectionGate.isAcronym("tsan"))
+    #expect(!HookInjectionGate.isAcronym("VectorIndexStore"))
+}
+
+@Test
+func hookGateStillDropsUnrelatedMemoriesWithAbbreviations() {
+    let result = verdict(
+        gateCandidate("MCP server must log to stderr only."),
+        prompt: "Why is the thread pool starving during Thread Sanitizer runs?"
+    )
+    #expect(result == .drop(.irrelevant))
+}
+
+// MARK: - Standing environment lessons
+
+@Test
+func standingEnvironmentLessonsAreRecognized() {
+    #expect(HookInjectionGate.isStandingEnvironmentLesson("TSan is unavailable on this machine."))
+    #expect(HookInjectionGate.isStandingEnvironmentLesson("xcodebuild test hangs on the iOS 18 simulator; use swift test instead."))
+    #expect(HookInjectionGate.isStandingEnvironmentLesson("SSH to the build box doesn't work from the sandbox."))
+    #expect(!HookInjectionGate.isStandingEnvironmentLesson("VectorIndex keeps a norm cache beside the mmap path."))
+    #expect(!HookInjectionGate.isStandingEnvironmentLesson("Swift type-system job: finish the AGENTS rewrite first."))
+    #expect(!HookInjectionGate.isStandingEnvironmentLesson("Docker images are tagged with the commit sha."))
+}

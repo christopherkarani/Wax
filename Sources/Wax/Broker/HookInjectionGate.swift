@@ -81,11 +81,26 @@ package enum HookInjectionGate {
         package var strong: Set<String>
         /// Lowercased, whitespace-collapsed quoted spans (error strings).
         package var phrases: Set<String>
+        /// Abbreviations written in the text ("TSan", "LLVM"), lowercased,
+        /// to match against the other side's spelled-out words.
+        package var acronyms: Set<String>
+        /// Lowercased words in reading order (camelCase split), where an
+        /// abbreviation on the other side may be spelled out. Empty strings
+        /// separate texts joined by ``union(_:)``.
+        package var sequence: [String]
 
-        package init(words: Set<String> = [], strong: Set<String> = [], phrases: Set<String> = []) {
+        package init(
+            words: Set<String> = [],
+            strong: Set<String> = [],
+            phrases: Set<String> = [],
+            acronyms: Set<String> = [],
+            sequence: [String] = []
+        ) {
             self.words = words
             self.strong = strong
             self.phrases = phrases
+            self.acronyms = acronyms
+            self.sequence = sequence
         }
 
         package var isEmpty: Bool {
@@ -101,6 +116,8 @@ package enum HookInjectionGate {
             self.words = features.words.subtracting(ignored)
             self.strong = features.strong.subtracting(ignored)
             self.phrases = features.phrases
+            self.acronyms = features.acronyms.subtracting(ignored)
+            self.sequence = features.sequence
         }
 
         /// Topic of a git branch name. Branch prefixes and the generic words
@@ -125,15 +142,22 @@ package enum HookInjectionGate {
                         // that makes them a word; they match nothing useful.
                         && word.contains(where: { "aeiouy".contains($0) })
                 }
-                .map(HookInjectionGate.stem)
-            self.init(words: Set(words).subtracting(ignored))
+            let sequence = words
+            self.init(
+                words: Set(words.map(HookInjectionGate.stem)).subtracting(ignored),
+                sequence: sequence
+            )
         }
 
         package func union(_ other: Topic) -> Topic {
             Topic(
                 words: words.union(other.words),
                 strong: strong.union(other.strong),
-                phrases: phrases.union(other.phrases)
+                phrases: phrases.union(other.phrases),
+                acronyms: acronyms.union(other.acronyms),
+                sequence: sequence.isEmpty || other.sequence.isEmpty
+                    ? sequence + other.sequence
+                    : sequence + [""] + other.sequence
             )
         }
     }
@@ -192,9 +216,17 @@ package enum HookInjectionGate {
             return false
         }.count
         let sharedPhrases = topic.phrases.filter { loweredText.contains($0) }.count
+        // An abbreviation on one side spelled out on the other ("TSan" and
+        // "Thread Sanitizer") is the same identifier written two ways.
+        let sharedAcronyms = topic.acronyms.filter { acronym in
+            !memoryTokens.contains(acronym) && spellsOut(acronym, in: memory.sequence)
+        }.count + memory.acronyms.filter { acronym in
+            !topic.strong.contains(acronym) && !topic.words.contains(acronym)
+                && spellsOut(acronym, in: topic.sequence)
+        }.count
         return Match(
             sharedWords: sharedWords,
-            sharedStrong: sharedStrong,
+            sharedStrong: sharedStrong + sharedAcronyms,
             sharedPhrases: sharedPhrases,
             comparableWords: min(topic.words.count, memory.words.count)
         )
@@ -257,12 +289,16 @@ package enum HookInjectionGate {
         /// Every lowercased token, unstemmed, so an identifier in the topic
         /// matches the same word written plainly in a memory.
         package var rawTokens: Set<String>
+        package var acronyms: Set<String> = []
+        package var sequence: [String] = []
     }
 
     package static func features(of text: String) -> Features {
         var words = Set<String>()
         var strong = Set<String>()
         var rawTokens = Set<String>()
+        var acronyms = Set<String>()
+        var sequence: [String] = []
 
         // Whitespace-separated chunks keep paths, dotted names and
         // snake_case intact for the strong lane.
@@ -283,6 +319,12 @@ package enum HookInjectionGate {
                 }
             }
             for token in identifierTokens(trimmed) {
+                if isAcronym(token) {
+                    acronyms.insert(token.lowercased())
+                }
+                if sequence.count < maxSequenceWords {
+                    sequence.append(contentsOf: spelledWords(token))
+                }
                 let lowered = token.lowercased()
                 rawTokens.insert(lowered)
                 if isStrongIdentifier(token) {
@@ -300,7 +342,129 @@ package enum HookInjectionGate {
                 }
             }
         }
-        return Features(words: words, strong: strong, phrases: quotedPhrases(in: text), rawTokens: rawTokens)
+        return Features(
+            words: words,
+            strong: strong,
+            phrases: quotedPhrases(in: text),
+            rawTokens: rawTokens,
+            acronyms: acronyms,
+            sequence: sequence
+        )
+    }
+
+    // MARK: - Standing environment lessons
+
+    /// Recall query that surfaces lessons about what the machine, toolchain
+    /// or environment can and cannot do.
+    package static let standingLessonQuery =
+        "unavailable not available not installed doesn't work fails machine locally environment toolchain requires instead"
+
+    /// Whether a memory states how the working environment behaves (a tool
+    /// that is missing or broken on this machine, a toolchain requirement),
+    /// as opposed to what some past task did. Such lessons apply to any
+    /// session in the repo, whether or not its opening topic names them.
+    package static func isStandingEnvironmentLesson(_ text: String) -> Bool {
+        let lowered = " " + collapseWhitespace(text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")) + " "
+        guard environmentLimits.contains(where: { lowered.contains($0) }) else { return false }
+        if environmentPlaces.contains(where: { lowered.contains($0) }) { return true }
+        let tokens = Set(
+            lowered.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }).map(String.init)
+        )
+        return !tokens.isDisjoint(with: environmentTools)
+    }
+
+    /// What an environment cannot do or needs.
+    private static let environmentLimits: [String] = [
+        "unavailable", "not available", "isn't available", "is not available", "not installed",
+        "isn't installed", "doesn't work", "does not work", "don't work", "do not work", "not supported",
+        "unsupported", "isn't supported", " fails", " can't ", " cannot ", " won't ", " hangs", " crashes",
+        " missing", " requires ", " must use ", " only works", "times out", " blocked", " denied",
+        " instead", " broken",
+    ]
+
+    /// Phrases that place a statement on this machine or environment.
+    private static let environmentPlaces: [String] = [
+        "this machine", "this mac", "this host", "this computer", "this laptop", "this box",
+        " locally", "local machine", "on my machine", "on macos", " in ci ", " on ci ", "in the sandbox",
+        "this environment",
+    ]
+
+    /// Tools and platforms whose availability is an environment fact.
+    private static let environmentTools: Set<String> = [
+        "xcode", "xcodebuild", "sdk", "toolchain", "simulator", "homebrew", "brew", "ssh", "keychain",
+        "codesign", "sandbox", "entitlement", "entitlements", "docker", "gpu", "rosetta", "arm64",
+        "x86_64", "macos", "linux", "tsan", "asan", "ubsan", "sanitizer", "valgrind", "lldb", "instruments",
+        "swiftly", "cmake", "pyenv", "nvm",
+    ]
+
+    // MARK: - Abbreviations
+
+    /// Words of a text the abbreviation check scans. Long pastes are cut;
+    /// abbreviations are spelled out near where the topic is stated.
+    static let maxSequenceWords = 2000
+
+    /// An abbreviation: 3 to 8 letters with at least two capitals, such as
+    /// "TSan", "UBSan", "LLVM" or "MCP". Plain words and common all-caps
+    /// words are not.
+    static func isAcronym(_ token: String) -> Bool {
+        guard (3...8).contains(token.count), token.allSatisfy({ $0.isLetter && $0.isASCII }) else { return false }
+        let capitals = token.filter(\.isUppercase).count
+        guard capitals >= 2, token.first?.isUppercase == true else { return false }
+        return !uppercaseNoise.contains(token.uppercased())
+    }
+
+    /// Lowercased letter-only words of a token, split at camelCase
+    /// boundaries ("ThreadSanitizer" gives "thread", "sanitizer").
+    static func spelledWords(_ token: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        var previous: Character?
+        for character in token {
+            guard character.isLetter else {
+                if !current.isEmpty { words.append(current.lowercased()); current = "" }
+                previous = nil
+                continue
+            }
+            if let previous, character.isUppercase, previous.isLowercase, !current.isEmpty {
+                words.append(current.lowercased())
+                current = ""
+            }
+            current.append(character)
+            previous = character
+        }
+        if !current.isEmpty { words.append(current.lowercased()) }
+        return words
+    }
+
+    /// Whether `acronym` abbreviates two or more consecutive words of
+    /// `sequence`: each word gives a leading piece, in order ("tsan" is
+    /// "t" of thread + "san" of sanitizer). A spelling may not start or end
+    /// on a stopword, so "the sanitizer" is not "TSan".
+    static func spellsOut(_ acronym: String, in sequence: [String]) -> Bool {
+        let letters = Array(acronym)
+        guard letters.count >= 3, sequence.count >= 2 else { return false }
+        let words = sequence.map { Array($0) }
+
+        func matches(_ letterIndex: Int, _ wordIndex: Int, _ used: Int) -> Bool {
+            if letterIndex == letters.count {
+                return used >= 2 && !stopwords.contains(sequence[wordIndex - 1])
+            }
+            guard wordIndex < words.count else { return false }
+            let word = words[wordIndex]
+            guard word.first == letters[letterIndex] else { return false }
+            let longest = min(word.count, letters.count - letterIndex)
+            for length in 1...longest {
+                guard word[length - 1] == letters[letterIndex + length - 1] else { break }
+                if matches(letterIndex + length, wordIndex + 1, used + 1) { return true }
+            }
+            return false
+        }
+
+        for start in words.indices where words[start].first == letters[0] {
+            guard !stopwords.contains(sequence[start]) else { continue }
+            if matches(0, start, 0) { return true }
+        }
+        return false
     }
 
     /// Light suffix stripping so "locks"/"locked"/"locking" meet "lock".

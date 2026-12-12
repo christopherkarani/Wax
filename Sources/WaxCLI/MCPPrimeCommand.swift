@@ -87,6 +87,11 @@ enum MCPPrimeRunner {
     /// prompt yet, so it carries only the few memories that match the
     /// handoff or branch; the prompt prefetch brings the rest when asked.
     static let gatedSessionMaxProjectItems = 3
+    /// Standing environment lessons a gated session start adds for the
+    /// project whatever the topic ("TSan is unavailable on this machine"):
+    /// they constrain any work in the repo, and the opening topic rarely
+    /// names them.
+    static let gatedSessionMaxStandingItems = 2
 
     static func run(_ request: Request) -> MCPPrimeOutcome {
         let attribution = MCPProjectAttributionResolver.resolve(
@@ -243,10 +248,19 @@ enum MCPPrimeRunner {
         var probeError: String?
         var firstFailureKind: ProbeFailureKind?
         var handoffProbed = false
+        // A gated (hook) prime outside a git repo has no project: a project
+        // recall there falls back to every project and injects other
+        // projects' memory into an unrelated session. Only the person lane
+        // (and locked memory via it) applies there.
+        let inRepo = attribution.project != nil || attribution.repo != nil
+        let projectLane = attribution.isResolved && (!request.relevanceGate || inRepo)
+        if request.relevanceGate, attribution.isResolved, !inRepo {
+            projectMiss = true
+        }
 
         // A gated prime needs the session's topic before it recalls, and a
         // handoff is the best topic a session start has: probe it first.
-        if request.relevanceGate, attribution.isResolved, remaining() > 0.02 {
+        if request.relevanceGate, projectLane, remaining() > 0.02 {
             handoffProbed = true
             let response = probeCatching(
                 probe,
@@ -269,7 +283,7 @@ enum MCPPrimeRunner {
             ? sessionTopic(handoff: handoff, cwd: request.cwd, attribution: attribution)
             : HookInjectionGate.Topic()
 
-        if attribution.isResolved, remaining() > 0.02 {
+        if projectLane, remaining() > 0.02 {
             var recallArguments: [String: AgentBrokerValue] = [
                 // Notes stay eligible via the types filter below but get no
                 // query keyword: assembly already ranks them last, and
@@ -325,7 +339,7 @@ enum MCPPrimeRunner {
                 "memory_types": .array([.string(MemoryType.userPreference.rawValue)]),
                 "mode": .string("text"),
             ]
-            if request.relevanceGate, attribution.isResolved {
+            if request.relevanceGate, inRepo {
                 // With the project known, the broker drops preferences stamped
                 // for other projects (an rv-only habit stays out of Wax work)
                 // and keeps unscoped ones.
@@ -348,7 +362,37 @@ enum MCPPrimeRunner {
             }
         }
 
-        if !handoffProbed, attribution.isResolved, !projectMiss, remaining() > 0.02 {
+        var standing: [MCPPrimeAssembly.Candidate] = []
+        if request.relevanceGate, projectLane, !projectMiss, remaining() > 0.02 {
+            let response = probeCatching(
+                probe,
+                AgentBrokerRequest(command: "recall", arguments: [
+                    "query": .string(HookInjectionGate.standingLessonQuery),
+                    "limit": .from(12),
+                    "scope": .string("project"),
+                    "cwd": .string(request.cwd),
+                    "project": .from(attribution.project),
+                    "repo": .from(attribution.repo),
+                    "memory_types": .array([
+                        .string(MemoryType.lesson.rawValue),
+                        .string(MemoryType.constraint.rawValue),
+                        .string(MemoryType.fact.rawValue),
+                    ]),
+                    "mode": .string("text"),
+                ]),
+                configuration,
+                remaining(),
+                brokerWait: &brokerWait,
+                recordedError: &probeError,
+                recordedKind: &firstFailureKind
+            )
+            if let payload = response?.payload {
+                sawBroker = true
+                standing = MCPPrimeAssembly.candidates(fromRecall: payload).items
+            }
+        }
+
+        if !handoffProbed, projectLane, !projectMiss, remaining() > 0.02 {
             let response = probeCatching(
                 probe,
                 AgentBrokerRequest(
@@ -384,6 +428,13 @@ enum MCPPrimeRunner {
             )
             project = gatedProject.kept
             gateDropped = gatedProject.dropped
+            project += standingLessons(
+                standing,
+                attribution: attribution,
+                excluding: Set(project.flatMap { HookPrimeSeenStore.keys(for: $0) }).union(seen),
+                nowMs: nowMs,
+                limit: gatedSessionMaxStandingItems
+            )
             // Standing preferences need no topic, but a resumed session
             // already has them in its restored transcript.
             let freshPerson = person.filter { candidate in
@@ -415,6 +466,42 @@ enum MCPPrimeRunner {
                 gateDropped: gateDropped
             )
         )
+    }
+
+    /// Lessons stamped for this project that describe how its environment
+    /// behaves (see ``HookInjectionGate/isStandingEnvironmentLesson(_:)``),
+    /// minus anything already kept or seen. Unscoped memories are left to
+    /// topic matching: a standing lesson must belong to this repo.
+    static func standingLessons(
+        _ candidates: [MCPPrimeAssembly.Candidate],
+        attribution: MCPProjectAttribution,
+        excluding taken: Set<String>,
+        nowMs: Int64,
+        limit: Int
+    ) -> [MCPPrimeAssembly.Candidate] {
+        func same(_ lhs: String?, _ rhs: String?) -> Bool {
+            guard let lhs, let rhs else { return false }
+            return lhs.caseInsensitiveCompare(rhs) == .orderedSame
+        }
+        var taken = taken
+        var kept: [MCPPrimeAssembly.Candidate] = []
+        for candidate in candidates where kept.count < limit {
+            guard same(candidate.project, attribution.project) || same(candidate.repo, attribution.repo) else { continue }
+            let durability = candidate.durability?.lowercased()
+            guard durability == nil || durability == MemoryDurability.durable.rawValue
+                || durability == MemoryDurability.locked.rawValue
+            else { continue }
+            guard !HookInjectionGate.isBoilerplate(candidate.text),
+                  HookInjectionGate.isStandingEnvironmentLesson(candidate.text)
+            else { continue }
+            let keys = HookPrimeSeenStore.keys(for: candidate)
+            guard !keys.contains(where: { taken.contains($0) }) else { continue }
+            taken.formUnion(keys)
+            var copy = candidate
+            copy.oldHint = HookInjectionGate.isOld(createdAtMs: candidate.createdAtMs, nowMs: nowMs)
+            kept.append(copy)
+        }
+        return kept
     }
 
     /// Topic of a session start: what the last handoff said and what the
