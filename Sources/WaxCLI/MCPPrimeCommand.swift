@@ -92,6 +92,9 @@ enum MCPPrimeRunner {
     /// they constrain any work in the repo, and the opening topic rarely
     /// names them.
     static let gatedSessionMaxStandingItems = 2
+    /// Preferences a gated session start may add (locked ones, or ones that
+    /// match the session's topic).
+    static let gatedSessionMaxPersonItems = 3
 
     static func run(_ request: Request) -> MCPPrimeOutcome {
         let attribution = MCPProjectAttributionResolver.resolve(
@@ -443,15 +446,19 @@ enum MCPPrimeRunner {
                 nowMs: nowMs,
                 limit: gatedSessionMaxStandingItems
             )
-            // Standing preferences need no topic, but a resumed session
-            // already has them in its restored transcript.
-            let freshPerson = person.filter { candidate in
-                !HookPrimeSeenStore.keys(for: candidate).contains(where: { seen.contains($0) })
-            }
-            if freshPerson.count < person.count {
-                gateDropped[.seen, default: 0] += person.count - freshPerson.count
-            }
-            person = freshPerson
+            // Preferences go through the same gate: the same few lines in
+            // every session were judged irrelevant almost everywhere. Locked
+            // preferences still always apply; the rest arrive with a prompt
+            // that matches them (the prompt prefetch recalls preferences).
+            let gatedPerson = HookPrimeGate.apply(
+                person,
+                topic: topic,
+                seen: seen,
+                nowMs: nowMs,
+                limit: gatedSessionMaxPersonItems
+            )
+            person = gatedPerson.kept
+            gateDropped.merge(gatedPerson.dropped, uniquingKeysWith: +)
         }
 
         return MCPPrimeAssembly.assemble(
@@ -502,13 +509,17 @@ enum MCPPrimeRunner {
                 || durability == MemoryDurability.locked.rawValue
             else { continue }
             guard !HookInjectionGate.isBoilerplate(candidate.text),
-                  HookInjectionGate.isStandingEnvironmentLesson(candidate.text)
+                  HookInjectionGate.isStandingEnvironmentLesson(candidate.text),
+                  !HookInjectionGate.readsAsStatus(candidate.text)
             else { continue }
             let keys = HookPrimeSeenStore.keys(for: candidate)
             guard !keys.contains(where: { taken.contains($0) }) else { continue }
             taken.formUnion(keys)
+            // No "verify against the code" mark: an environment lesson is
+            // about the machine, not the code, and the mark made agents hedge
+            // on a lesson that still held. The rendered age still shows.
             var copy = candidate
-            copy.oldHint = HookInjectionGate.isOld(createdAtMs: candidate.createdAtMs, nowMs: nowMs)
+            copy.oldHint = false
             kept.append(copy)
         }
         return kept
