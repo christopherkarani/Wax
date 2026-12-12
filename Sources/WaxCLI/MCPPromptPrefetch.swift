@@ -47,6 +47,24 @@ struct HookPrimeSeenStore: Sendable {
         return String(SHA256Checksum.digest(Data(prefix.utf8)).hexString.prefix(24))
     }
 
+    /// Every key a memory is known by: its id when recall returned one (so
+    /// a reworded copy of the same memory still dedupes) and its text.
+    static func keys(id: String?, text: String) -> [String] {
+        var keys = [key(forText: text)]
+        if let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            keys.append(String(SHA256Checksum.digest(Data("id|\(id)".utf8)).hexString.prefix(24)))
+        }
+        return keys
+    }
+
+    static func keys(for candidate: MCPPrimeAssembly.Candidate) -> [String] {
+        keys(id: candidate.id, text: MCPPrimeAssembly.sanitize(candidate.text))
+    }
+
+    static func keys(for item: MCPPrimeAssembly.Item) -> [String] {
+        keys(id: item.id, text: item.text)
+    }
+
     func fileURL(storePath: String, host: String, sessionID: String) -> URL {
         let identity = "\(storePath)|\(host.lowercased())|\(sessionID)"
         let digest = SHA256Checksum.digest(Data(identity.utf8)).hexString
@@ -126,6 +144,69 @@ struct HookPrimeSeenStore: Sendable {
     }
 }
 
+/// How a session prime treats the host session's seen-record.
+enum HookPrimeSeenMode: Sendable, Equatable {
+    /// Fresh start, clear or compaction: earlier injections are no longer in
+    /// context, so the record starts over.
+    case replace
+    /// Resume: the restored transcript still holds earlier injections, so
+    /// skip them and add to the record.
+    case merge
+
+    /// Mode for a SessionStart `source` (`startup`, `resume`, `clear`,
+    /// `compact`). Unknown or missing sources start over.
+    static func forSessionStart(source: String) -> HookPrimeSeenMode {
+        source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "resume" ? .merge : .replace
+    }
+}
+
+/// Applies ``HookInjectionGate`` to recall candidates for a hook.
+enum HookPrimeGate {
+    struct Result: Sendable, Equatable {
+        var kept: [MCPPrimeAssembly.Candidate]
+        var dropped: [HookInjectionGate.DropReason: Int]
+    }
+
+    /// Keeps at most `limit` candidates that pass the gate and were not
+    /// already injected this session, most relevant first (broker order
+    /// breaks ties). Kept memories past the age line carry `oldHint`.
+    static func apply(
+        _ candidates: [MCPPrimeAssembly.Candidate],
+        topic: HookInjectionGate.Topic,
+        seen: Set<String>,
+        nowMs: Int64,
+        limit: Int
+    ) -> Result {
+        var dropped: [HookInjectionGate.DropReason: Int] = [:]
+        var passing: [(offset: Int, relevance: Double, candidate: MCPPrimeAssembly.Candidate)] = []
+        var keysTaken = Set<String>()
+        for (offset, candidate) in candidates.enumerated() {
+            let keys = HookPrimeSeenStore.keys(for: candidate)
+            if keys.contains(where: { seen.contains($0) }) {
+                dropped[.seen, default: 0] += 1
+                continue
+            }
+            switch HookInjectionGate.evaluate(candidate.gateCandidate, topic: topic, nowMs: nowMs) {
+            case .drop(let reason):
+                dropped[reason, default: 0] += 1
+            case .keep(let relevance, let old):
+                // Recall can return the same memory twice (layers, paraphrase
+                // rows); one copy is enough.
+                guard !keys.contains(where: { keysTaken.contains($0) }) else { continue }
+                keysTaken.formUnion(keys)
+                var copy = candidate
+                copy.oldHint = old
+                passing.append((offset: offset, relevance: relevance, candidate: copy))
+            }
+        }
+        let ranked = passing.sorted { lhs, rhs in
+            if lhs.relevance != rhs.relevance { return lhs.relevance > rhs.relevance }
+            return lhs.offset < rhs.offset
+        }
+        return Result(kept: ranked.prefix(max(0, limit)).map { $0.candidate }, dropped: dropped)
+    }
+}
+
 /// Builds the recall query for a prompt-scoped prefetch from the text the
 /// user submitted.
 enum PromptPrefetchQuery {
@@ -197,6 +278,21 @@ extension MCPPrimeRunner {
         var configuration: AgentBrokerConfiguration? = nil
         var seenStore: HookPrimeSeenStore? = nil
         var probe: (@Sendable (AgentBrokerRequest, AgentBrokerConfiguration, TimeInterval) throws -> AgentBrokerResponse?)? = nil
+        /// Clock for the gate's age check; nil means now.
+        var nowMs: Int64? = nil
+    }
+
+    /// Topic of a submitted prompt. Claude Code's paste marker lines are
+    /// wrapping, not topic.
+    static func promptTopic(_ prompt: String, attribution: MCPProjectAttribution) -> HookInjectionGate.Topic {
+        let text = prompt
+            .split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
+            .filter { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return !trimmed.hasPrefix("<pasted_content") && !trimmed.hasPrefix("</pasted_content")
+            }
+            .joined(separator: "\n")
+        return HookInjectionGate.Topic(text: text, ignoring: [attribution.project, attribution.repo])
     }
 
     /// Prompt-scoped recall for a `UserPromptSubmit` hook.
@@ -281,14 +377,16 @@ extension MCPPrimeRunner {
         let seen: Set<String> = sessionID.isEmpty
             ? []
             : seenStore.load(storePath: configuration.storePath, host: request.host, sessionID: sessionID)
-        let fresh = parsed.items.enumerated()
-            .filter { !seen.contains(HookPrimeSeenStore.key(forText: MCPPrimeAssembly.sanitize($0.element.text))) }
-            // Most relevant first; broker order breaks ties.
-            .sorted { lhs, rhs in
-                if lhs.element.score != rhs.element.score { return lhs.element.score > rhs.element.score }
-                return lhs.offset < rhs.offset
-            }
-            .map { $0.element }
+        // Inject only what clearly matches this prompt and is not already in
+        // context; recall always returns its top hits, relevant or not.
+        let gated = HookPrimeGate.apply(
+            parsed.items,
+            topic: promptTopic(request.prompt, attribution: attribution),
+            seen: seen,
+            nowMs: request.nowMs ?? Int64(Date().timeIntervalSince1970 * 1000),
+            limit: promptPrefetchMaxItems
+        )
+        let fresh = gated.kept
         guard !fresh.isEmpty else {
             return silent
         }
@@ -301,8 +399,9 @@ extension MCPPrimeRunner {
                 project: attribution.project,
                 repo: attribution.repo,
                 personCandidates: [],
-                projectCandidates: Array(fresh.prefix(promptPrefetchMaxItems)),
-                handoff: nil
+                projectCandidates: fresh,
+                handoff: nil,
+                gateDropped: gated.dropped
             ),
             maxTokens: promptPrefetchMaxTokens
         )
@@ -311,7 +410,7 @@ extension MCPPrimeRunner {
         }
         if !sessionID.isEmpty {
             seenStore.append(
-                keys: envelope.projectItems.map { HookPrimeSeenStore.key(forText: $0.text) },
+                keys: envelope.projectItems.flatMap { HookPrimeSeenStore.keys(for: $0) },
                 storePath: configuration.storePath,
                 host: request.host,
                 sessionID: sessionID
