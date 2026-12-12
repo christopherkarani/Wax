@@ -54,9 +54,12 @@ package enum BrokerHandoffDecision: Sendable, Equatable {
 ///   runs a binary that has since been replaced on disk, or runs this same build
 ///   under a socket left from before an upgrade. Replacing means sending `shutdown`,
 ///   which drains admitted requests and closes the store, so no committed write is lost;
+/// - attaches to it when it is current: a holder of this same version with other
+///   settings or from another install serves this client's requests, so a session
+///   started with other flags shares the one broker instead of failing on the lock;
 /// - otherwise leaves it running and says what to do: a newer holder means this
-///   client is the outdated one, and a holder with other settings or from another
-///   install is a setup mismatch only the user can settle.
+///   client is the outdated one, and a text-only holder cannot serve a client that
+///   requires vector search.
 ///
 /// An outdated client never replaces a newer broker, so two clients cannot take the
 /// store from each other in turn.
@@ -108,14 +111,44 @@ package enum BrokerHandoff {
 
     // MARK: - Recovery
 
-    /// Called after starting a broker failed because the store is locked. Returns once an
-    /// outdated holder has released the store, so the caller can start again; throws a
-    /// message saying what to do when the holder must stay.
+    /// What a client does next after ``resolveContention(configuration:startFailure:environment:)``.
+    package enum Resolution: Sendable, Equatable {
+        /// An outdated holder released the store: start this client's broker again.
+        case startAgain
+        /// A current broker of the same Wax version holds the store with other
+        /// settings or from another install. Send requests to it instead of failing:
+        /// one store has one broker, whichever client started it.
+        case attach(BrokerHolder)
+    }
+
+    /// Whether a client may send its requests to `holder` instead of starting its own
+    /// broker. Only a holder this client would leave running anyway (same version,
+    /// other settings or another install), and never a text-only broker for a client
+    /// that requires vector search.
+    package static func canAttach(
+        decision: BrokerHandoffDecision,
+        holder: BrokerHolder,
+        clientSettings: BrokerSettings
+    ) -> Bool {
+        switch decision {
+        case .settingsDiffer, .otherInstall:
+            guard let theirs = holder.identity?.settings else { return false }
+            if clientSettings.requireVector, theirs.noEmbedder { return false }
+            return true
+        case .replace, .clientIsOlder:
+            return false
+        }
+    }
+
+    /// Called after starting a broker failed because the store is locked. Returns
+    /// ``Resolution/startAgain`` once an outdated holder has released the store,
+    /// ``Resolution/attach(_:)`` when a current broker that can serve this client holds
+    /// it, and throws a message saying what to do otherwise.
     package static func resolveContention(
         configuration: AgentBrokerConfiguration,
         startFailure: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
-    ) async throws {
+    ) async throws -> Resolution {
         guard let holder = await findHolder(
             storePath: configuration.storePath,
             directories: socketDirectories(for: configuration, environment: environment),
@@ -123,12 +156,19 @@ package enum BrokerHandoff {
         ) else {
             throw BrokerClientError(startFailure + " " + noHolderMessage(storePath: configuration.storePath))
         }
+        let clientSettings = BrokerSettings(configuration: configuration)
         let decision = decide(
             holder: holder,
             clientVersion: WaxReleaseInfo.version,
             clientExecutablePath: configuration.brokerExecutablePath,
-            clientSettings: BrokerSettings(configuration: configuration)
+            clientSettings: clientSettings
         )
+        if canAttach(decision: decision, holder: holder, clientSettings: clientSettings) {
+            writeNotice(
+                "wax: \(configuration.storePath) is served by \(holder.summary) at \(holder.socketPath)\(attachNoticeDetail(decision)); using that broker instead of starting a second one"
+            )
+            return .attach(holder)
+        }
         switch decision {
         case .replace(let reason):
             writeNotice(
@@ -139,6 +179,7 @@ package enum BrokerHandoff {
                 storePath: configuration.storePath,
                 timeoutSeconds: timeoutSeconds(environment: environment)
             )
+            return .startAgain
         case .clientIsOlder, .settingsDiffer, .otherInstall:
             throw BrokerClientError(message(
                 for: decision,
@@ -229,6 +270,17 @@ package enum BrokerHandoff {
 
     static func noHolderMessage(storePath: String) -> String {
         "Another Wax server holds this store with a different configuration. Use identical server settings so both attach to one broker daemon, or share a single HTTP server (http://127.0.0.1:3000/mcp) across clients. No Wax broker in this user's socket directories reported serving \(storePath); `lsof \(storePath)` shows which process has it open."
+    }
+
+    private static func attachNoticeDetail(_ decision: BrokerHandoffDecision) -> String {
+        switch decision {
+        case .settingsDiffer(let differences):
+            return " with other settings (\(differences.joined(separator: "; ")))"
+        case .otherInstall:
+            return " from another install of the same version"
+        case .replace, .clientIsOlder:
+            return ""
+        }
     }
 
     private static func writeNotice(_ text: String) {
