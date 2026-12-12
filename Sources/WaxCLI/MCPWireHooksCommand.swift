@@ -91,7 +91,8 @@ extension WaxCLI.MCP {
 
         func run() throws {
             // Drain stdin so hosts do not see SIGPIPE. Never log stdin: it may contain
-            // transcripts or secrets. Host path always exits 0 and writes no stderr.
+            // transcripts or secrets. Host path always exits 0 and writes no
+            // stderr, except the opt-in WAX_HOOK_DEBUG=1 diagnostic line.
             let stdin = FileHandle.standardInput.readDataToEndOfFile()
             _ = waxHook
             let outcome = MCPRunHookRunner.run(host: host, role: role, stdin: stdin)
@@ -101,6 +102,9 @@ extension WaxCLI.MCP {
                     data.append(0x0A)
                 }
                 FileHandle.standardOutput.write(data)
+            }
+            if !outcome.stderr.isEmpty, ProcessInfo.processInfo.environment["WAX_HOOK_DEBUG"] == "1" {
+                FileHandle.standardError.write(Data(outcome.stderr.utf8))
             }
         }
     }
