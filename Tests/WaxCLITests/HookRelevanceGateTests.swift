@@ -281,6 +281,29 @@ struct HookRelevanceGateTests {
         }
     }
 
+    @Test func promptPrefetchAddsUnscopedLessonsThatMatchThePrompt() throws {
+        try withProject { root, project, configuration in
+            let outcome = promptPrefetch(
+                root: root,
+                configuration: configuration,
+                prompt: "Over SSH, how do I start the HTTP LaunchAgent? launchctl bootstrap keeps failing."
+            ) { request in
+                if request.arguments["scope"] == .string("global") {
+                    return Self.recall(project: nil, results: [
+                        Self.hit("launchctl bootstrap gui/<uid> fails over SSH on this Mac; spawn the start script detached instead.", type: "lesson", project: nil, ageDays: 90),
+                        Self.hit("Other repo: launchctl bootstrap order for rvd.", type: "lesson", project: "rv"),
+                    ])
+                }
+                return Self.recall(project: project, results: [
+                    Self.hit("HTTP server listens on 127.0.0.1:3000.", type: "fact", project: project),
+                ])
+            }
+            #expect(outcome.stdout.contains("spawn the start script detached"))
+            #expect(!outcome.stdout.contains("verify against the code"))
+            #expect(!outcome.stdout.contains("rvd"))
+        }
+    }
+
     @Test func promptPrefetchRanksByRelevanceAndDedupesById() throws {
         try withProject { root, project, configuration in
             let store = HookPrimeSeenStore(directory: root.appendingPathComponent("hook-prime"))
