@@ -4,25 +4,15 @@ import WaxCore
 /// `recall(ids:)` and `recall(file:)`: the two recall forms that do not search.
 extension AgentBrokerService {
     /// Full text for memory IDs taken from an earlier recall. IDs that no
-    /// longer resolve (superseded, forgotten, ended session gone) are listed
-    /// under `missing` instead of failing the whole call.
+    /// longer resolve (forgotten, ended session gone) are listed under
+    /// `missing` instead of failing the whole call. A superseded memory still
+    /// comes back, marked `superseded_by`, as `include_superseded` returns it.
     func recallByIDs(_ command: BrokerCommand.RecallByIDs) async throws -> AgentBrokerValue {
         let nowMs = BrokerClock.nowMs()
-        let durableIDs = Set(command.ids.compactMap { id -> UInt64? in
-            if case .durable(let frameID) = id { return frameID }
-            return nil
-        })
-        var durableByID: [UInt64: MemoryOrchestrator.CorpusSourceDocument] = [:]
-        if !durableIDs.isEmpty {
-            // One corpus pass for every durable id, rather than one per id.
-            for document in try await longTermMemory.corpusSourceDocuments()
-            where durableIDs.contains(document.frameId) {
-                durableByID[document.frameId] = document
-            }
-        }
-
+        let durableByID = try await durableDocumentsForFetch(command.ids)
         var results: [AgentBrokerValue] = []
         var missing: [AgentBrokerValue] = []
+        var supersededBy: [UInt64: UInt64] = [:]
         for id in command.ids {
             let hit: LayeredRecall.Hit?
             switch id {
@@ -38,6 +28,7 @@ extension AgentBrokerService {
                         explanations: [],
                         timestampMs: document.timestampMs
                     )
+                    supersededBy[frameID] = document.supersededBy
                 } else {
                     hit = nil
                 }
@@ -61,6 +52,9 @@ extension AgentBrokerService {
             if hit.horizon != .durable {
                 object["horizon"] = .string(hit.horizon.rawValue)
             }
+            if case .durable(let frameID) = id, let newer = supersededBy[frameID] {
+                object["superseded_by"] = .string(MemoryID.durable(frameID: newer).wire)
+            }
             results.append(.object(object))
         }
 
@@ -72,6 +66,44 @@ extension AgentBrokerService {
             payload["missing"] = .array(missing)
         }
         return .object(payload)
+    }
+
+    /// A fetched durable document: its text, and the memory that superseded it, if any.
+    struct FetchedDurableDocument: Sendable {
+        var text: String
+        var metadata: [String: String]
+        var timestampMs: Int64
+        var supersededBy: UInt64?
+    }
+
+    /// Reads only the requested durable documents, not the whole corpus. Forgotten
+    /// frames, chunks and empty payloads are left out; superseded ones are kept.
+    func durableDocumentsForFetch(_ ids: [MemoryID]) async throws -> [UInt64: FetchedDurableDocument] {
+        let frameIDs = ids.compactMap { id -> UInt64? in
+            if case .durable(let frameID) = id { return frameID }
+            return nil
+        }
+        guard !frameIDs.isEmpty else { return [:] }
+        let metas = await longTermMemory.wax.frameMetasIncludingPending(frameIds: frameIDs)
+        let readable = metas.values.filter { meta in
+            meta.status == .active && meta.role == .document && meta.payloadLength > 0
+        }
+        let contents = try await longTermMemory.wax.frameContents(frameIds: readable.map(\.id))
+        var documents: [UInt64: FetchedDurableDocument] = [:]
+        for meta in readable {
+            guard let data = contents[meta.id],
+                  let text = String(data: data, encoding: .utf8),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            documents[meta.id] = FetchedDurableDocument(
+                text: text,
+                metadata: meta.metadata?.entries ?? [:],
+                timestampMs: meta.timestamp,
+                supersededBy: meta.supersededBy
+            )
+        }
+        return documents
     }
 
     /// Memories tagged with a file path (`remember(files:)`), newest first.

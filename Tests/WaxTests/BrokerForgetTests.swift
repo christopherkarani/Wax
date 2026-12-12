@@ -339,3 +339,136 @@ struct BrokerForgetTests {
         }
     }
 }
+
+/// A superseded memory is still stored and readable (include_superseded,
+/// recall(ids:)), so forget must reach it: it is how a leaked secret that was
+/// corrected by a newer memory gets removed.
+struct BrokerForgetSupersededTests {
+    private func recallIncludingSuperseded(
+        _ service: AgentBrokerService,
+        query: String,
+        project: String
+    ) async throws -> [String] {
+        let response = await service.handle(.init(
+            command: "recall",
+            arguments: [
+                "query": .string(query),
+                "mode": .string("text"),
+                "project": .string(project),
+                "repo": .string(project),
+                "limit": .int(8),
+                "filters": .object(["include_superseded": .bool(true)]),
+            ]
+        ))
+        #expect(response.ok == true, "recall failed: \(response.error ?? "nil")")
+        let payload = try #require(response.payload?.objectValue)
+        return (payload["results"]?.arrayValue ?? []).compactMap { $0.objectValue?["text"]?.stringValue }
+    }
+
+    @Test
+    func forgetRemovesASupersededMemory() async throws {
+        let project = "wax-forget-superseded"
+        try await withForgetBroker { service in
+            let leaked = try await rememberDurable(
+                service, "The staging Albatross token is sk-leaked-4471.", project: project
+            )
+            let leakedID = try memoryID(leaked)
+            let corrected = try await rememberDurable(
+                service,
+                "The staging Albatross token lives in the vault, never in memory.",
+                project: project,
+                supersedes: leakedID
+            )
+            #expect(corrected["superseded"] == .string(leakedID))
+            // Superseded text stays readable by id. (This broker is text-only,
+            // where an include_superseded query does not surface the row.)
+            let before = await service.handle(.init(
+                command: "recall",
+                arguments: ["ids": .array([.string(leakedID)])]
+            ))
+            let beforeRows = try #require(before.payload?.objectValue?["results"]?.arrayValue)
+            #expect(beforeRows.first?.objectValue?["text"]?.stringValue?.contains("sk-leaked-4471") == true)
+
+            let response = await forget(service, leakedID)
+            #expect(response.ok == true, "forget of a superseded memory failed: \(response.error ?? "nil")")
+            #expect(response.payload?.objectValue?["forgotten"] == .bool(true))
+
+            let texts = try await recallIncludingSuperseded(service, query: "Albatross token", project: project)
+            #expect(!texts.contains { $0.contains("sk-leaked-4471") }, "superseded text still readable: \(texts)")
+            #expect(texts.contains { $0.contains("vault") })
+
+            let fetched = await service.handle(.init(
+                command: "recall",
+                arguments: ["ids": .array([.string(leakedID)])]
+            ))
+            let fetchedPayload = try #require(fetched.payload?.objectValue)
+            #expect(fetchedPayload["result_count"]?.intValue == 0)
+            #expect(fetchedPayload["missing"]?.arrayValue?.compactMap(\.stringValue) == [leakedID])
+
+            let again = await forget(service, leakedID)
+            #expect(again.ok == false)
+            #expect(again.error?.contains("already retired") == true)
+        }
+    }
+
+    @Test
+    func forgettingTheReplacementNamesTheOlderVersionsStillStored() async throws {
+        let project = "wax-forget-replacement"
+        try await withForgetBroker { service in
+            let old = try await rememberDurable(
+                service, "The Dugong launch is on March 3.", project: project
+            )
+            let oldID = try memoryID(old)
+            let replacement = try await rememberDurable(
+                service, "Correction: the Dugong launch moved to April 14.", project: project, supersedes: oldID
+            )
+            let response = await forget(service, try memoryID(replacement))
+            #expect(response.ok == true, "forget failed: \(response.error ?? "nil")")
+            let payload = try #require(response.payload?.objectValue)
+            #expect(payload["superseded_versions"]?.arrayValue?.compactMap(\.stringValue) == [oldID])
+            #expect(payload["display_text"]?.stringValue?.contains(oldID) == true)
+
+            // The older version is forgettable now that its replacement is gone.
+            #expect(await forget(service, oldID).ok == true)
+            #expect(try await recallIncludingSuperseded(service, query: "Dugong launch", project: project).isEmpty)
+        }
+    }
+
+    @Test
+    func supersedingAnAlreadySupersededMemoryIsRefused() async throws {
+        let project = "wax-forget-resupersede"
+        try await withForgetBroker { service in
+            let old = try await rememberDurable(service, "Capybara uploads cap at 10 MB.", project: project)
+            let oldID = try memoryID(old)
+            let newer = try await rememberDurable(
+                service, "Capybara uploads cap at 25 MB.", project: project, supersedes: oldID
+            )
+            let response = await service.handle(.init(
+                command: "remember",
+                arguments: rememberArguments("Capybara uploads cap at 50 MB.", project: project, supersedes: oldID)
+            ))
+            #expect(response.ok == false)
+            #expect(response.error?.contains("already retired") == true)
+            #expect(response.error?.contains(try memoryID(newer)) == true)
+        }
+    }
+
+    @Test
+    func forgetStillRefusesALockedSupersededMemory() async throws {
+        let project = "wax-forget-locked-superseded"
+        try await withForgetBroker { service in
+            let locked = try await rememberDurable(
+                service, "Echidna error budget is 0.1 percent.", project: project, locked: true
+            )
+            let lockedFrame = try frameID(locked)
+            let newer = try await rememberDurable(service, "Echidna error budget is 0.5 percent.", project: project)
+            // remember(supersedes:) refuses locked targets, so retire it the way auto-supersede would.
+            try await service.longTermMemory.wax.supersede(supersededId: lockedFrame, supersedingId: try frameID(newer))
+            try await service.longTermMemory.flush()
+
+            let response = await forget(service, try memoryID(locked))
+            #expect(response.ok == false)
+            #expect(response.error?.contains("locked") == true)
+        }
+    }
+}

@@ -165,6 +165,31 @@ struct FileAwareRecallDecodeTests {
     }
 
     @Test
+    func recallIDsCapIsAdvertisedAndCoversTheLargestRecall() throws {
+        #expect(BrokerLimits.maxRecallFetchIDs >= BrokerLimits.maxRecallLimit)
+        let atCap = (1...BrokerLimits.maxRecallFetchIDs).map { AgentBrokerValue.string("durable:\($0)") }
+        let command = try BrokerCommand.decode(command: "recall", arguments: ["ids": .array(atCap)])
+        guard case .recallByIDs(let fetch) = command else {
+            Issue.record("expected recallByIDs, got \(command)")
+            return
+        }
+        #expect(fetch.ids.count == BrokerLimits.maxRecallFetchIDs)
+        #expect(throws: BrokerValidationError.self) {
+            _ = try BrokerCommand.decode(
+                command: "recall",
+                arguments: ["ids": .array(atCap + [.string("durable:999999")])]
+            )
+        }
+
+        let entry = try #require(BrokerCommandCatalog.entry(for: "recall"))
+        let ids = try #require(entry.arguments.first { $0.name == "ids" })
+        #expect(ids.maxItems == BrokerLimits.maxRecallFetchIDs)
+        #expect(ids.description?.contains("Up to \(BrokerLimits.maxRecallFetchIDs)") == true)
+        let fragment = BrokerCommandCatalog.schemaFragment(for: ids).objectValue
+        #expect(fragment?["maxItems"]?.intValue == Int64(BrokerLimits.maxRecallFetchIDs))
+    }
+
+    @Test
     func rememberDecodesFilesAndNormalizedHost() throws {
         let command = try BrokerCommand.decode(
             command: "remember",
@@ -269,6 +294,94 @@ struct FileAwareRecallBrokerTests {
             #expect(fetchedRows.first?.objectValue?["text"]?.stringValue?.contains("canonical store path") == true)
             #expect(fetchedRows.first?.objectValue?["host"]?.stringValue == "claude-code")
             #expect(fetchedPayload["missing"]?.arrayValue?.compactMap(\.stringValue) == ["durable:999999"])
+        }
+    }
+
+    @Test
+    func fetchByIDReturnsSupersededMemoriesMarked() async throws {
+        let project = "fetch-superseded-\(UUID().uuidString.prefix(8))"
+        try await withFileRecallBroker { service in
+            func remember(_ content: String, supersedes: String? = nil) async throws -> String {
+                var arguments: [String: AgentBrokerValue] = [
+                    "content": .string(content),
+                    "memory_type": .string("fact"),
+                    "project": .string(project),
+                    "repo": .string(project),
+                ]
+                if let supersedes { arguments["supersedes"] = .string(supersedes) }
+                let response = await service.handle(.init(command: "remember", arguments: arguments))
+                #expect(response.ok == true, "remember failed: \(response.error ?? "nil")")
+                return try #require(response.payload?.objectValue?["memory_id"]?.stringValue)
+            }
+            let oldID = try await remember("Saoirse is the Q3 release manager.")
+            let newID = try await remember("Correction: Malik is the Q3 release manager.", supersedes: oldID)
+
+            let fetched = await service.handle(.init(
+                command: "recall",
+                arguments: ["ids": .array([.string(oldID), .string(newID)])]
+            ))
+            #expect(fetched.ok == true, "recall(ids:) failed: \(fetched.error ?? "nil")")
+            let payload = try #require(fetched.payload?.objectValue)
+            let rows = (payload["results"]?.arrayValue ?? []).compactMap(\.objectValue)
+            #expect(rows.count == 2)
+            #expect(payload["missing"] == nil)
+            let old = try #require(rows.first { $0["id"]?.stringValue == oldID })
+            #expect(old["text"]?.stringValue?.contains("Saoirse") == true)
+            #expect(old["superseded_by"]?.stringValue == newID)
+            let new = try #require(rows.first { $0["id"]?.stringValue == newID })
+            #expect(new["superseded_by"] == nil)
+        }
+    }
+
+    @Test
+    func recallOutsideAGitRepoSearchesEveryProjectAndSaysSo() async throws {
+        let project = "no-git-\(UUID().uuidString.prefix(8))"
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wax-no-git-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await withFileRecallBroker { service in
+            let write = await service.handle(.init(
+                command: "remember",
+                arguments: [
+                    "content": .string("The PLUM-KESTREL-4471 codename belongs to the Halvorsen bakery robot."),
+                    "memory_type": .string("fact"),
+                    "project": .string(project),
+                    "repo": .string(project),
+                ]
+            ))
+            #expect(write.ok == true, "remember failed: \(write.error ?? "nil")")
+
+            let recall = await service.handle(.init(
+                command: "recall",
+                arguments: [
+                    "query": .string("Halvorsen bakery robot codename"),
+                    "mode": .string("text"),
+                    "cwd": .string(folder.path),
+                ]
+            ))
+            #expect(recall.ok == true, "recall failed: \(recall.error ?? "nil")")
+            let payload = try #require(recall.payload?.objectValue)
+            let texts = (payload["results"]?.arrayValue ?? []).compactMap { $0.objectValue?["text"]?.stringValue }
+            #expect(texts.contains { $0.contains("PLUM-KESTREL-4471") }, "got \(texts)")
+            #expect(payload["scope"]?.stringValue == "project")
+            #expect(payload["scope_fallback"]?.stringValue == BrokerRecall.allProjectsFallback)
+            #expect(payload["scope_note"]?.stringValue?.contains(folder.path) == true)
+            #expect(payload["project_miss"]?.boolValue != true)
+            #expect(payload["next_action"]?.stringValue != "retry explicitly with scope=global")
+
+            // A resolved project keeps its fence.
+            let fenced = await service.handle(.init(
+                command: "recall",
+                arguments: [
+                    "query": .string("Halvorsen bakery robot codename"),
+                    "mode": .string("text"),
+                    "project": .string(project + "-other"),
+                ]
+            ))
+            let fencedPayload = try #require(fenced.payload?.objectValue)
+            #expect((fencedPayload["results"]?.arrayValue ?? []).isEmpty)
+            #expect(fencedPayload["scope_fallback"] == nil)
         }
     }
 

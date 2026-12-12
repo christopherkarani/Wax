@@ -567,14 +567,27 @@ extension LayeredRecall {
         return lowered.contains("do not follow") || lowered.contains("stale frames")
     }
 
+    /// Whether a project-scoped recall has no project to fence on, and so ranks
+    /// every project. That happens when neither project nor repo is passed and
+    /// neither the session nor the working directory (not a git repository)
+    /// names one. Fencing to unstamped memories there returned nothing for a
+    /// fact filed under any project, which pushed agents to widen by hand.
+    package static func searchesAllProjects(scope: Scope, identity: Identity) -> Bool {
+        scope == .project && identity.project == nil && identity.repo == nil
+    }
+
     /// Scope selection after merge (project hard-filter + miss messaging).
-    /// `scope=session` and `scope=global` skip project hard-filter (C7).
+    /// `scope=session` and `scope=global` skip project hard-filter (C7), and so
+    /// does a project scope that resolved no project when `allProjectsWhenUnresolved`
+    /// (``searchesAllProjects``, the `recall` command).
     package static func selectHits(
         merged: [Hit],
         scope: Scope,
-        identity: Identity
+        identity: Identity,
+        allProjectsWhenUnresolved: Bool = false
     ) -> (hits: [Hit], projectMiss: Bool, scopeMissMessage: String?, scopeDropped: ScopeDropped) {
-        if scope == .global || scope == .session {
+        if scope == .global || scope == .session
+            || (allProjectsWhenUnresolved && searchesAllProjects(scope: scope, identity: identity)) {
             return (merged, false, nil, .empty)
         }
         let filtered = filterHitsByProject(merged, project: identity.project, repo: identity.repo)

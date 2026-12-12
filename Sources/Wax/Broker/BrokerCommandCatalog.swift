@@ -67,6 +67,8 @@ package enum BrokerCommandCatalog {
         package let minimumDouble: Double?
         package let maximumDouble: Double?
         package let maxLength: Int?
+        /// `maxItems` for array arguments.
+        package let maxItems: Int?
 
         package init(
             _ name: String,
@@ -78,7 +80,8 @@ package enum BrokerCommandCatalog {
             maximumInt: Int? = nil,
             minimumDouble: Double? = nil,
             maximumDouble: Double? = nil,
-            maxLength: Int? = nil
+            maxLength: Int? = nil,
+            maxItems: Int? = nil
         ) {
             self.name = name
             self.kind = kind
@@ -90,6 +93,7 @@ package enum BrokerCommandCatalog {
             self.minimumDouble = minimumDouble
             self.maximumDouble = maximumDouble
             self.maxLength = maxLength
+            self.maxItems = maxItems
         }
     }
 
@@ -380,7 +384,8 @@ package enum BrokerCommandCatalog {
                 ),
                 Argument(
                     "ids", .stringArray,
-                    description: "Memory ids from an earlier recall result. Returns their full text; query is not needed."
+                    description: "Up to \(BrokerLimits.maxRecallFetchIDs) memory ids from an earlier recall result. Returns their full text; query is not needed. Forgotten ids come back under missing; superseded ones come back marked superseded_by.",
+                    maxItems: BrokerLimits.maxRecallFetchIDs
                 ),
                 Argument(
                     "file", .string,
@@ -1034,7 +1039,14 @@ package enum BrokerCommandCatalog {
             if !argument.enumValues.isEmpty {
                 items.append(("enum", .array(argument.enumValues.map(AgentBrokerValue.string))))
             }
-            return withDescription([("type", .string("array")), ("items", .object(Dictionary(uniqueKeysWithValues: items)))])
+            var pairs: [(String, AgentBrokerValue)] = [
+                ("type", .string("array")),
+                ("items", .object(Dictionary(uniqueKeysWithValues: items))),
+            ]
+            if let maxItems = argument.maxItems {
+                pairs.append(("maxItems", .int(Int64(maxItems))))
+            }
+            return withDescription(pairs)
         case .integerArray:
             return withDescription([
                 ("type", .string("array")),

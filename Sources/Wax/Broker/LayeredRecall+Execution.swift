@@ -113,12 +113,14 @@ extension LayeredRecall {
             // Filter before merge so foreign ranks cannot consume the result budget.
             let ownWorking = Self.filterForeignTaskState(typedWorking, sessionID: request.sessionID)
             let ownDurable = Self.filterForeignTaskState(typedDurable, sessionID: request.sessionID)
-            let scopedSession = Self.filterHitsByProject(
+            // With no project resolved there is no fence to apply: rank every project.
+            let searchAll = request.searchesAllProjects(identity: identity)
+            let scopedSession = searchAll ? ownWorking : Self.filterHitsByProject(
                 ownWorking,
                 project: identity.project,
                 repo: identity.repo
             )
-            let scopedDurable = Self.filterHitsByProject(
+            let scopedDurable = searchAll ? ownDurable : Self.filterHitsByProject(
                 ownDurable,
                 project: identity.project,
                 repo: identity.repo

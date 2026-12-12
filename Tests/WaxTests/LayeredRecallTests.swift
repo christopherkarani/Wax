@@ -433,6 +433,45 @@ struct LayeredRecallTests {
     }
 
     @Test
+    func layeredRecallSelectHitsUnresolvedIdentitySearchesEveryProject() {
+        let merged = [
+            layeredHit(
+                frameID: 1,
+                score: 1.0,
+                text: "foreign durable note",
+                horizon: .durable,
+                metadata: [MemoryMetadataKeys.project: "other"]
+            ),
+            layeredHit(
+                frameID: 3,
+                score: 0.8,
+                text: "unstamped durable fact",
+                horizon: .durable
+            ),
+            layeredHit(
+                frameID: 2,
+                score: 0.4,
+                text: "live session note",
+                horizon: .working
+            ),
+        ]
+        let selected = LayeredRecall.selectHits(
+            merged: merged,
+            scope: .project,
+            identity: LayeredRecall.Identity(),
+            allProjectsWhenUnresolved: true
+        )
+        #expect(selected.projectMiss == false)
+        #expect(selected.scopeMissMessage == nil)
+        #expect(selected.hits.map(\.text) == ["foreign durable note", "unstamped durable fact", "live session note"])
+        #expect(selected.scopeDropped.count == 0)
+        #expect(LayeredRecall.searchesAllProjects(scope: .project, identity: LayeredRecall.Identity()))
+        #expect(!LayeredRecall.searchesAllProjects(scope: .project, identity: LayeredRecall.Identity(project: "wax")))
+        #expect(!LayeredRecall.searchesAllProjects(scope: .project, identity: LayeredRecall.Identity(repo: "wax")))
+        #expect(!LayeredRecall.searchesAllProjects(scope: .session, identity: LayeredRecall.Identity()))
+    }
+
+    @Test
     func layeredRecallProjectFilterKeepsUnstampedHitsForResolvedIdentity() {
         let hits = [
             layeredHit(

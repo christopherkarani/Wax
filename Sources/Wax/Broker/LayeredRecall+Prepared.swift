@@ -81,7 +81,12 @@ extension LayeredRecall.PreparedRecall.Outline {
             merged = searched
         }
 
-        let selected = LayeredRecall.selectHits(merged: merged, scope: request.scope, identity: identity)
+        let selected = LayeredRecall.selectHits(
+            merged: merged,
+            scope: request.scope,
+            identity: identity,
+            allProjectsWhenUnresolved: request.searchesAllProjectsWhenUnresolved
+        )
         var projectMiss = selected.projectMiss
         var scopeMissMessage = selected.scopeMissMessage
         if request.scope == .project,
@@ -105,7 +110,8 @@ extension LayeredRecall.PreparedRecall.Outline {
             searchTopK: request.searchTopK,
             retrievalTopK: retrievalTopK,
             limit: request.limit,
-            collapsed: LayeredRecall.collapsedTotal(in: keptHits)
+            collapsed: LayeredRecall.collapsedTotal(in: keptHits),
+            searchedAllProjects: request.searchesAllProjects(identity: identity)
         )
     }
 }
