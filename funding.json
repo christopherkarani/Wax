@@ -1,0 +1,63 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.schema.json",
+  "version": "v1.1.1",
+  "entity": {
+    "type": "individual",
+    "role": "owner",
+    "name": "Chris Karani",
+    "email": "chris@rykanv.com",
+    "description": "Software engineer in Nairobi, Kenya, building open source tools for AI agents. I created and maintain Wax, local-first shared memory for AI agents, and Swarm, an agent orchestration framework for Swift.",
+    "webpageUrl": {
+      "url": "https://github.com/christopherkarani"
+    }
+  },
+  "projects": [
+    {
+      "guid": "wax",
+      "name": "Wax",
+      "description": "Local-first shared memory for AI agents. Wax keeps an agent's memory in one searchable local .wax file that Claude, Codex, Cursor and Apple Foundation Models can all use, with on-device embeddings, no account and no hosted vector database. It ships as a Swift package and as an MCP server on npm.",
+      "webpageUrl": {
+        "url": "https://github.com/christopherkarani/Wax"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/christopherkarani/Wax"
+      },
+      "licenses": ["spdx:Apache-2.0"],
+      "tags": ["ai-agents", "agent-memory", "mcp", "local-first", "swift", "on-device-ai"]
+    },
+    {
+      "guid": "swarm",
+      "name": "Swarm",
+      "description": "A lightweight agent orchestration framework written in pure Swift. Swarm lets developers build AI agents that run on iOS, macOS, watchOS and servers, with memory, tools and offline-first support, including Apple's on-device Foundation Models.",
+      "webpageUrl": {
+        "url": "https://github.com/christopherkarani/Swarm"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/christopherkarani/Swarm"
+      },
+      "licenses": ["spdx:MIT"],
+      "tags": ["swift", "ai-agents", "agent-orchestration", "ios", "macos", "on-device-ai"]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "bank-transfer",
+        "type": "bank",
+        "description": "Bank transfer. Account details are shared privately with the funder."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "wax-six-months",
+        "status": "active",
+        "name": "Six months of Wax maintenance",
+        "description": "About six months of focused work on Wax: triaging issues and reviewing pull requests, keeping up with new agent tools and model releases, writing full documentation and guides, and shipping the next release.",
+        "amount": 25000,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": ["bank-transfer"]
+      }
+    ]
+  }
+}
