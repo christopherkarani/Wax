@@ -144,6 +144,26 @@ python3 -I $S/locomo.py reader --data $DATA/locomo/locomo10.json --gold $RUNS/lo
 
 Categories 1-4 only (1,540 questions); category 5 has no gold answer.
 
+**Tuning split.** `reader`, `recall` and `score` take `--split dev|test|all` (default `all`). Dev is
+conversations 0-2 (385 questions), test is 3-9 (1,155). Choose settings such as reader top-k on
+`dev` and report `test`, so a published score is never the one its settings were picked on.
+
+**Audited labels.** An independent audit ([dial481/locomo-audit](https://github.com/dial481/locomo-audit),
+CC BY-NC 4.0, not vendored) found 99 score-corrupting gold answers among the 1,540 questions,
+which cap a perfect system at 93.57% J. `prepare --audit errors.json` adds the corrected answer
+to those 99 questions. `judge --labels audited` judges only them, and `score --audited-judgements`
+replaces their labels, so both scores come from one reader run for 99 extra judge calls.
+
+```bash
+curl -L -o $DATA/locomo/errors.json https://raw.githubusercontent.com/dial481/locomo-audit/main/errors.json
+python3 -I $S/locomo.py prepare --data $DATA/locomo/locomo10.json --audit $DATA/locomo/errors.json \
+  --jobs $RUNS/locomo.jobs.jsonl --gold $RUNS/locomo.gold.jsonl
+python3 -I $S/locomo.py judge --gold $RUNS/locomo.gold.jsonl --hypotheses reader.responses.jsonl \
+  --labels audited --out judge-audited.jsonl          # then llm_run.py (sonnet)
+python3 -I $S/locomo.py score --gold $RUNS/locomo.gold.jsonl --hypotheses reader.responses.jsonl \
+  --judgements judge.responses.jsonl --audited-judgements judge-audited.responses.jsonl --split test
+```
+
 `prepare` gives each turn its session date as `observed_at`, so `retrieve` resolves relative
 dates in it (`--relative-dates off` keeps the raw turns). To show the reader the stored,
 annotated text, retrieve with `--emit-text` and build the reader prompts with
