@@ -22,7 +22,9 @@ Steps:
            wax-bench retrieve input: the facts of each conversation as documents
   reader   --data ... --gold gold.jsonl --arm text|facts|facts+text --budget 1000
            --ranked turns.ranked.jsonl [--facts facts.jsonl --fact-ranked facts.ranked.jsonl]
-           [--fact-share 0.5] [--split all|dev|heldout] --out reader.requests.jsonl
+           [--fact-share 0.5] [--fuse] [--dedupe] [--split all|dev|heldout] --out reader.requests.jsonl
+           --fuse ranks turns by their facts too; --dedupe drops facts whose own turn is shown
+  coverage same inputs as reader; how often each packing holds all evidence, without a model
   compare  --gold gold.jsonl --base A.judge.responses.jsonl --test B.judge.responses.jsonl
            paired difference with a 95% bootstrap interval, per split
   sample   --windows windows.jsonl --facts facts.jsonl --count 200 --seed 1 --out sample.jsonl
@@ -254,7 +256,41 @@ def in_split(conv: int, split: str) -> bool:
     return split == "all" or (conv in DEV_CONVERSATIONS) == (split == "dev")
 
 
-def reader(args: argparse.Namespace) -> None:
+def fuse(text_ranked: list, fact_ranked: list, turns: dict, k: float) -> list:
+    """Turns ordered by reciprocal rank fusion of their own rank and that of their best fact:
+    a fact names what "it" and "they" were, so it finds turns that the question's words miss."""
+    scores, items = defaultdict(float), {}
+    for rank, item in enumerate(text_ranked, 1):
+        scores[item["turn"]] += 1 / (k + rank)
+        items[item["turn"]] = item
+    seen = set()
+    for fact in fact_ranked:
+        if fact["turn"] not in seen:
+            seen.add(fact["turn"])
+            scores[fact["turn"]] += 1 / (k + len(seen))
+            items.setdefault(fact["turn"], turns[fact["turn"]])
+    return [items[turn] for turn in sorted(scores, key=lambda t: -scores[t])]
+
+
+def facts_and_text(args, budget: int, text_ranked: list, fact_ranked: list, turns: dict):
+    """The facts and turns shown for one question, and the context they make."""
+    room = budget - len(FACTS_HEADING) - len(TEXT_HEADING)
+    if args.fuse:
+        text_ranked = fuse(text_ranked, fact_ranked, turns, args.fuse_k)
+    share = int(room * args.fact_share)
+    if args.dedupe:
+        # Text first: a fact whose own turn is shown says nothing new, so others get its place.
+        shown = pack(text_ranked, room - share)
+        covered = {item["turn"] for item in shown}
+        facts = pack([f for f in fact_ranked if f["turn"] not in covered], share)
+    else:
+        facts = pack(fact_ranked, share)
+    facts_text = layout(facts)
+    shown = pack(text_ranked, room - len(facts_text))
+    return facts, shown, FACTS_HEADING + facts_text + TEXT_HEADING + layout(shown)
+
+
+def load_hits(args: argparse.Namespace):
     with open(args.data) as handle:
         samples = json.load(handle)
     turns, turn_order = {}, {}
@@ -266,7 +302,7 @@ def reader(args: argparse.Namespace) -> None:
             }
     turn_hits = ranked_items(args.ranked, turns)
     fact_hits = {}
-    if args.arm != "text":
+    if args.facts:
         facts = {
             (f["conv"], f["id"]): {
                 "order": turn_order[(f["conv"], f["turn"])], "turn": f["turn"], "date": f["date"], "text": f["fact"]
@@ -274,6 +310,42 @@ def reader(args: argparse.Namespace) -> None:
             for f in locomo.load_jsonl(args.facts)
         }
         fact_hits = ranked_items(args.fact_ranked, facts)
+    by_conversation = defaultdict(dict)
+    for (conv, turn), item in turns.items():
+        by_conversation[conv][turn] = item
+    return turn_hits, fact_hits, by_conversation
+
+
+def coverage(args: argparse.Namespace) -> None:
+    """How often every evidence turn is in the context, for packings, without asking a model."""
+    turn_hits, fact_hits, turns = load_hits(args)
+    gold = [g for g in locomo.load_jsonl(args.gold) if in_split(g["conv"], args.split) and g["evidence"]]
+    budget = args.budget * 4
+
+    def report(name, contexts):
+        whole = any_form = 0
+        for entry in gold:
+            facts, shown = contexts(entry)
+            by_text = {item["turn"] for item in shown}
+            by_any = by_text | {item["turn"] for item in facts}
+            whole += all(turn in by_text for turn in entry["evidence"])
+            any_form += all(turn in by_any for turn in entry["evidence"])
+        print(f"{name:<34} as text {100 * whole / len(gold):5.1f}%   as text or fact {100 * any_form / len(gold):5.1f}%")
+
+    report("text", lambda e: ([], pack(turn_hits[e["qid"]], budget)))
+    for args.fuse, args.fuse_k in ((False, 0), (True, 10), (True, 30), (True, 60)):
+        for args.dedupe in (False, True):
+            for args.fact_share in (0.0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7):
+                if args.fact_share == 0 and (args.dedupe or not args.fuse):
+                    continue
+                name = f"share {args.fact_share}" + (f" fuse {args.fuse_k}" if args.fuse else "") + (" dedupe" if args.dedupe else "")
+                report(name, lambda e: facts_and_text(
+                    args, budget, turn_hits[e["qid"]], fact_hits.get(e["qid"], []), turns[e["conv"]]
+                )[:2])
+
+
+def reader(args: argparse.Namespace) -> None:
+    turn_hits, fact_hits, turns = load_hits(args)
     budget = args.budget * 4
     sizes = []
     with open(args.out, "w") as out:
@@ -286,9 +358,7 @@ def reader(args: argparse.Namespace) -> None:
             elif args.arm == "facts":
                 context = layout(pack(fact_ranked, budget))
             else:
-                room = budget - len(FACTS_HEADING) - len(TEXT_HEADING)
-                facts_text = layout(pack(fact_ranked, int(room * args.fact_share)))
-                context = FACTS_HEADING + facts_text + TEXT_HEADING + layout(pack(text_ranked, room - len(facts_text)))
+                context = facts_and_text(args, budget, text_ranked, fact_ranked, turns[entry["conv"]])[2]
             if len(context) > budget:
                 raise SystemExit(f"{entry['qid']}: context is {len(context)} characters, over {budget}")
             sizes.append(len(context) / 4)
@@ -361,7 +431,12 @@ def main() -> None:
         "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
         arm={"choices": ["text", "facts", "facts+text"], "required": True},
         budget={"type": int, "default": 1000}, fact_share={"type": float, "default": 0.5},
+        fuse={"action": "store_true"}, fuse_k={"type": float, "default": 30}, dedupe={"action": "store_true"},
         split={"choices": ["all", "dev", "heldout"], "default": "all"},
+    )
+    command(
+        "coverage", coverage, data=need, gold=need, ranked=need, facts=need, fact_ranked=need,
+        budget={"type": int, "default": 1000}, split={"choices": ["all", "dev", "heldout"], "default": "dev"},
     )
     command("compare", compare, gold=need, base={"nargs": "+", **need}, test={"nargs": "+", **need})
     command("sample", sample, windows=need, facts=need, out=need, count={"type": int, "default": 200}, seed={"type": int, "default": 1})
