@@ -23,7 +23,7 @@ SYSTEM = (
     "You shorten chat messages for a memory. For each numbered message, write the shortest note that keeps every "
     "fact in it: what happened, names, places, numbers, titles, times, plans, reasons, opinions and feelings.\n"
     "- The reader sees who wrote each message, so leave out the writer's name and \"I\".\n"
-    "- Use as few words as possible, no full sentences: \"bike stolen Tuesday, buying used one\".\n"
+    "- Use as few words as possible, no full sentences: \"kettle broke Tuesday, wants a steel one\".\n"
     "- Say what \"it\", \"that\", \"they\" and \"there\" stand for.\n"
     "- Keep the exact words for things, names and numbers. Keep \"yesterday\" or \"last week\" as written.\n"
     "- Keep small facts too, also those in passing.\n"
