@@ -234,7 +234,7 @@ struct FMBench {
             id: question.id,
             category: question.category,
             condition: condition.rawValue,
-            model: options["model"] ?? "system",
+            model: options["model"] ?? SystemLanguageModel.default.variant.displayName,
             noise: noise,
             sampling: options["sampling"] ?? "greedy",
             characters: characters,
@@ -355,7 +355,7 @@ struct FMBench {
             guard case .available = SystemLanguageModel.default.availability else {
                 throw BenchError("the on-device model is unavailable: \(SystemLanguageModel.default.availability)")
             }
-            print("on-device model, context window \(SystemLanguageModel.default.contextSize) tokens")
+            print("\(SystemLanguageModel.default.variant.displayName), context window \(SystemLanguageModel.default.contextSize) tokens")
             return SystemLanguageModel.default
         case "stub":
             return StubModel()

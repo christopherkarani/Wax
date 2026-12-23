@@ -187,7 +187,12 @@ through the public `Memory` API slows as the store grows and 1M is not practical
 
 ## 5. Foundation Models recall
 
-Needs macOS 27, Xcode 27 and Apple Intelligence. One person tells the on-device model 61 facts, each
+Needs macOS 27, Xcode 27 and Apple Intelligence. Results apply to the model variant each row
+records: Macs with M3 or later and at least 12 GB run AFM 3 Core Advanced (20 billion parameters),
+which among iPhones only the 17 Pro, 18 Pro, Air and Duo have. Other supported iPhones run AFM 3
+Core (3 billion), as do M1 and M2 Macs ([Apple's list](https://developer.apple.com/documentation/foundationmodels/detecting-available-apple-foundation-models)).
+
+One person tells the on-device model 61 facts, each
 in its own session, and 84 questions follow in new sessions: same words, paraphrases, changed facts,
 two facts at once, look-alikes, who said it, facts buried in long messages, instructions hidden in
 saved text, things never told, and general knowledge.
