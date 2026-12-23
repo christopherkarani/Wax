@@ -14,5 +14,11 @@ let package = Package(
             dependencies: [.product(name: "Wax", package: "Wax")],
             path: "Sources/WaxBench"
         ),
+        // Needs macOS 27 and Xcode 27; builds to a stub elsewhere.
+        .executableTarget(
+            name: "wax-fm-bench",
+            dependencies: [.product(name: "Wax", package: "Wax")],
+            path: "Sources/WaxFMBench"
+        ),
     ]
 )
