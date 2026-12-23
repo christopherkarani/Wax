@@ -116,6 +116,8 @@ package actor Wax {
     private let walProactiveCommitMaxWalSizeBytes: UInt64?
     private let walProactiveCommitMinPendingBytes: UInt64
     private let walReplayStateSnapshotEnabled: Bool
+    /// Data Protection class of the store file, for copies of its content.
+    package nonisolated let fileProtection: StoreFileProtection
 
     /// Internal only because of the file split; use only from the writer-lease methods (Wax+Lifecycle.swift).
     var writerWaiters: [WriterWaiter] = []
@@ -145,7 +147,8 @@ package actor Wax {
         walProactiveCommitThresholdBytes: UInt64?,
         walProactiveCommitMaxWalSizeBytes: UInt64?,
         walProactiveCommitMinPendingBytes: UInt64,
-        walReplayStateSnapshotEnabled: Bool
+        walReplayStateSnapshotEnabled: Bool,
+        fileProtection: StoreFileProtection
     ) {
         self.url = url
         self.io = io
@@ -172,6 +175,7 @@ package actor Wax {
         self.walProactiveCommitMaxWalSizeBytes = walProactiveCommitMaxWalSizeBytes
         self.walProactiveCommitMinPendingBytes = walProactiveCommitMinPendingBytes
         self.walReplayStateSnapshotEnabled = walReplayStateSnapshotEnabled
+        self.fileProtection = fileProtection
     }
 
     /// Internal only because of the file split; takes the lock itself.

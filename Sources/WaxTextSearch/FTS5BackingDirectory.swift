@@ -23,7 +23,8 @@ enum FTS5BackingDirectory {
     /// per process.
     static func make(
         under parent: URL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(parentName, isDirectory: true)
+            .appendingPathComponent(parentName, isDirectory: true),
+        protection: StoreFileProtection = .complete
     ) throws -> URL {
         if sweptParents.claim(parent.standardizedFileURL.path) {
             removeOrphans(in: parent)
@@ -34,6 +35,13 @@ enum FTS5BackingDirectory {
         // since a shared /tmp (Linux) is readable by other local users.
         guard mkdir(directory.path, 0o700) == 0 else {
             throw WaxError.io("failed to create text index directory: errno \(errno)")
+        }
+        do {
+            // SQLite's journal files take the directory's class.
+            try protection.apply(to: directory)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
         }
         return directory
     }

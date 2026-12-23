@@ -208,6 +208,29 @@ func docsPasteCustomEmbedderRuns() async throws {
     }
 }
 
+/// Mirrors `openSealedDocsMemory` from DocC `GettingStarted.md`, plus the locking option.
+func docsPaste_protectionAndLocking(storeURL: URL) async throws -> Int {
+    let memory = try await Memory(at: storeURL) { config in
+        config.enableVectorSearch = false
+        config.fileProtection = .complete
+        config.fileLocking = .whileInUse(idle: .seconds(2))
+    }
+    try await memory.save("The spare key is under the blue pot.")
+    let results = try await memory.search("spare key", options: .init(mode: .textOnly))
+    try await memory.close()
+    return results.items.count
+}
+
+@Test
+func docsPasteProtectionAndLockingRuns() async throws {
+    #expect(Memory.Config.default.fileProtection == StoreFileProtection.completeUntilFirstUserAuthentication)
+    #expect(Memory.Config.default.fileLocking == Memory.FileLocking.automatic)
+    try await TempFiles.withTempFile { url in
+        let hits = try await docsPaste_protectionAndLocking(storeURL: url)
+        #expect(hits >= 1)
+    }
+}
+
 // MARK: - Markdown paste-contract checks
 
 @Test

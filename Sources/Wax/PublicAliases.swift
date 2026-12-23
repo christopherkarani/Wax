@@ -8,6 +8,7 @@ import WaxVectorSearch
 // public symbol of the underlying modules into Wax's namespace.
 
 public typealias WaxError = WaxCore.WaxError
+public typealias StoreFileProtection = WaxCore.StoreFileProtection
 
 public typealias EmbeddingProvider = WaxVectorSearch.EmbeddingProvider
 public typealias BatchEmbeddingProvider = WaxVectorSearch.BatchEmbeddingProvider

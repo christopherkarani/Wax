@@ -95,7 +95,11 @@ package extension MemoryOrchestrator {
         let committedVectors = try await wax.readCommittedVectors()
         let sourceMemoryBinding = await wax.memoryBinding()
 
-        let rewritten = try await Wax.create(at: stagingURL, walSize: destinationWalSize)
+        let rewritten = try await Wax.create(
+            at: stagingURL,
+            walSize: destinationWalSize,
+            options: WaxOptions(fileProtection: wax.fileProtection)
+        )
         if let sourceMemoryBinding {
             try await rewritten.setMemoryBindingIfMissing(sourceMemoryBinding)
         }
@@ -184,7 +188,11 @@ package extension MemoryOrchestrator {
                 source: sourceURL,
                 overwrite: options.overwriteDestination
             )
-            try await Self.verifyRewriteOutput(at: destinationURL, deep: options.verifyDeep)
+            try await Self.verifyRewriteOutput(
+                at: destinationURL,
+                deep: options.verifyDeep,
+                fileProtection: wax.fileProtection
+            )
             if let promotion {
                 try Self.finalizeRewritePromotion(promotion)
             }
@@ -531,8 +539,12 @@ package extension MemoryOrchestrator {
         try fileManager.removeItem(at: backupURL)
     }
 
-    private static func verifyRewriteOutput(at url: URL, deep: Bool) async throws {
-        let store = try await Wax.open(at: url)
+    private static func verifyRewriteOutput(
+        at url: URL,
+        deep: Bool,
+        fileProtection: StoreFileProtection
+    ) async throws {
+        let store = try await Wax.open(at: url, options: WaxOptions(fileProtection: fileProtection))
         do {
             try await store.verify(deep: deep)
             try await store.close()

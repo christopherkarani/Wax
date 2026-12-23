@@ -93,15 +93,6 @@ extension Wax {
         max(1, minPendingBytes)
     }
 
-    private static func applyDataProtectionIfSupported(at url: URL) throws {
-        #if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.complete],
-            ofItemAtPath: url.path
-        )
-        #endif
-    }
-
     /// Create a new, empty `.wax` file.
     package static func create(
         at url: URL,
@@ -244,14 +235,15 @@ extension Wax {
             walProactiveCommitMinPendingBytes: walProactiveCommitMinPendingBytes(
                 options.walProactiveCommitMinPendingBytes
             ),
-            walReplayStateSnapshotEnabled: options.walReplayStateSnapshotEnabled
+            walReplayStateSnapshotEnabled: options.walReplayStateSnapshotEnabled,
+            fileProtection: options.fileProtection
         )
         await wax.initializeDataSpace(
             committedTocRange: (Constants.walOffset + walSize)..<created.dataEnd,
             mayHoldUnreferencedFooter: false
         )
         do {
-            try Self.applyDataProtectionIfSupported(at: url)
+            try options.fileProtection.apply(to: url)
         } catch {
             try? await wax.close()
             throw error
@@ -636,7 +628,8 @@ extension Wax {
             walProactiveCommitMinPendingBytes: walProactiveCommitMinPendingBytes(
                 options.walProactiveCommitMinPendingBytes
             ),
-            walReplayStateSnapshotEnabled: options.walReplayStateSnapshotEnabled
+            walReplayStateSnapshotEnabled: options.walReplayStateSnapshotEnabled,
+            fileProtection: options.fileProtection
         )
         await wax.initializeDataSpace(
             committedTocRange: opened.committedTocRange,
@@ -648,7 +641,7 @@ extension Wax {
             await wax.markLegacyHeaderPageOnDisk()
         }
         do {
-            try Self.applyDataProtectionIfSupported(at: url)
+            try options.fileProtection.apply(to: url)
         } catch {
             try? await wax.close()
             throw error

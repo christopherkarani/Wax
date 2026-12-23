@@ -10,6 +10,8 @@ package struct WaxOptions: Sendable {
     /// throwing `WaxError.lockUnavailable`. Defaults to `FileLock.defaultAcquireTimeout`;
     /// `nil` waits indefinitely.
     package var lockWaitTimeout: Duration?
+    /// Set on the file by every open and create.
+    package var fileProtection: StoreFileProtection
     package var ioQueueLabel: String
     package var ioQueueQosClass: DispatchQoS.QoSClass
     package var ioQueueRelativePriority: Int
@@ -34,6 +36,7 @@ package struct WaxOptions: Sendable {
         walProactiveCommitMinPendingBytes: UInt64 = 128 * 1024,
         walReplayStateSnapshotEnabled: Bool = false,
         lockWaitTimeout: Duration? = FileLock.defaultAcquireTimeout,
+        fileProtection: StoreFileProtection = .complete,
         ioQueueLabel: String = "com.wax.io",
         ioQueueQos: DispatchQoS = .userInitiated
     ) {
@@ -43,6 +46,7 @@ package struct WaxOptions: Sendable {
         self.walProactiveCommitMinPendingBytes = walProactiveCommitMinPendingBytes
         self.walReplayStateSnapshotEnabled = walReplayStateSnapshotEnabled
         self.lockWaitTimeout = lockWaitTimeout
+        self.fileProtection = fileProtection
         self.ioQueueLabel = ioQueueLabel
         self.ioQueueQosClass = ioQueueQos.qosClass
         self.ioQueueRelativePriority = ioQueueQos.relativePriority
