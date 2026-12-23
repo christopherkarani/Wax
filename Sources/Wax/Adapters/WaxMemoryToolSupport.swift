@@ -646,6 +646,9 @@ public enum WaxMemoryToolExecutor: Sendable {
     /// (`.always` / `.automatic`), a vector failure retries as text-only. When fallback is
     /// false, failures are thrown (fail closed).
     ///
+    /// Date words in the query never filter by save time. "Which mountain did I hike last week?"
+    /// asks when something happened, and the memory that answers it may have been saved today.
+    ///
     /// - Parameter embeddingPolicy: When non-`nil`, overrides ``WaxMemoryToolConfig/embeddingPolicy``
     ///   for this search (used by session prepare to honor session-level policy).
     public static func searchWithFallback(
@@ -660,17 +663,17 @@ public enum WaxMemoryToolExecutor: Sendable {
         if let embeddingPolicy {
             effective.embeddingPolicy = embeddingPolicy
         }
-        let primary = effective.searchOptions(topK: topK, alpha: alpha)
+        var primary = effective.searchOptions(topK: topK, alpha: alpha)
+        primary.inferTimeRange = false
         do {
             return try await memory.search(query, options: primary)
         } catch {
             guard effective.fallbackToTextOnVectorFailure else { throw error }
             switch effective.embeddingPolicy {
             case .always, .automatic:
-                return try await memory.search(
-                    query,
-                    options: effective.textOnlySearchOptions(topK: topK)
-                )
+                var textOnly = effective.textOnlySearchOptions(topK: topK)
+                textOnly.inferTimeRange = false
+                return try await memory.search(query, options: textOnly)
             case .never:
                 throw error
             }

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import Wax
 
@@ -417,4 +418,19 @@ func chatTurnsThatRarelyHoldAFactComeAfterStatements() {
     ]
 
     #expect(items.statementsFirst().map(\.frameId) == [2, 4, 5, 6, 7, 8, 9, 1, 3])
+}
+
+@Test
+func promptRecallFindsAFactSavedTodayAboutLastWeek() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("wax-\(UUID().uuidString).wax")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let memory = try await Memory(at: url, config: .init(enableVectorSearch: false))
+    var configuration = FoundationModelsMemorySessionConfig.default
+    configuration.embeddingPolicy = .never
+    try await memory.save("I hiked Monte Rosa last week.", metadata: configuration.userMetadata)
+
+    let context = try await configuration.recall(for: "Which mountain did I hike last week?", from: memory)
+    try await memory.close()
+
+    #expect(context.items.map(\.text) == ["I hiked Monte Rosa last week."])
 }
