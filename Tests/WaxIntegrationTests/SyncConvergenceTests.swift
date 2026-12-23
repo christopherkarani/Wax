@@ -79,6 +79,30 @@ import WaxCore
         try await memory.close()
     }
 
+    /// The correction synced before the version it corrects. Forgetting it must reach that one too.
+    @Test func forgettingACorrectionForgetsTheOldVersionThatHasNotArrived() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wax-sync-\(UUID().uuidString).wax")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let memory = try await MemoryOrchestrator(at: url, config: config)
+        let old = SyncEntry(id: UUID(), savedAtMs: 1, text: "Lives at Secret street 1")
+        let new = SyncEntry(
+            id: UUID(),
+            savedAtMs: 1,
+            text: "Lives at Secret street 2",
+            metadata: [EntryMetadata.replaces: SyncFormat.text(old.id)]
+        )
+        try await memory.mergeSyncRecords([.entry(new)])
+        try await memory.perform(.forget(MemoryID(uuid: new.id), user: nil))
+        try await memory.mergeSyncRecords([.entry(old)])
+        #expect(try await memory.currentSyncEntries().isEmpty)
+        #expect(try await memory.outgoingSyncRecords() == [
+            SyncRecordName(kind: .forget, id: old.id), SyncRecordName(kind: .forget, id: new.id),
+        ])
+        try await memory.close()
+    }
+
     private func run(_ kind: SyncSimulation.Edits) async throws {
         let workers = max(1, ProcessInfo.processInfo.activeProcessorCount)
         let totals = try await withThrowingTaskGroup(of: SyncSimulation.Tally.self) { group in
@@ -345,9 +369,9 @@ struct SyncSimulation {
             guard let frame = await device.frame(of: entry.id) else { return }
             try await device.memory.delete(frameId: frame.id)
         } else if edits == .everything, entry.kind != SyncFormat.factKind, Bool.random(using: &random) {
-            // As apps do it: every version of the memory that is on this device goes.
+            // As apps do it: every version of the memory that this device has heard of goes.
             let id = MemoryID(uuid: entry.id)
-            let versions = await device.memory.entryVersions(of: id).map { SyncFormat.id(of: $0) }
+            let versions = await device.memory.currentEntryIndex().versions(of: id).map(\.uuid)
             guard versions.contains(entry.id) else { throw Mismatch("a current memory is not among its versions") }
             try await device.memory.perform(.forget(id, user: nil))
             model.forgotten.formUnion(versions)

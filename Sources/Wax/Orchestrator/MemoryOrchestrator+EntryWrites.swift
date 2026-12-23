@@ -457,10 +457,25 @@ extension MemoryOrchestrator {
             await planForgetting(version, into: &plan)
             sources += FactSourceReference.decodeList(version.entry(EntryMetadata.sources))
         }
+        await planForgettingMissingVersions(of: id, like: frame, into: &plan)
         if frame.kind == EntryMetadata.factKind {
             try await planCuttingWords(of: sources, into: &plan)
         }
         try await planForgettingFactsWithoutSources(into: &plan)
+    }
+
+    /// Forgets the versions this device knows only by ID, because another version names them and
+    /// they have not synced yet. Their text would otherwise stay on the other devices.
+    private func planForgettingMissingVersions(
+        of id: MemoryID,
+        like frame: FrameMeta,
+        into plan: inout EntryPlan
+    ) async {
+        let index = await currentEntryIndex()
+        for version in index.versions(of: id) where !index.forgottenIDs.contains(version) {
+            guard await entryFrame(version) == nil else { continue }
+            plan.forget(version, frameIds: [], deviceOnly: frame.isDeviceOnly)
+        }
     }
 
     private func planForgetting(_ frame: FrameMeta, into plan: inout EntryPlan) async {
@@ -509,6 +524,9 @@ extension MemoryOrchestrator {
             }
             if forgetsWhole {
                 for version in versions { await planForgetting(version, into: &plan) }
+                if let known = versions.first {
+                    await planForgettingMissingVersions(of: source.id, like: known, into: &plan)
+                }
                 continue
             }
             for (version, ranges, text) in rewrites {
