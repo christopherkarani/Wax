@@ -33,6 +33,9 @@ package enum EntryMetadata {
     package static let replaces = "wax.replaces"
     /// `start-end`: UTF-8 bytes of the target's text as saved.
     package static let redactedRange = "wax.redact.range"
+    /// On a memory stored again after cuts: the ranges that are blank in its text, as
+    /// `start-end,start-end`.
+    package static let redactionsApplied = "wax.redact.applied"
     package static let target = "wax.target"
     package static let progressName = "wax.progress.name"
 
@@ -96,6 +99,14 @@ package struct FactSourceReference: Hashable, Sendable {
 package enum ByteRange {
     package static func encode(_ range: Range<Int>) -> String {
         "\(range.lowerBound)-\(range.upperBound)"
+    }
+
+    package static func encodeList(_ ranges: [Range<Int>]) -> String {
+        ranges.map(encode).joined(separator: ",")
+    }
+
+    package static func decodeList(_ text: String?) -> [Range<Int>] {
+        (text ?? "").split(separator: ",").compactMap(decode)
     }
 
     package static func decode(_ text: some StringProtocol) -> Range<Int>? {

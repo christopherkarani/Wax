@@ -21,7 +21,7 @@ Do not load this skill at session start or for MCP `remember` / `recall` /
 1. Use `Memory` (public actor) for text memory and retrieval.
 2. Use experimental `PhotoMemory` / `VideoMemory` (`import Wax`) for photo and video RAG on Darwin. Build the embedder with `BuiltInMultimodalEmbeddings.make`.
 3. `MemoryOrchestrator`, `PhotoRAGOrchestrator`, `VideoRAGOrchestrator`, `Wax`, `WaxSession`, and `MiniLMEmbedder` are **package-only internals** — downstream apps cannot import or construct them. Do not generate client code against them.
-4. Structured memory (entities/facts) stays MCP/broker-facing, not a public Swift CRUD API.
+4. Use `remember`, `learn`, `facts`, `entries`, `correct`, `forget` and `user(_:)` on `Memory` for what an app knows about a person. The MCP server's entity and fact graph is separate and has no Swift API.
 5. Import `Wax` to get the re-exported embedding protocols (`EmbeddingProvider`, `BatchEmbeddingProvider`, `EmbeddingIdentity`, `VectorSimilarity`). A custom embedder for a dot-product-trained model declares `let similarity = VectorSimilarity.dotProduct` with `normalize = false`; the default is `.cosine`.
 
 ## Core Workflow
@@ -44,6 +44,34 @@ Do not load this skill at session start or for MCP `remember` / `recall` /
 - The Metal HNSW vector engine activates automatically at 10,000+ vectors; smaller stores use an exact CPU flat index.
 
 ## Examples
+
+What an app remembers about a person:
+
+```swift
+import Wax
+
+let memory = try await Memory(at: url)
+
+// Keep what the person said.
+let said = try await memory.remember("We finally moved. I live in Utrecht now.")
+
+// Keep a fact, linked to their words. The same key replaces the old fact.
+let home = try await memory.learn(
+    "Lives in Utrecht",
+    key: "home city",
+    from: [.init(said, quote: "I live in Utrecht now")]
+)
+
+// Read, fix and delete.
+let facts = try await memory.facts()
+let entries = try await memory.entries(limit: 50)
+try await memory.correct(home, to: "Lives in Utrecht, near the station")
+try await memory.forget(home)
+
+// Another person in the same app.
+let ana = memory.user("ana")
+try await ana.remember("I'm allergic to nuts.")
+```
 
 ```swift
 import Foundation
@@ -145,6 +173,7 @@ func demoPhotoMemory(storeURL: URL, imageURL: URL) async throws {
 - `Memory`: Public facade for ingesting text and searching `RAGContext`.
 - `PhotoMemory` / `VideoMemory`: Experimental public facades for photo and video RAG (Darwin).
 - `BuiltInMultimodalEmbeddings`: Factory for the on-device multimodal embedder used by the photo/video facades.
+- `MemoryID`: Names a memory or fact, the same on every device.
 - `RAGContext`: Retrieval output with items, total token count, and `diagnostics` (requested vs. effective mode).
 - `EmbeddingProvider`: Supplies text embeddings for vector search.
 - `BuiltInEmbeddingProvider`: `.miniLM` / `.arctic` / `.e5` on-device CoreML embedders (iOS 18/macOS 15+).

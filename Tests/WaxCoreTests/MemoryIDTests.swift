@@ -21,6 +21,12 @@ private struct FixedGenerator: RandomNumberGenerator {
     #expect(Set(ids).count == ids.count)
 }
 
+@Test func successorsSortDirectlyAfterTheirID() throws {
+    let id = try #require(MemoryID("017f22e2-79b0-7000-8000-0000000000ff"))
+    #expect(id.successor.description == "017f22e2-79b0-7000-8000-000000000100")
+    #expect(id < id.successor)
+}
+
 @Test func memoryIDClampsDatesOutsideItsRange() {
     var generator = FixedGenerator(value: 0)
     #expect(MemoryID(date: .distantPast, using: &generator).description == "00000000-0000-7000-8000-000000000000")

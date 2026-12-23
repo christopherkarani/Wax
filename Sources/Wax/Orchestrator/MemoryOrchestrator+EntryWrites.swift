@@ -99,6 +99,15 @@ extension MemoryOrchestrator {
         }
     }
 
+    /// A new ID that sorts after every one this store handle made before. Of two facts learned
+    /// in one millisecond, the ID decides which is current, here and on other devices.
+    private func mintMemoryID(atMs nowMs: Int64) -> MemoryID {
+        var id = MemoryID(date: Date(timeIntervalSince1970: Double(nowMs) / 1000))
+        if let last = lastMintedMemoryID, id <= last { id = last.successor }
+        lastMintedMemoryID = id
+        return id
+    }
+
     // MARK: - Facts
 
     private func planBatch(_ batch: EntryBatch, into plan: inout EntryPlan) async throws -> [FactOutcome] {
@@ -137,7 +146,7 @@ extension MemoryOrchestrator {
         let statement = draft.statement.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !statement.isEmpty else { throw Memory.EntryError.emptyText }
         var fact = StoredFact(
-            id: MemoryID(date: Date(timeIntervalSince1970: Double(plan.nowMs) / 1000)),
+            id: mintMemoryID(atMs: plan.nowMs),
             frameId: 0,
             statement: statement,
             key: draft.key.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 },
@@ -357,7 +366,7 @@ extension MemoryOrchestrator {
         }
         guard old.statement != text else { return id }
         var fact = old
-        fact.id = MemoryID(date: Date(timeIntervalSince1970: Double(plan.nowMs) / 1000))
+        fact.id = mintMemoryID(atMs: plan.nowMs)
         fact.statement = text
         fact.author = .person
         fact.writer = EntryMetadata.appWriter
@@ -389,7 +398,7 @@ extension MemoryOrchestrator {
               text != RelativeDateMetadata.originalText(stored, metadata: old.metadata?.entries ?? [:]) else {
             return oldID
         }
-        let id = MemoryID(date: Date(timeIntervalSince1970: Double(plan.nowMs) / 1000))
+        let id = mintMemoryID(atMs: plan.nowMs)
         entries[MemoryID.metadataKey] = id.description
         entries[EntryMetadata.replaces] = oldID.description
         let prepared = resolvesRelativeDates
@@ -427,7 +436,7 @@ extension MemoryOrchestrator {
         for key in [
             MemoryID.metadataKey, contentHashMetadataKey,
             RelativeDateMetadata.observedDayKey, RelativeDateMetadata.insertionsKey,
-            EntryMetadata.replaces,
+            EntryMetadata.replaces, EntryMetadata.redactionsApplied,
         ] {
             entries[key] = nil
         }
@@ -506,6 +515,9 @@ extension MemoryOrchestrator {
                 let id = MemoryID(document: version)
                 var entries = version.metadata?.entries ?? [:]
                 entries[MemoryID.metadataKey] = id.description
+                entries[EntryMetadata.redactionsApplied] = ByteRange.encodeList(
+                    ((index.redactedRanges[id] ?? []) + ranges).sorted { $0.lowerBound < $1.lowerBound }
+                )
                 let frameId = try await appendDocument(
                     text,
                     entries: entries,
@@ -519,7 +531,8 @@ extension MemoryOrchestrator {
                     frameIds: await frames(of: version.id, in: plan),
                     rewritten: Array(frameId..<plan.nextFrameId),
                     deviceOnly: version.isDeviceOnly,
-                    isLive: version.isLive
+                    isLive: version.isLive,
+                    hasClosing: index.closings[id] != nil
                 )
             }
         }

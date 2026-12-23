@@ -52,6 +52,9 @@ package actor MemoryOrchestrator {
     var committedVectorCoverage: CommittedVectorCoverage?
     /// Internal only because of the file split; read it through `currentEntryIndex()`.
     var entryIndex = EntryIndex()
+    /// The newest ID `mintMemoryID(atMs:)` made.
+    /// Internal only because of the file split.
+    var lastMintedMemoryID: MemoryID?
     /// Internal only because of the file split; use only from MemoryOrchestrator's own extensions.
     var isClosed = false
     /// Writes admitted by ``beginWrite()`` that have not finished; `close()` waits for them.

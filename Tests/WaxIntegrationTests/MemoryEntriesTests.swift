@@ -462,6 +462,34 @@ func aQuietUserIsFoundAmongAnothersManyMatches(vectors: Bool) async throws {
     }
 }
 
+@Test func cutWordsStayCutInAVersionHiddenWithoutARecord() async throws {
+    try await TempFiles.withTempFile { url in
+        var store = try await openStore(url)
+        var memory = Memory(orchestrator: store)
+        let old = try await store.remember("Old note. The code is 4321.").frameId
+        let id = try #require(await store.memoryIDs(ofFrames: [old])[old])
+        let fact = try await memory.learn("Code is 4321", from: [.init(id, quote: "code is 4321")])
+        let new = try await store.remember("New note.").frameId
+        try await store.close()
+        let direct = try await Wax.open(at: url)
+        try await direct.supersede(supersededId: old, supersedingId: new)
+        try await direct.commit()
+        try await direct.close()
+        store = try await openStore(url)
+        memory = Memory(orchestrator: store)
+        try await memory.forget(fact)
+        #expect(try await memory.entries().map(\.text) == ["New note."])
+        try await memory.close()
+
+        let wax = try await Wax.open(at: url)
+        let frames = await wax.frameMetas()
+        let rewritten = frames.filter { $0.entry(EntryMetadata.redactionsApplied) != nil }
+        #expect(rewritten.map { $0.entry(EntryMetadata.redactionsApplied) } == ["14-26"])
+        #expect(frames.contains { $0.kind == EntryMetadata.closeKind && $0.entry(EntryMetadata.target) == id.description })
+        try await wax.close()
+    }
+}
+
 // MARK: - Background writers and crashes
 
 private func openStore(_ url: URL) async throws -> MemoryOrchestrator {
@@ -479,10 +507,12 @@ private func draft(_ statement: String, key: String? = nil, from source: MemoryI
         let store = try await openStore(url)
         let progress = EntryBatch.Progress(name: "nightly", data: Data("page 1".utf8))
         let written = try await store.perform(.write(EntryBatch(
-            facts: [draft("Likes tea", key: "drink"), draft("Likes tea", key: "drink"), draft("Likes coffee", key: "drink")],
+            facts: [draft("Likes tea", key: "drink"), draft("Likes tea", key: "drink")]
+                + (0..<20).map { draft("Likes juice \($0)", key: "drink") }
+                + [draft("Likes coffee", key: "drink")],
             progress: progress
         )))
-        #expect(written.count == 3)
+        #expect(written.count == 23)
         #expect(written[0].id == written[1].id)
         #expect(try await store.entryProgress(named: "nightly") == progress.data)
         #expect(try await store.entryProgress(named: "other") == nil)

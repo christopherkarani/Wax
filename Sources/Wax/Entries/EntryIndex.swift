@@ -20,6 +20,8 @@ struct EntryIndex {
     /// Frames of each named user, chunks included.
     private(set) var frameCountByUser: [String: Int] = [:]
     private var frameIdByStoredID: [MemoryID: UInt64] = [:]
+    /// For memories whose words were cut, in the frame of ``frameIdByStoredID``.
+    private var blankByteCountByStoredID: [MemoryID: Int] = [:]
     private var childFrameIds: [UInt64: [UInt64]] = [:]
     /// Versions of one entry, linked both ways between a version and the one it corrects.
     private var linkedVersions: [MemoryID: [MemoryID]] = [:]
@@ -60,7 +62,11 @@ struct EntryIndex {
             framesWithoutStoredID.append(frame.id)
             return
         }
-        // A memory whose words were cut is stored again under its ID; the newest frame counts.
+        // A memory whose words were cut is stored again under its ID. The frame with the most
+        // cuts counts, then the newest: a copy from another device can arrive late and uncut.
+        let blankByteCount = Set(ByteRange.decodeList(entries[EntryMetadata.redactionsApplied]).joined()).count
+        if let known = blankByteCountByStoredID[id], known > blankByteCount { return }
+        if blankByteCount > 0 { blankByteCountByStoredID[id] = blankByteCount }
         frameIdByStoredID[id] = frame.id
         if frame.kind == EntryMetadata.factKind {
             factFrameIds.append(frame.id)

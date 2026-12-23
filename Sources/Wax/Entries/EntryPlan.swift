@@ -93,14 +93,16 @@ struct EntryPlan {
     }
 
     /// Replaces the frames of `target` with `rewritten`, which holds its text with `ranges`
-    /// blanked. A version that was already hidden stays hidden.
+    /// blanked. A version that was already hidden stays hidden. One that was hidden without a
+    /// closing record gets one, or a device that receives the new frame would show it.
     mutating func redact(
         _ target: MemoryID,
         ranges: [Range<Int>],
         frameIds: [UInt64],
         rewritten: [UInt64],
         deviceOnly: Bool,
-        isLive: Bool
+        isLive: Bool,
+        hasClosing: Bool
     ) {
         redactedIDs.insert(target)
         delete(frameIds)
@@ -111,9 +113,12 @@ struct EntryPlan {
                 deviceOnly: deviceOnly,
                 entries: [EntryMetadata.redactedRange: ByteRange.encode(range)]
             )
-            if !isLive, range == ranges.first {
+            if !isLive, hasClosing, range == ranges.first {
                 supersedes += rewritten.map { ($0, record) }
             }
+        }
+        if !isLive, !hasClosing {
+            close(target, frameIds: rewritten, deviceOnly: deviceOnly, endMs: nil, replacement: nil)
         }
     }
 
