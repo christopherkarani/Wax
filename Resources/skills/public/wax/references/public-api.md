@@ -75,7 +75,7 @@ Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if th
 
 ### Memory.Config
 
-`public struct Config: Sendable` with `enableTextSearch` (true), `enableVectorSearch` (true), `enableStructuredMemory` (false), `enableAccessStatsScoring` (true), `enableAsyncEnrichment` (false), `ingestConcurrency` (1), `ingestBatchSize` (32), `requireOnDeviceProviders` (true), `embedding` (`.automatic`), `reranking` (`.automatic`), `resolvesRelativeDates` (true), `fileProtection` (`.completeUntilFirstUserAuthentication`), `fileLocking` (`.automatic`); `public static let .default`. `enableAccessStatsScoring` applies a bounded rank offset from stored access stats. Search and recall are non-mutating; stats accrue from explicit get/promote (`memory_get` / `memory_promote`). Access stats persist as a system frame, not a user-visible content frame.
+`public struct Config: Sendable` with `enableTextSearch` (true), `enableVectorSearch` (true), `enableStructuredMemory` (false), `enableAccessStatsScoring` (true), `enableAsyncEnrichment` (false), `ingestConcurrency` (1), `ingestBatchSize` (32), `requireOnDeviceProviders` (true), `embedding` (`.automatic`), `reranking` (`.automatic`), `resolvesRelativeDates` (true), `fileProtection` (`.completeUntilFirstUserAuthentication`), `fileLocking` (`.automatic`), `sync` (`.off`); `public static let .default`. `enableAccessStatsScoring` applies a bounded rank offset from stored access stats. Search and recall are non-mutating; stats accrue from explicit get/promote (`memory_get` / `memory_promote`). Access stats persist as a system frame, not a user-visible content frame.
 
 ### Locked and suspended iPhones
 
@@ -91,6 +91,23 @@ Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if th
 - `.whileInUse(idle: Duration = .seconds(1))` commits and releases it `idle` after the last call, and reopens on the next one, so an app, its widgets and its App Intents can take turns on one store. iOS terminates an app suspended while it holds a lock on an app group file (`0xdead10cc`); this mode asks iOS for time to release it first. If a reopen fails, `stats()` reports 0 frames and `embeddingStatus` `.unavailable` with the reason. A single call that outlasts the background time iOS grants (such as a large `importDocuments`) can still be suspended while it holds the lock.
 
 `FrameStore`, `PhotoMemory` and `VideoMemory` do not take these options: they use `.complete` and hold the lock until `close()`.
+
+### Syncing a person's devices
+
+`config.sync: Memory.SyncDestination` keeps a store the same on every device of one person. Off by default.
+
+- `.off` keeps the store on this device.
+- `.iCloud(container: String? = nil, name: String = "wax-memory")` syncs through the person's own iCloud account (iOS 17, macOS 14). `container` is one of the app's CloudKit containers, `nil` its default one. Stores with the same `name` share their memories.
+
+The app target needs the iCloud capability with CloudKit, Push Notifications, and on iOS the "Remote notifications" background mode. Without the CloudKit entitlement iOS stops the app when the store opens. Turn sync on in the app and not in its widgets or extensions.
+
+Devices can edit offline and sync in any order. They end up with the same memories, facts, corrections and forgets, and nothing that was forgotten on one device comes back from another. When two devices correct the same memory while apart, both corrections stay. Forgetting deletes the text from iCloud and leaves only its ID, so other devices forget it too. Contents are stored in CloudKit's encrypted fields.
+
+Memories saved with `keepOnDevice: true`, and facts learned from them, are never sent.
+
+- `syncStatus: Memory.SyncStatus { get async }` and `syncStatusUpdates() async -> AsyncStream<Memory.SyncStatus>` say what sync is doing: `off`, `starting`, `syncing`, `upToDate`, `waiting(reason: String)`, `signedOut`, `iCloudFull`, `accountChanged`, `removedFromICloud`. Memories work the same whatever it says.
+- `syncNow() async throws` fetches and sends at once, for a refresh the person asks for. Sync runs by itself otherwise.
+- `syncWithCurrentAccount() async throws` continues after `accountChanged` or `removedFromICloud`. Until it is called, one person's memories never move to another account. It sends the whole store to the account signed in now, so ask first.
 
 ### Memory.EmbeddingSource
 

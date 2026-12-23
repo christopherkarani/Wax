@@ -473,3 +473,15 @@ func docsPaste_factsAndUsers(storeURL: URL) async throws -> (facts: Int, entries
         #expect(result.remaining == ["We finally moved. ."])
     }
 }
+
+@Test
+func docsPasteSyncIsOffUnlessTurnedOn() async throws {
+    #expect(Memory.Config.default.sync == Memory.SyncDestination.off)
+    try await TempFiles.withTempFile { url in
+        let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
+        #expect(await memory.syncStatus == Memory.SyncStatus.off)
+        for await status in await memory.syncStatusUpdates() { #expect(status == .off) }
+        try await memory.syncNow()
+        try await memory.close()
+    }
+}
