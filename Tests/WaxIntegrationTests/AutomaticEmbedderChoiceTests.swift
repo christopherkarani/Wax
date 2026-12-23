@@ -6,7 +6,8 @@ import WaxTestSupport
 import WaxVectorSearch
 
 /// `Memory.Config.embedding = .automatic` gives a new store e5 and keeps an existing store on
-/// the built-in that wrote it, so the e5 default never strands a MiniLM store.
+/// the built-in that wrote it, so the e5 default never strands a MiniLM store. A build without
+/// MiniLM gives its stores to e5, which re-embeds them.
 private enum Identities {
     static func wax(_ model: String) -> EmbeddingIdentity {
         EmbeddingIdentity(provider: "Wax", model: model, dimensions: 384, normalized: true)
@@ -15,7 +16,7 @@ private enum Identities {
     static let miniLM = wax("MiniLMAll-mean")
     static let e5 = wax("E5SmallV2-prefixed")
     static let arctic = wax("ArcticEmbedS")
-    static let defaultBuild: [BuiltInEmbeddingProvider: EmbeddingIdentity] = [.miniLM: miniLM, .e5: e5]
+    static let withMiniLM: [BuiltInEmbeddingProvider: EmbeddingIdentity] = [.miniLM: miniLM, .e5: e5]
 
     static func binding(_ identity: EmbeddingIdentity) -> MemoryBinding {
         MemoryBindingCompatibility.binding(from: identity)
@@ -27,7 +28,7 @@ private enum Identities {
         binding: nil,
         storeHasVectors: false,
         newStore: .e5,
-        available: Identities.defaultBuild
+        available: Identities.withMiniLM
     )
     #expect(choice == .e5)
 }
@@ -37,7 +38,7 @@ private enum Identities {
         binding: Identities.binding(Identities.miniLM),
         storeHasVectors: true,
         newStore: .e5,
-        available: Identities.defaultBuild
+        available: Identities.withMiniLM
     )
     #expect(choice == .miniLM)
 }
@@ -49,7 +50,7 @@ private enum Identities {
         binding: Identities.binding(Identities.wax("MiniLMAll")),
         storeHasVectors: true,
         newStore: .e5,
-        available: Identities.defaultBuild
+        available: Identities.withMiniLM
     )
     #expect(choice == .miniLM)
 }
@@ -59,13 +60,13 @@ private enum Identities {
         binding: Identities.binding(Identities.e5),
         storeHasVectors: true,
         newStore: .e5,
-        available: Identities.defaultBuild
+        available: Identities.withMiniLM
     )
     #expect(choice == .e5)
 }
 
 @Test func automaticKeepsAnArcticStoreOnArcticWhenTheBuildHasIt() {
-    var available = Identities.defaultBuild
+    var available = Identities.withMiniLM
     available[.arctic] = Identities.arctic
     let choice = AutomaticEmbedderChoice.provider(
         binding: Identities.binding(Identities.arctic),
@@ -82,20 +83,55 @@ private enum Identities {
         binding: nil,
         storeHasVectors: true,
         newStore: .e5,
-        available: Identities.defaultBuild
+        available: Identities.withMiniLM
     )
     #expect(choice == .miniLM)
 }
 
-@Test func automaticNeverPairsUnboundVectorsWithE5() {
-    // A build without MiniLM must report the store unavailable, not attach e5 to MiniLM vectors.
-    let choice = AutomaticEmbedderChoice.provider(
-        binding: nil,
-        storeHasVectors: true,
-        newStore: .e5,
-        available: [.e5: Identities.e5]
+@Test func aBuildWithoutMiniLMGivesItsStoresToE5() {
+    // Bound to either MiniLM revision, or written before bindings.
+    let bindings: [MemoryBinding?] = [
+        Identities.binding(Identities.miniLM),
+        Identities.binding(Identities.wax("MiniLMAll")),
+        nil,
+    ]
+    for binding in bindings {
+        let choice = AutomaticEmbedderChoice.provider(
+            binding: binding,
+            storeHasVectors: true,
+            newStore: .e5,
+            available: [.arctic: Identities.arctic, .e5: Identities.e5]
+        )
+        #expect(choice == .e5)
+    }
+}
+
+@Test func onlyABuildWithoutMiniLMLetsE5ReplaceItsVectors() {
+    let bound = Identities.binding(Identities.miniLM)
+    let without = MemoryBindingCompatibility.verdict(
+        binding: bound, storeHasVectors: true, identity: Identities.e5, buildIncludesMiniLM: false
     )
-    #expect(choice == .miniLM)
+    guard case .needsReembed = without else {
+        Issue.record("expected a re-embed, got \(without)")
+        return
+    }
+    let with = MemoryBindingCompatibility.verdict(
+        binding: bound, storeHasVectors: true, identity: Identities.e5, buildIncludesMiniLM: true
+    )
+    guard case .incompatible = with else {
+        Issue.record("expected a refusal, got \(with)")
+        return
+    }
+    // Another vendor's vectors, or Arctic's, are never replaced.
+    for other in [Identities.arctic, EmbeddingIdentity(provider: "Acme", model: "MiniLMAll-mean", dimensions: 384, normalized: true)] {
+        let verdict = MemoryBindingCompatibility.verdict(
+            binding: Identities.binding(other), storeHasVectors: true, identity: Identities.e5, buildIncludesMiniLM: false
+        )
+        guard case .incompatible = verdict else {
+            Issue.record("expected a refusal, got \(verdict)")
+            return
+        }
+    }
 }
 
 @Test func automaticGivesAStoreBoundToACustomEmbedderTheDefault() {
@@ -105,15 +141,15 @@ private enum Identities {
         binding: Identities.binding(custom),
         storeHasVectors: true,
         newStore: .e5,
-        available: Identities.defaultBuild
+        available: Identities.withMiniLM
     )
     #expect(choice == .e5)
 }
 
-@Test func automaticChoosesMiniLMWhenNoBuiltInIsAvailable() {
-    // Linux and older OS versions: MiniLM's compile reports unavailable, as before.
+@Test func automaticFollowsTheBuildWhenNoBuiltInIsAvailable() {
+    // Linux and older OS versions: its compile reports unavailable.
     let choice = AutomaticEmbedderChoice.provider(binding: nil, storeHasVectors: false, newStore: .e5, available: [:])
-    #expect(choice == .miniLM)
+    #expect(choice == (MemoryBindingCompatibility.buildIncludesMiniLM ? .miniLM : .e5))
 }
 
 @Test func automaticFallsBackToMiniLMWhenTheBuildHasNoE5() {

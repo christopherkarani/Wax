@@ -58,8 +58,10 @@ perl -pi -e 's/^WAX_PLUGIN_VERSION="[^"]+"$/WAX_PLUGIN_VERSION="'"$RELEASE_VERSI
 # release-waxmcp.yml creates next to `waxmcp-v<version>`.
 for doc in "$ROOT/README.md" "$ROOT"/Resources/locales/README.*.md \
   "$ROOT/Sources/Wax/Wax.docc/Articles/GettingStarted.md" \
-  "$ROOT/Resources/website/docs/ios/getting-started.md"; do
+  "$ROOT/Resources/website/docs/ios/getting-started.md" "$ROOT/Resources/skills/public/wax/SKILL.md"; do
   perl -pi -e 's|(christopherkarani/Wax\.git", from: ")[^"]+"|${1}'"$RELEASE_VERSION"'"|' "$doc"
 done
+perl -pi -e 's|(minimumVersion = )[0-9.]+;|${1}'"$RELEASE_VERSION"';|' \
+  "$ROOT/Resources/skills/public/wax/references/xcode-project.md"
 
 echo "$RELEASE_VERSION"

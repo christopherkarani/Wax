@@ -190,7 +190,7 @@ final class DemoSearchModel {
         var config = Memory.Config.default
         config.enableTextSearch = true
         config.enableVectorSearch = enableVector
-        config.embedding = enableVector ? .builtIn(.miniLM) : .automatic
+        config.embedding = enableVector ? .builtIn(.e5) : .automatic
         config.requireOnDeviceProviders = enableVector
         let opened = try await Memory(at: mode.storeURL(), config: config)
         textStores[mode] = opened
@@ -199,7 +199,7 @@ final class DemoSearchModel {
 
     private func openPhotos() async throws -> PhotoMemory {
         if let photos { return photos }
-        let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+        let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
         let opened = try await PhotoMemory(
             at: DemoMode.photos.storeURL(),
             embedder: embedder,
@@ -212,7 +212,7 @@ final class DemoSearchModel {
     private func openVideos() async throws -> VideoMemory {
         if let videos { return videos }
         let corpus = try resolvedCorpus()
-        let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+        let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
         let opened = try await VideoMemory(
             at: DemoMode.videos.storeURL(),
             embedder: embedder,

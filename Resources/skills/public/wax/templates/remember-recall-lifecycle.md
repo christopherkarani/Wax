@@ -3,7 +3,6 @@ Goal: Ingest content, retrieve context, then persist and close.
 
 Placeholders:
 - <STORE_URL>
-- <EMBEDDER_TYPE>
 - <CONTENT>
 - <QUERY>
 - <METADATA>
@@ -20,10 +19,7 @@ import Foundation
 import Wax
 
 let storeURL = <STORE_URL>
-let memory = try await Memory(
-    at: storeURL,
-    embedding: <EMBEDDER_TYPE>()
-)
+let memory = try await Memory(at: storeURL)
 
 try await memory.save(
     <CONTENT>,
