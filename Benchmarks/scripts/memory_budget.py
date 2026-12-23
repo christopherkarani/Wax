@@ -165,7 +165,7 @@ class Pruner:
         if self.provence:
             from transformers import ModernBertConfig, ModernBertForSequenceClassification
 
-            raw = json.load(open(f"{path}/config.json"))
+            raw = json.load(open(f"{path}/config.json"))["base_model_config"]
             raw = {key: value for key, value in raw.items() if key not in ("auto_map", "architectures", "model_type")}
             raw["num_labels"] = 1
             config = ModernBertConfig(**raw)
@@ -344,12 +344,30 @@ def order_docs(row: dict, scores: dict, order: str, rrf_k: int) -> list:
 
 
 def pack(row: dict, scores: dict, args: argparse.Namespace) -> tuple:
+    """The fullest context that fits the budget. Selection estimates each turn's cost slightly
+    high, so the room left over is offered again; the rendered prompt is what gets measured."""
+    system, build = prompt_parts(row)
+    overhead = len(system) if system and args.count_system else 0
+    limit, best = args.budget * 4, None
+    for _ in range(4):
+        kept = select(row, scores, args, len(build("")) + overhead, limit)
+        prompt = build(render(row, kept))
+        spare = args.budget * 4 - len(prompt) - overhead
+        if spare < 0:
+            break
+        best = (kept, prompt, system, (len(prompt) + overhead) / 4)
+        if spare < 40:
+            break
+        limit += spare
+    if best is None:
+        raise SystemExit(f"{row['qid']}: does not fit the budget of {args.budget} tokens")
+    return best
+
+
+def select(row: dict, scores: dict, args: argparse.Namespace, size: int, limit: int) -> dict:
     """Adds turns in rank order, each cut to its sentences at or above the threshold, while the
     whole prompt fits. The first `--whole` turns stay whole and every turn keeps its best sentence
     if that reaches `--floor`. Leftover room goes to the dropped sentences of the turns kept."""
-    system, build = prompt_parts(row)
-    limit = args.budget * 4
-    size = len(build("")) + (len(system) if system and args.count_system else 0)
     kept, groups = {}, set()
 
     def cost(doc: dict, indices: list) -> int:
@@ -394,11 +412,7 @@ def pack(row: dict, scores: dict, args: argparse.Namespace) -> tuple:
                 if index not in kept[doc["id"]] and size + extra <= limit:
                     kept[doc["id"]].add(index)
                     size += extra
-    prompt = build(render(row, kept))
-    tokens = (len(prompt) + (len(system) if system and args.count_system else 0)) / 4
-    if tokens > args.budget:
-        raise SystemExit(f"{row['qid']}: {tokens} tokens over the budget of {args.budget}")
-    return kept, prompt, system, tokens
+    return kept
 
 
 def content_words(text: str) -> set:
