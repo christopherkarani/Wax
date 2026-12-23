@@ -307,7 +307,8 @@ MERGE_SYSTEM = (
     "and add the date it was said: (last week, said 9 June 2022).\n"
     "- At most 8 facts and 300 characters in a line. Split a bigger topic.\n"
     "- Leave out facts that only thank, praise or greet. Use each other fact at least once.\n"
-    "- Never add anything that is not in the facts.\n"
+    "- List a number only if the line has what that fact says. Every line stands alone: never point to another line.\n"
+    "- Never add anything that is not in the facts, and never join two events into one.\n"
     "Reply with only the lines."
 )
 
