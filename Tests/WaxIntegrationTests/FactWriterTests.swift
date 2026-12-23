@@ -9,15 +9,22 @@ import WaxTestSupport
 private final class ScriptedModel: FactModel {
     let name = "scripted"
     private let answer: @Sendable (_ messages: [String], _ call: Int) throws -> String
+    private let revision: @Sendable (_ prompt: String) -> String
     private let calls = Mutex<[String]>([])
 
-    init(_ answer: @escaping @Sendable (_ messages: [String], _ call: Int) throws -> String) {
+    init(
+        revision: @escaping @Sendable (_ prompt: String) -> String = { _ in "KEEP" },
+        _ answer: @escaping @Sendable (_ messages: [String], _ call: Int) throws -> String
+    ) {
+        self.revision = revision
         self.answer = answer
     }
 
+    /// The prompts about chats.
     var prompts: [String] { calls.withLock { $0 } }
 
     func reply(instructions: String, prompt: String) async throws -> String {
+        if instructions == FactRevision.instructions { return revision(prompt) }
         let call = calls.withLock { $0.append(prompt); return $0.count }
         let new = prompt.components(separatedBy: "New messages:\n").last ?? ""
         return try answer(new.split(separator: "\n").filter { $0.hasPrefix("[") }.map(String.init), call)
@@ -192,4 +199,47 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
             try await reopened.close()
         }
     }
+}
+
+@Test func aFactThatEndedIsClosedAndARepeatedOneGainsASource() async throws {
+    try await TempFiles.withTempFile { url in
+        let store = try await openStore(url)
+        let memory = Memory(orchestrator: store)
+        let lisbon = try await memory.remember("My home is in Lisbon")
+        try await Task.sleep(for: .milliseconds(5))
+        let again = try await memory.remember("Lisbon has been my home for years")
+        try await Task.sleep(for: .milliseconds(5))
+        let utrecht = try await memory.remember("My home is in Utrecht now")
+        let model = ScriptedModel(revision: { prompt in
+            let old = prompt.components(separatedBy: "OLD:\n").last?.split(separator: "\n") ?? []
+            guard let line = old.firstIndex(where: { $0.contains("Lisbon") }) else { return "KEEP" }
+            return "\(prompt.hasPrefix("NEW: User has a home in Utrecht") ? "ENDED" : "SAME") \(line + 1)"
+        }, { messages, _ in
+            let text = messages.joined()
+            if text.contains("Utrecht") { return "1 | home is in Utrecht | User has a home in Utrecht." }
+            if text.contains("years") { return "1 | been my home for years | User calls Lisbon home." }
+            return "1 | home is in Lisbon | User has a home in Lisbon."
+        })
+        let report = try await writer(store, model, messages: 1).run()
+        #expect(report.ended == 1)
+        #expect(try await memory.facts().map(\.text) == ["User has a home in Utrecht."])
+        let ended = try await memory.facts(includeOutdated: true)
+            .filter { $0.text.contains("Lisbon") && $0.sources.map(\.id) == [lisbon, again] }
+        #expect(ended.count == 1)
+        let entries = try await memory.entries()
+        #expect(ended.first?.validTo == entries.first { $0.id == utrecht }?.savedAt)
+        #expect(Set(entries.map(\.id)) == [lisbon, again, utrecht])
+        try await memory.close()
+    }
+}
+
+@Test func onlyAClearVerdictChangesAFact() {
+    func verdict(_ reply: String) -> FactRevision.Verdict { FactRevision.verdict(in: reply, oldCount: 3) }
+    #expect(verdict("SAME 2") == .same(1))
+    #expect(verdict("ENDED 1, 3 - they moved in 2023") == .ended([0, 2]))
+    #expect(verdict("KEEP") == .keep)
+    #expect(verdict("ENDED") == .keep)
+    #expect(verdict("ENDED 4") == .keep)
+    #expect(verdict("Old fact 2 ENDED") == .keep)
+    #expect(verdict("") == .keep)
 }

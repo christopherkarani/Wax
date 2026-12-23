@@ -12,6 +12,8 @@ package struct FactWriter: Sendable {
         package var written = 0
         /// Facts the store already had.
         package var known = 0
+        /// Facts that a new one ended.
+        package var ended = 0
         /// Facts that could not be traced to the chat.
         package var rejected = 0
         /// Windows the model would not answer about.
@@ -29,6 +31,8 @@ package struct FactWriter: Sendable {
     static let progressName = "facts"
     /// Memories loaded at a time.
     private static let pageSize = 100
+    /// Similar facts the model compares a new one with.
+    private static let comparedFacts = 4
 
     private let lease: StoreLease
     private let model: any FactModel
@@ -103,20 +107,59 @@ package struct FactWriter: Sendable {
                 report.refused += 1
             }
         }
+        var closings: [EntryBatch.Closing] = []
+        for index in facts.indices {
+            closings += try await revise(&facts[index], from: window)
+        }
         try Task.checkCancellation()
         guard let last = window.messages.last else { return }
         let batch = EntryBatch(
             facts: facts,
+            closings: closings,
             progress: .init(name: Self.progressName, data: try JSONEncoder().encode(Place(last)))
         )
         let outcomes = try await lease.use { try await $0.perform(.write(batch)) }
         report.windows += 1
+        report.ended += closings.count
         for outcome in outcomes {
             switch outcome {
             case .written: report.written += 1
             case .existing, .keptPersonsFact: report.known += 1
             case .sourcesForgotten: report.rejected += 1
             }
+        }
+    }
+
+    /// Words a repeated fact as the store has it, so that the two merge, and returns the
+    /// facts that `draft` ended.
+    private func revise(_ draft: inout FactDraft, from window: FactWindow) async throws -> [EntryBatch.Closing] {
+        let old = try await lease.use { [draft] in
+            try await $0.similarFacts(to: draft.statement, user: draft.user, limit: Self.comparedFacts)
+        }
+        guard !old.isEmpty, !old.contains(where: { $0.statement == draft.statement }) else { return [] }
+        let reply: String
+        do {
+            reply = try await model.reply(
+                instructions: FactRevision.instructions,
+                prompt: FactRevision.prompt(new: draft.statement, old: old.map(\.statement))
+            )
+        } catch is FactModelRefusal {
+            return []
+        }
+        switch FactRevision.verdict(in: reply, oldCount: old.count) {
+        case .keep:
+            return []
+        case .same(let index):
+            draft.statement = old[index].statement
+            draft.key = old[index].key
+            return []
+        case .ended(let indexes):
+            let sources = Set(draft.sources.map(\.id))
+            guard let saidMs = window.messages.first(where: { sources.contains($0.id) })?.savedAtMs else { return [] }
+            // A person's own words stay, and an old chat cannot end a newer fact.
+            return Set(indexes).map { old[$0] }
+                .filter { $0.author != .person && $0.validFromMs < saidMs }
+                .map { .init(id: $0.id, endMs: saidMs) }
         }
     }
 
