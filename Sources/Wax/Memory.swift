@@ -1,4 +1,5 @@
 import Foundation
+import WaxCore
 
 /// Intuitive high-level facade for Wax memory operations.
 public actor Memory {
