@@ -68,11 +68,11 @@ import Testing
         let tokenizers: [(String) -> Int] = [
             { $0.count }, { $0.utf8.count }, { ($0.count + 3) / 4 }, { $0.split(separator: " ").count * 3 },
         ]
-        for _ in 0..<400 {
+        for round in 0..<600 {
             let candidates = (0..<Int.random(in: 1...30, using: &random)).map { id in
                 let text = (0..<Int.random(in: 1...80, using: &random)).map { _ in words.randomElement(using: &random)! }
                 let sentences = SentenceSplitter.sentences(in: text.joined(separator: " "))
-                let isScored = Bool.random(using: &random)
+                let isScored = round % 3 > 0 || Bool.random(using: &random)
                 return Candidate(
                     id: UInt64(id),
                     sentences: sentences,
@@ -84,7 +84,7 @@ import Testing
             }
             let budget = Int.random(in: 1...2_500, using: &random)
             let count = tokenizers.randomElement(using: &random)!
-            let packed = await ContextPacker(budget: budget, wholeCount: Int.random(in: 0...3, using: &random))
+            let packed = await ContextPacker(budget: budget, density: Double.random(in: 0...1, using: &random))
                 .pack(candidates) { count($0) }
             if let packed {
                 #expect(count(packed.text) <= budget)
