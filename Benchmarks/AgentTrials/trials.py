@@ -73,6 +73,9 @@ def run_trials(args) -> None:
                 skills = ".claude/skills" if args.agent == "claude" else ".agents/skills"
                 shutil.copytree(args.guide, workspace / skills / "wax")
             subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+            # Claude Code tells the agent the git user's name, and the owner's leads to the Wax repository.
+            for key, value in [("user.name", "Developer"), ("user.email", "developer@example.com")]:
+                subprocess.run(["git", "config", key, value], cwd=workspace, check=True)
             record = run_agent(args, prompt, workspace, trial, Path(scratch) / "home")
             shutil.copytree(workspace, trial / "ChatApp", ignore=shutil.ignore_patterns(".git"))
         if record["exit"] not in (0, "timeout"):
