@@ -16,6 +16,8 @@ actor RemoteSync {
         var codecVersion = SyncRecord.codecVersion
         /// The account the server's records belong to.
         var account: String?
+        /// The person deleted the server's records, so nothing is sent until they say so.
+        var isStoppedByDeletion: Bool?
         /// The transport's own state, such as how far it has fetched.
         var transportState: Data?
     }
@@ -58,12 +60,14 @@ actor RemoteSync {
             SyncRecordName(rawValue: name).map { !ledger.contains($0) } ?? false
         }
         let canReadMore = !saved.unreadable.isEmpty && saved.codecVersion < SyncRecord.codecVersion
-        if isMissingRecords || canReadMore { try restart() }
+        if isMissingRecords || canReadMore {
+            try restart(stoppedByDeletion: saved.isStoppedByDeletion == true)
+        }
     }
 
     /// Forgets what the server has, so everything is fetched and compared again.
-    func restart() throws {
-        progress = Progress(account: progress.account)
+    func restart(stoppedByDeletion: Bool = false) throws {
+        progress = Progress(account: progress.account, isStoppedByDeletion: stoppedByDeletion ? true : nil)
         try persist()
     }
 

@@ -31,6 +31,8 @@ actor CloudKitSync: CKSyncEngineDelegate {
     private var inFlight: [CKRecord.ID: RemoteSync.Payload] = [:]
     private var assetFiles: [CKRecord.ID: URL] = [:]
     private var watcher: Task<Void, Never>?
+    private var accountWatcher: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
     private var isStopped = false
 
     init(containerIdentifier: String?, zoneName: String, remote: RemoteSync) {
@@ -57,6 +59,31 @@ actor CloudKitSync: CKSyncEngineDelegate {
                 await self.storeDidChange()
             }
         }
+        accountWatcher = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged).map({ _ in }) {
+                await self?.accountDidChange()
+            }
+        }
+    }
+
+    /// Someone signed in while nothing was syncing. A running engine reports this itself.
+    private func accountDidChange() async {
+        guard engine == nil else { return }
+        do {
+            try await connect(adoptingAccount: false)
+        } catch {
+            set(Self.status(for: error))
+        }
+    }
+
+    /// Connects again in a minute, for a failure that passes without a change to the store.
+    private func retryLater() {
+        retry?.cancel()
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard !Task.isCancelled else { return }
+            await self?.storeDidChange()
+        }
     }
 
     private func open() async {
@@ -65,13 +92,16 @@ actor CloudKitSync: CKSyncEngineDelegate {
             try await connect(adoptingAccount: false)
         } catch {
             set(Self.status(for: error))
+            retryLater()
         }
     }
 
     func stop() {
         isStopped = true
-        watcher?.cancel()
+        for task in [watcher, accountWatcher, retry] { task?.cancel() }
         watcher = nil
+        accountWatcher = nil
+        retry = nil
         engine = nil
         removeAssetFiles(for: Array(assetFiles.keys))
         for observer in statusObservers.values { observer.finish() }
@@ -126,13 +156,15 @@ actor CloudKitSync: CKSyncEngineDelegate {
 
     private func connect(adoptingAccount: Bool) async throws {
         guard !isStopped else { return }
+        guard await remote.progress.isStoppedByDeletion != true else { return set(.removedFromICloud) }
         switch try await container.accountStatus() {
         case .available:
             break
         case .noAccount, .restricted:
             return set(.signedOut)
         default:
-            return set(.waiting(reason: "iCloud is temporarily unavailable"))
+            set(.waiting(reason: "iCloud is temporarily unavailable"))
+            return retryLater()
         }
         let account = try await container.userRecordID().recordName
         let known = await remote.progress.account
@@ -145,6 +177,8 @@ actor CloudKitSync: CKSyncEngineDelegate {
         }
         // Another call may have connected while this one waited.
         guard !isStopped, engine == nil else { return }
+        serverCopies = [:]
+        inFlight = [:]
         let engine = CKSyncEngine(CKSyncEngine.Configuration(
             database: container.privateCloudDatabase,
             stateSerialization: state,
@@ -298,7 +332,7 @@ actor CloudKitSync: CKSyncEngineDelegate {
         default:
             // Someone removed the app's data from iCloud. Sending it back would undo that.
             engine = nil
-            try await remote.restart()
+            try await remote.restart(stoppedByDeletion: true)
             set(.removedFromICloud)
         }
     }
@@ -370,6 +404,7 @@ actor CloudKitSync: CKSyncEngineDelegate {
         do {
             try await remote.restart()
             set(.waiting(reason: "A change from iCloud could not be saved; fetching it again"))
+            retryLater()
         } catch {
             set(Self.status(for: error))
         }

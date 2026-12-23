@@ -173,6 +173,46 @@ private func entry(_ id: UUID, _ text: String, _ metadata: [String: String] = [:
         }
     }
 
+    /// Through the calls apps make, with every kind of change to a memory kept on the device.
+    @Test func keepOnDeviceHoldsForFactsCorrectionsAndForgetting() async throws {
+        try await withFolder { folder in
+            let server = FlakyServer()
+            let phone = try await Device(folder: folder.appendingPathComponent("phone"))
+            let memory = Memory(orchestrator: phone.memory)
+            let shared = try await memory.remember("Lives in Utrecht")
+            let diagnosis = try await memory.remember("Secret: allergic to penicillin", keepOnDevice: true)
+            let appointment = try await memory.remember("Secret: dentist on Monday", keepOnDevice: true)
+            try await settle([phone], server)
+            let fact = try await memory.learn("Secret allergy", key: "allergy", from: [Memory.Source(diagnosis)])
+            try await settle([phone], server)
+            _ = try await memory.correct(diagnosis, to: "Secret: allergic to amoxicillin")
+            _ = try await memory.learn("Secret allergy to amoxicillin", key: "allergy", from: [Memory.Source(diagnosis)])
+            try await memory.forget(appointment)
+            try await settle([phone], server)
+
+            let rows = await server.rows
+            #expect(rows.compactMap { $0.value.bytes == nil ? nil : $0.key } == ["entry-\(shared)"])
+            for (name, row) in rows {
+                for id in [diagnosis, appointment, fact] { #expect(!name.contains(id.description)) }
+                #expect(row.bytes.map { String(decoding: $0, as: UTF8.self).contains("Secret") } != true)
+            }
+        }
+    }
+
+    @Test func recordsDeletedByThePersonStayDeletedAfterAReopen() async throws {
+        try await withFolder { folder in
+            let phone = try await Device(folder: folder.appendingPathComponent("phone"))
+            try await phone.sync.adopt(account: "one")
+            try await phone.sync.restart(stoppedByDeletion: true)
+            try await phone.sync.load()
+            #expect(await phone.sync.progress.isStoppedByDeletion == true)
+            #expect(await phone.sync.progress.account == "one")
+            try await phone.sync.restart()
+            try await phone.sync.load()
+            #expect(await phone.sync.progress.isStoppedByDeletion == nil)
+        }
+    }
+
     @Test func aStoreRestoredFromAnOlderCopyFetchesWhatItLost() async throws {
         try await withFolder { folder in
             let server = FlakyServer()
