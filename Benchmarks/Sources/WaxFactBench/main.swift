@@ -1,6 +1,6 @@
 import Foundation
 
-// wax-fact-bench --input windows.jsonl --output facts.raw.jsonl [--limit N] [--reply guided|text|auto]
+// wax-fact-bench --input windows.jsonl --output facts.raw.jsonl [--limit N] [--reply guided|text|auto|plain]
 //
 // Asks Apple's on-device model for the facts in each window that scripts/locomo_facts.py
 // wrote, one JSON line per window. Windows already in the output without an error are
@@ -8,7 +8,8 @@ import Foundation
 //
 // The permissive guardrails only cover plain string replies, so guided generation still refuses
 // some harmless chats. `--reply text` asks for lines instead; `auto` (default) tries guided
-// generation and falls back to lines when that fails.
+// generation and falls back to lines when that fails. `plain` sends each prompt as it is, for
+// other questions than writing facts, such as `locomo_facts.py verify`.
 
 #if canImport(FoundationModels) && compiler(>=6.4)
 import FoundationModels
@@ -61,7 +62,9 @@ let linesFormat = """
 
     Write one line per fact and nothing else, in this form:
     message number | exact words from that message | fact
-    Write NONE if there are no facts.
+    For example, if message 3 is "Ana: I adopted a cat yesterday!", write:
+    3 | I adopted a cat yesterday! | Ana adopted a cat yesterday.
+    Every line needs all three parts. Write NONE if there are no facts.
     """
 
 func option(_ name: String) -> String? {
@@ -79,12 +82,12 @@ func lines<T: Decodable>(_ type: T.Type, at path: String) throws -> [T] {
 @available(macOS 27.0, *)
 func run() async throws {
     guard let input = option("input"), let output = option("output") else {
-        print("usage: wax-fact-bench --input windows.jsonl --output facts.raw.jsonl [--limit N] [--reply guided|text|auto]")
+        print("usage: wax-fact-bench --input windows.jsonl --output facts.raw.jsonl [--limit N] [--reply guided|text|auto|plain]")
         exit(2)
     }
     let reply = option("reply") ?? "auto"
-    guard ["guided", "text", "auto"].contains(reply) else {
-        print("--reply must be guided, text or auto")
+    guard ["guided", "text", "auto", "plain"].contains(reply) else {
+        print("--reply must be guided, text, auto or plain")
         exit(2)
     }
     let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
@@ -109,7 +112,7 @@ func run() async throws {
         let started = Date()
         do {
             do {
-                guard reply != "text" else { throw LinesWanted() }
+                guard reply != "text", reply != "plain" else { throw LinesWanted() }
                 let session = LanguageModelSession(model: model, instructions: window.system)
                 let facts = try await session.respond(
                     to: window.prompt,
@@ -118,9 +121,9 @@ func run() async throws {
                 ).content.facts
                 row.facts = facts.map { .init(message: $0.message, quote: $0.quote, fact: $0.fact) }
             } catch where reply != "guided" {
-                let session = LanguageModelSession(model: model, instructions: window.system + linesFormat)
+                let session = LanguageModelSession(model: model, instructions: window.system)
                 row.response = try await session.respond(
-                    to: window.prompt,
+                    to: reply == "plain" ? window.prompt : window.prompt + linesFormat,
                     options: GenerationOptions(sampling: .greedy)
                 ).content
             }

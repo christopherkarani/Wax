@@ -6,7 +6,7 @@ import Foundation
 /// to string replies, and the default ones refuse harmless chats about health or identity.
 enum FactPrompt {
     /// Part of the writer name stored with each fact. Raise it when the wording changes.
-    static let version = 1
+    static let version = 2
 
     static let instructions = """
         You turn a chat into short facts for a memory. Write down only what a speaker says about \
@@ -20,10 +20,15 @@ enum FactPrompt {
         - If a message only asks, greets, thanks or praises, write nothing for it.
         - Never guess. If the chat does not say it, leave it out.
         - One fact per detail. Do not repeat a fact.
+        """
 
+    /// Ends the prompt: Apple's model ignores a reply format that is only in the instructions.
+    private static let format = """
         Write one line per fact and nothing else, in this form:
         message number | exact words from that message | fact
-        Write NONE if there are no facts.
+        For example, if message 3 is "Ana: I adopted a cat yesterday!", write:
+        3 | I adopted a cat yesterday! | Ana adopted a cat yesterday.
+        Every line needs all three parts. Write NONE if there are no facts.
         """
 
     static func prompt(for window: FactWindow) -> String {
@@ -37,6 +42,8 @@ enum FactPrompt {
         lines += window.messages.enumerated().map { "[\($0.offset + 1)] \($0.element.line)" }
         lines.append("")
         lines.append("Write the facts in the new messages.")
+        lines.append("")
+        lines.append(format)
         return lines.joined(separator: "\n")
     }
 

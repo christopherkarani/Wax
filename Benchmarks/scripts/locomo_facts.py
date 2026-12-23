@@ -27,6 +27,10 @@ Steps:
   coverage same inputs as reader; how often each packing holds all evidence, without a model
   compare  --gold gold.jsonl --base A.judge.responses.jsonl --test B.judge.responses.jsonl
            paired difference with a 95% bootstrap interval, per split
+  verify   --windows windows.jsonl --facts facts.jsonl --out verify.jsonl
+           one request per fact: does the chat support it? For wax-fact-bench --reply plain or llm_run.py
+  agree    --facts facts.jsonl --labels strong.responses.jsonl --checks weak.jsonl
+           how well one model's checks match another's labels
   sample   --windows windows.jsonl --facts facts.jsonl --count 200 --seed 1 --out sample.jsonl
            random facts with their source turns, for the support check
 """
@@ -159,14 +163,17 @@ def parse_facts(entry: dict) -> list:
 
 def ground(args: argparse.Namespace) -> None:
     by_id = {w["id"]: w for w in locomo.load_jsonl(args.windows)}
-    kept, dropped, seen, failed = 0, defaultdict(int), set(), 0
+    kept, dropped, seen, failed, unreadable = 0, defaultdict(int), set(), 0, 0
     with open(args.out, "w") as out, open(args.dropped, "w") as dropped_out:
         for entry in locomo.load_jsonl(args.raw):
             if entry.get("error"):
                 failed += 1
                 continue
             window = by_id[entry["id"]]
-            for index, fact in enumerate(parse_facts(entry)):
+            written = parse_facts(entry)
+            if not written and entry.get("facts") is None and entry["response"].strip() not in ("NONE", "[]"):
+                unreadable += 1
+            for index, fact in enumerate(written):
                 turn, reason = ground_fact(fact, window)
                 key = (window["conv"], normalized(str(fact.get("fact", ""))))
                 if turn is not None and key in seen:
@@ -181,7 +188,7 @@ def ground(args: argparse.Namespace) -> None:
                     "id": f"{entry['id']}_f{index}", "conv": window["conv"], "window": entry["id"],
                     "turn": turn["id"], "date": turn["date"], "quote": fact["quote"], "fact": fact["fact"].strip(),
                 }) + "\n")
-    print(json.dumps({"kept": kept, "dropped": dropped, "failed_windows": failed}, indent=2))
+    print(json.dumps({"kept": kept, "dropped": dropped, "failed_windows": failed, "unreadable_replies": unreadable}, indent=2))
 
 
 def jobs(args: argparse.Namespace) -> None:
@@ -406,6 +413,57 @@ def compare(args: argparse.Namespace) -> None:
         }))
 
 
+VERIFY_SYSTEM = (
+    "You check a memory for mistakes. You get part of a chat and one statement that was written from it.\n"
+    "The statement is WRONG if any of these is true:\n"
+    "- It is about the wrong person. In a message, \"I\", \"me\" and \"my\" mean the person who wrote it, and "
+    "\"you\" and \"your\" mean the other person.\n"
+    "- It says something happened or is planned that was only suggested, asked, advised or wished.\n"
+    "- It joins details that do not belong together, or adds or changes a detail.\n"
+    "- It leaves out what \"it\" or \"that\" was, so nobody could tell what it means.\n"
+    "Otherwise it is RIGHT.\n"
+    "Answer in two lines. Line 1: who said it, about whom, and what exactly they said. Line 2: RIGHT or WRONG."
+)
+
+
+def verify(args: argparse.Namespace) -> None:
+    by_id = {w["id"]: w for w in locomo.load_jsonl(args.windows)}
+    with open(args.out, "w") as out:
+        for fact in locomo.load_jsonl(args.facts):
+            window = by_id[fact["window"]]
+            turns = window["before"] + window["turns"]
+            end = next(i for i, t in enumerate(turns) if t["id"] == fact["turn"]) + 1
+            chat = "\n".join(f"{t['speaker']}: {t['text']}" for t in turns[max(0, end - 5):end])
+            prompt = f"Chat:\n{chat}\n\nStatement, written from the last message:\n{fact['fact']}"
+            out.write(json.dumps({"id": fact["id"], "system": VERIFY_SYSTEM, "prompt": prompt}) + "\n")
+
+
+def verdicts(path: str) -> dict:
+    """True for RIGHT, False for WRONG or no clear answer."""
+    result = {}
+    for entry in locomo.load_jsonl(path):
+        if not entry.get("error"):
+            words = re.findall(r"\b(RIGHT|WRONG)\b", entry.get("response") or "")
+            result[entry["id"]] = bool(words) and words[-1] == "RIGHT"
+    return result
+
+
+def agree(args: argparse.Namespace) -> None:
+    labels, checks = verdicts(args.labels), verdicts(args.checks)
+    facts = {f["id"]: f["fact"] for f in locomo.load_jsonl(args.facts)}
+    both = [i for i in facts if i in labels and i in checks]
+    kept = [i for i in both if checks[i]]
+    right = [i for i in both if labels[i]]
+    print(json.dumps({
+        "facts": len(both),
+        "wrong_before": round(100 * (1 - len(right) / len(both)), 1),
+        "kept": len(kept),
+        "wrong_after": round(100 * sum(not labels[i] for i in kept) / max(1, len(kept)), 1),
+        "right_facts_lost": round(100 * sum(not checks[i] for i in right) / max(1, len(right)), 1),
+        "still_wrong": [facts[i] for i in kept if not labels[i]][:25],
+    }, indent=2))
+
+
 def sample(args: argparse.Namespace) -> None:
     by_id = {w["id"]: w for w in locomo.load_jsonl(args.windows)}
     facts = locomo.load_jsonl(args.facts)
@@ -443,6 +501,8 @@ def main() -> None:
         budget={"type": int, "default": 1000}, split={"choices": ["all", "dev", "heldout"], "default": "dev"},
     )
     command("compare", compare, gold=need, base={"nargs": "+", **need}, test={"nargs": "+", **need})
+    command("verify", verify, windows=need, facts=need, out=need)
+    command("agree", agree, facts=need, labels=need, checks=need)
     command("sample", sample, windows=need, facts=need, out=need, count={"type": int, "default": 200}, seed={"type": int, "default": 1})
     args = parser.parse_args()
     args.function(args)
