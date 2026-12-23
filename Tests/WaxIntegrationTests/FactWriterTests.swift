@@ -36,6 +36,10 @@ private final class ScriptedModel: FactModel {
 
     func reply(instructions: String, prompt: String) async throws -> String {
         if instructions == FactRevision.instructions { return await revision(prompt) }
+        if instructions == FactRevision.kindInstructions {
+            let fact = prompt.prefix { !$0.isNewline }
+            return fact.contains("home") ? "HOME" : fact.contains("nurse") ? "JOB" : "OTHER"
+        }
         let call = calls.withLock { $0.append(prompt); return $0.count }
         let new = prompt.components(separatedBy: "New messages:\n").last ?? ""
         return try answer(new.split(separator: "\n").filter { $0.hasPrefix("[") }.map(String.init), call)
@@ -292,6 +296,25 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
     }
 }
 
+@Test func aFactOfAnotherKindEndsNothing() async throws {
+    try await TempFiles.withTempFile { url in
+        let store = try await openStore(url)
+        let memory = Memory(orchestrator: store)
+        let texts = ["I have a peanut allergy", "I have a home in Ghent", "I have a new laptop", "I have a nurse job"]
+        for text in texts {
+            try await memory.remember(text)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // A model that calls everything replaced.
+        let model = ScriptedModel(revision: { _ in "REPLACED" }, ScriptedModel.echo)
+        let report = try await writer(store, model, messages: 1).run()
+        #expect(report.written == 4)
+        #expect(report.ended == 0)
+        #expect(try await memory.facts().count == 4)
+        try await memory.close()
+    }
+}
+
 @Test func aMessageCorrectedWhileItIsReadEndsNothing() async throws {
     try await TempFiles.withTempFile { url in
         let store = try await openStore(url)
@@ -321,4 +344,8 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
     #expect(FactRevision.verdict(in: "BOTH") == .both)
     #expect(FactRevision.verdict(in: "SAME or REPLACED") == .both)
     #expect(FactRevision.verdict(in: "") == .both)
+    #expect(FactRevision.kind(in: "Home.") == .home)
+    #expect(FactRevision.kind(in: "OTHER") == nil)
+    #expect(FactRevision.kind(in: "HOME and JOB") == nil)
+    #expect(FactRevision.kind(in: "JOB or OTHER") == nil)
 }

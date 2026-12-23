@@ -36,6 +36,42 @@ enum FactRevision {
         guard named.count == 1 else { return .both }
         return named == ["SAME"] ? .same : named == ["REPLACED"] ? .replaced : .both
     }
+
+    /// What people have one of at a time, so that a new one ends the old one.
+    enum Kind: String, CaseIterable {
+        case home = "HOME"
+        case job = "JOB"
+        case school = "SCHOOL"
+        case partner = "PARTNER"
+        case contact = "CONTACT"
+    }
+
+    static let kindInstructions = """
+        You sort facts about people by what they tell.
+        """
+
+    /// Small models call too much REPLACED: a new laptop "ended" an allergy. So a fact only
+    /// ends one of its own kind, and most facts have none.
+    static func kindPrompt(_ statement: String) -> String {
+        """
+        Fact: \(statement)
+
+        What does the fact tell? Reply with one word:
+        HOME if it tells where someone lives. "Ana moved to Oslo" is HOME. "Ana is visiting Oslo" is OTHER.
+        JOB if it tells where someone works or what their work is.
+        SCHOOL if it tells where someone studies.
+        PARTNER if it tells whom someone is married to or together with, or that they split up.
+        CONTACT if it tells someone's address, phone number or email.
+        OTHER if it tells anything else, such as health, pets, children, hobbies, trips, plans, things or \
+        opinions, or if it tells more than one of these.
+        """
+    }
+
+    static func kind(in reply: String) -> Kind? {
+        let words = Set(reply.uppercased().split { !$0.isLetter }.map(String.init))
+        let named = Kind.allCases.filter { words.contains($0.rawValue) }
+        return named.count == 1 && !words.contains("OTHER") ? named[0] : nil
+    }
 }
 
 extension MemoryOrchestrator {

@@ -163,12 +163,24 @@ package struct FactWriter: Sendable {
                 return []
             case .replaced:
                 // A person's own words stay, and an old chat cannot end a newer fact.
-                if fact.author != .person, fact.validFromMs < saidMs {
+                if fact.author != .person, fact.validFromMs < saidMs,
+                   let kind = try await kind(of: draft.statement), try await self.kind(of: fact.statement) == kind {
                     closings.append(.init(id: fact.id, endMs: saidMs))
                 }
             }
         }
         return closings
+    }
+
+    private func kind(of statement: String) async throws -> FactRevision.Kind? {
+        do {
+            return FactRevision.kind(in: try await model.reply(
+                instructions: FactRevision.kindInstructions,
+                prompt: FactRevision.kindPrompt(statement)
+            ))
+        } catch is FactModelRefusal {
+            return nil
+        }
     }
 
     private func draft(_ fact: FactGrounding.Grounded, in part: FactWindow.Part) -> FactDraft {
