@@ -506,7 +506,10 @@ public enum WaxMemoryToolExecutor: Sendable {
                 message: "content exceeds maxContentCharacters (\(config.maxContentCharacters))."
             )
         }
-        try await memory.save(content, metadata: config.rememberMetadata)
+        try await memory.save(
+            content,
+            metadata: await memory.metadataForModelText(content, config.rememberMetadata)
+        )
         return .ok(
             action: .remember,
             message: WaxMemoryToolRenderer.renderRemember(contentLength: content.count)
@@ -587,9 +590,13 @@ public enum WaxMemoryToolExecutor: Sendable {
             options: config.textOnlySearchOptions(topK: resolvedTopK)
         )
 
+        // Forgetting in one app forgets in all of them, so matching facts of other apps go too.
+        let sharedIDs = context.items.filter { $0.frameId == RAGContext.Item.sharedFrameID }.compactMap(\.memoryID)
+        for id in sharedIDs { try await memory.forget(id) }
+
         var frameIDs: [UInt64] = []
         var seen = Set<UInt64>()
-        for item in context.items {
+        for item in context.items where item.frameId != RAGContext.Item.sharedFrameID {
             guard seen.insert(item.frameId).inserted else { continue }
             frameIDs.append(item.frameId)
         }
@@ -612,8 +619,8 @@ public enum WaxMemoryToolExecutor: Sendable {
 
         return .ok(
             action: .forget,
-            message: WaxMemoryToolRenderer.renderForget(query: query, deletedCount: outcome.deleted),
-            itemCount: outcome.deleted
+            message: WaxMemoryToolRenderer.renderForget(query: query, deletedCount: outcome.deleted + sharedIDs.count),
+            itemCount: outcome.deleted + sharedIDs.count
         )
     }
 

@@ -57,6 +57,11 @@ package enum BrokerCommand: Sendable, Equatable {
     case corpusSearch(CorpusSearch)
     case memoryMaintain(MemoryMaintain)
     case forget(Forget)
+    /// `forget` of a fact that another app shared (`shared:<uuid>`).
+    case forgetShared(MemoryID)
+    /// The folder shared with other apps. Control-only: what leaves this Mac is for the person
+    /// to choose, not for an agent.
+    case sharedFolder(SharedFolderAction)
     /// Browse durable memory for the local viewer. Control-only: not an MCP tool.
     case memoryList(MemoryList)
     /// Readiness probe. Answered without waiting for running commands, so a
@@ -194,6 +199,21 @@ package enum BrokerCommand: Sendable, Equatable {
     /// recall and search; its bytes stay in the file until compaction).
     package struct Forget: Sendable, Equatable {
         package var memoryID: BrokerMemoryID
+    }
+
+    package enum SharedFolderAction: Sendable, Equatable {
+        case status
+        case turnOn(folder: String, name: String)
+        case turnOff
+        case share(BrokerMemoryID)
+        case stopSharing(BrokerMemoryID)
+        /// `app` is the app's name or its file in the folder.
+        case setIgnored(Bool, app: String)
+
+        /// Wire values of `action`.
+        package enum Name: String, Sendable, CaseIterable {
+            case status, on, off, share, unshare, ignore, unignore
+        }
     }
 
     /// Page through active durable memories, newest first. `query` is a
@@ -432,7 +452,12 @@ package enum BrokerCommand: Sendable, Equatable {
         case "memory_maintain":
             return .memoryMaintain(try MemoryMaintain.decode(args))
         case "forget":
+            if let id = try Forget.sharedID(args) {
+                return .forgetShared(id)
+            }
             return .forget(try Forget.decode(args))
+        case "shared_folder":
+            return .sharedFolder(try SharedFolderAction.decode(args))
         case "memory_list":
             return .memoryList(try MemoryList.decode(args))
         case "ping":

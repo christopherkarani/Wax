@@ -303,6 +303,53 @@ extension BrokerCommand.Forget {
         }
         return Self(memoryID: memoryID)
     }
+
+    /// The ID when `memory_id` names a fact another app shared, as recall returns it.
+    static func sharedID(_ args: BrokerArguments) throws -> MemoryID? {
+        let raw = try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
+        guard raw.hasPrefix(SharedClaim.brokerIDPrefix) else { return nil }
+        guard let id = MemoryID(String(raw.dropFirst(SharedClaim.brokerIDPrefix.count))) else {
+            throw BrokerValidationError.invalid("shared memory_id must be 'shared:<uuid>', as recall returned it")
+        }
+        return id
+    }
+}
+
+extension BrokerCommand.SharedFolderAction {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        let raw = try args.optionalString("action") ?? Name.status.rawValue
+        guard let action = Name(rawValue: raw) else {
+            throw BrokerValidationError.invalid(
+                "action must be one of: \(Name.allCases.map(\.rawValue).joined(separator: ", "))"
+            )
+        }
+        func memoryID() throws -> BrokerMemoryID {
+            let id = try BrokerMemoryID.parse(
+                try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
+            )
+            guard case .durable = id else {
+                throw BrokerValidationError.invalid("only durable memories (durable:<frame>) can be shared")
+            }
+            return id
+        }
+        switch action {
+        case .status:
+            return .status
+        case .on:
+            return .turnOn(
+                folder: try args.requiredString("folder", maxBytes: 4096),
+                name: try args.optionalString("name") ?? "Claude Code"
+            )
+        case .off:
+            return .turnOff
+        case .share:
+            return .share(try memoryID())
+        case .unshare:
+            return .stopSharing(try memoryID())
+        case .ignore, .unignore:
+            return .setIgnored(action == .ignore, app: try args.requiredString("app", maxBytes: 1024))
+        }
+    }
 }
 
 extension BrokerCommand.MemoryList {

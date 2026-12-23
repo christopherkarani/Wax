@@ -60,6 +60,15 @@ extension AgentBrokerService {
             inferredScope: inferredScope
         )
         guard let supersedeTarget else { return payload }
+        guard metadata[SharedClaim.sourceKey] == nil else {
+            // What another app says does not overrule what this store knows.
+            var object = payload.objectValue ?? [:]
+            object["supersede_error"] = .string(
+                "\(BrokerMemoryID.durable(frameID: supersedeTarget).wire) stays active: the new text repeats a claim "
+                    + "from another app. Ask the user; if they say it is so, forget the old memory."
+            )
+            return .object(object)
+        }
         return await applyExplicitSupersede(
             target: supersedeTarget,
             rememberPayload: payload,
@@ -137,20 +146,22 @@ extension AgentBrokerService {
             )
         }
         try await memory.flush()
-        await autoSupersedeSimilarDurableFrames(
-            memory: memory,
-            newFrameId: rememberResult.frameId,
-            content: content,
-            metadata: metadata,
-            sessionID: sessionID
-        )
-        await OwnerCard.compileIfNeeded(
-            memory: memory,
-            content: content,
-            metadata: metadata,
-            frameId: rememberResult.frameId,
-            nowMs: BrokerClock.nowMs()
-        )
+        if metadata[SharedClaim.sourceKey] == nil {
+            await autoSupersedeSimilarDurableFrames(
+                memory: memory,
+                newFrameId: rememberResult.frameId,
+                content: content,
+                metadata: metadata,
+                sessionID: sessionID
+            )
+            await OwnerCard.compileIfNeeded(
+                memory: memory,
+                content: content,
+                metadata: metadata,
+                frameId: rememberResult.frameId,
+                nowMs: BrokerClock.nowMs()
+            )
+        }
         let after = await memory.runtimeStats()
         return RememberAssembly.payload(
             frameId: rememberResult.frameId,

@@ -105,7 +105,7 @@ extension Memory {
         metadata[MemoryID.metadataKey] = MemoryID().description
         if keepOnDevice { metadata[EntryMetadata.deviceOnly] = "true" }
         let prepared = try prepareForSave(text, metadata: metadata)
-        return try await lease.use { orchestrator in
+        return try await updatingSharedFolder { orchestrator in
             let frameId = try await orchestrator.remember(prepared.text, metadata: prepared.metadata).frameId
             guard let id = await orchestrator.memoryIDs(ofFrames: [frameId])[frameId] else {
                 throw WaxError.frameNotFound(frameId: frameId)
@@ -169,17 +169,28 @@ extension Memory {
     /// on. Its bytes stay in the store file until the file is compacted.
     ///
     /// Does nothing if it was forgotten already.
+    ///
+    /// Forgetting something that is shared, here or by another app (``SharedFact``), forgets it
+    /// in every app that shares the folder.
     public func forget(_ id: MemoryID) async throws {
         let user = try checkedUserID()
-        try await lease.use { _ = try await $0.perform(.forget(id, user: user)) }
+        let sharing = user == nil ? self.sharing : nil
+        do {
+            try await updatingSharedFolder { _ = try await $0.perform(.forget(id, user: user)) }
+        } catch EntryError.notFound(let missing) {
+            guard let sharing, try await lease.use({ try await sharing.forgetClaim(id, store: $0) }) else {
+                throw EntryError.notFound(missing)
+            }
+        }
     }
 
     /// Forgets every memory and fact of this user, and of nobody else.
     ///
-    /// On a `Memory` that is not a ``user(_:)``, that is everything saved without a user.
+    /// On a `Memory` that is not a ``user(_:)``, that is everything saved without a user. What
+    /// this app shared goes from the folder too; what other apps shared stays.
     public func forgetEverything() async throws {
         let user = try checkedUserID()
-        try await lease.use { _ = try await $0.perform(.forgetEverything(user: user)) }
+        try await updatingSharedFolder { _ = try await $0.perform(.forgetEverything(user: user)) }
     }
 
     // MARK: Reading
@@ -192,7 +203,7 @@ extension Memory {
     public func facts(key: String? = nil, includeOutdated: Bool = false) async throws -> [Fact] {
         let user = try checkedUserID()
         let wanted = key.map(EntryMetadata.comparableKey)
-        return try await lease.use { orchestrator in
+        return try await afterReadingSharedFolder { orchestrator in
             let nowMs = orchestrator.nowProvider()
             let stored = try await orchestrator.storedFacts()
                 .filter { fact in
@@ -229,7 +240,7 @@ extension Memory {
     /// - Parameter before: The last entry of the previous page, to continue after it.
     public func entries(limit: Int = 50, before: MemoryID? = nil) async throws -> [Entry] {
         let user = try checkedUserID()
-        return try await lease.use { orchestrator in
+        return try await afterReadingSharedFolder { orchestrator in
             try await orchestrator.memories(user: user, limit: limit, before: before).map {
                 Entry(
                     id: $0.id,
@@ -245,7 +256,7 @@ extension Memory {
     // MARK: Support
 
     private func performReturningID(_ operation: EntryOperation) async throws -> MemoryID {
-        try await lease.use { orchestrator in
+        try await updatingSharedFolder { orchestrator in
             guard let id = try await orchestrator.perform(operation).first?.id else {
                 throw WaxError.io("the store returned no ID for a saved entry")
             }

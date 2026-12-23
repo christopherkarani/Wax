@@ -26,6 +26,7 @@ struct WaxCLI: ParsableCommand {
             StatsCommand.self,
             CompactStoreCommand.self,
             MemoryMaintainCommand.self,
+            SharedFolderCommand.self,
             EmbedBackfillCommand.self,
             VectorHealthCommand.self,
             FlushCommand.self,

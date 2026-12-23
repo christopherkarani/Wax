@@ -6,6 +6,8 @@ package actor AgentBrokerService {
 
     let longTermMemory: MemoryOrchestrator
     package let longTermStoreURL: URL
+    /// Off until the person names a folder (`wax-cli shared-folder on`).
+    let sharing: MemorySharing
     package let sessionRootURL: URL
     let corpusStoreURL: URL
     let noEmbedder: Bool
@@ -64,6 +66,7 @@ package actor AgentBrokerService {
         reranking: RerankStage? = nil
     ) async throws {
         self.longTermStoreURL = URL(fileURLWithPath: AgentBrokerPathing.expandPath(storePath)).standardizedFileURL
+        self.sharing = MemorySharing(storeURL: longTermStoreURL, protection: .completeUntilFirstUserAuthentication)
         self.sessionRootURL = URL(fileURLWithPath: AgentBrokerPathing.expandPath(sessionRootPath)).standardizedFileURL
         self.noEmbedder = noEmbedder
         self.requireVector = requireVector
@@ -323,7 +326,7 @@ package actor AgentBrokerService {
              .markdownSync, .entityUpsert, .entityResolve, .factRetract, .shutdown,
              .sessionSynthesize, .knowledgeCapture, .sessionOpen, .compactContext,
              .markdownExport, .factsQuery, .memoryPromote, .promote, .factAssert,
-             .corpusSearch, .memoryMaintain, .forget, .memoryList, .ping:
+             .corpusSearch, .memoryMaintain, .forget, .forgetShared, .sharedFolder, .memoryList, .ping:
             return false
         }
     }
@@ -349,7 +352,10 @@ package actor AgentBrokerService {
             let payload: AgentBrokerValue
             let shouldExit: Bool
 
-            switch command {
+            if BrokerAdmission.admission(for: command) != .unlocked {
+                await sharing.catchUp(longTermMemory)
+            }
+            switch await labelingRepeatedClaims(in: command) {
             case .remember(let command):
                 payload = try await remember(command)
                 shouldExit = false
@@ -449,6 +455,12 @@ package actor AgentBrokerService {
             case .forget(let command):
                 payload = try await forget(command)
                 shouldExit = false
+            case .forgetShared(let id):
+                payload = try await forgetShared(id)
+                shouldExit = false
+            case .sharedFolder(let action):
+                payload = try await sharedFolder(action)
+                shouldExit = false
             case .memoryList(let command):
                 payload = try await memoryList(command)
                 shouldExit = false
@@ -461,6 +473,9 @@ package actor AgentBrokerService {
                 shouldExit = false
             }
 
+            if Self.canChangeSharedEntries(command) {
+                await sharing.storeDidChange(longTermMemory)
+            }
             return AgentBrokerResponse.success(
                 id: request.id,
                 payload: payload,

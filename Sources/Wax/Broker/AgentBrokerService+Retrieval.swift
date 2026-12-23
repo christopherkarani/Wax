@@ -15,6 +15,7 @@ extension AgentBrokerService {
         reranking: RerankStage?
     ) async throws -> BrokerRecall.PreparedRecall {
         let mode = command.mode
+        await sharing.catchUp(longTermMemory)
 
         // Rebind session lane before resolving project from session manifest (C4).
         if let sessionID = command.sessionID {
@@ -58,6 +59,7 @@ extension AgentBrokerService {
         packed: BrokerRecall.PackedRecall
     ) async throws -> AgentBrokerValue {
         guard !isClosed else { return packed.payload }
+        let payload = await addingSharedClaims(to: packed.payload, for: command)
         if let sessionID = command.sessionID,
            let sessionMemory = virtualSessions.live[sessionID]?.memory {
             try await recordRetrievalHits(
@@ -76,7 +78,7 @@ extension AgentBrokerService {
         await longTermMemory.recordImpressions(
             frameIds: packed.hits.filter { $0.horizon == .durable }.map(\.frameID)
         )
-        return packed.payload
+        return payload
     }
 
     func search(_ command: BrokerCommand.Search) async throws -> AgentBrokerValue {

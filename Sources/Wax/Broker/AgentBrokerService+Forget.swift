@@ -79,6 +79,9 @@ extension AgentBrokerService {
             try await memory.wax.supersede(supersededId: targetFrameID, supersedingId: newFrameID)
             try await memory.flush()
             object["superseded"] = .string(targetMemoryID)
+            if let error = await shareCorrection(of: targetFrameID, by: newFrameID) {
+                object["share_error"] = .string(error)
+            }
         } catch {
             object["supersede_error"] = .string(
                 "remember committed but \(targetMemoryID) stays active: \(error.localizedDescription)"
@@ -94,7 +97,8 @@ extension AgentBrokerService {
     func retirableDurableFrameID(
         _ memoryID: BrokerMemoryID,
         verb: String,
-        allowSuperseded: Bool = false
+        allowSuperseded: Bool = false,
+        allowLocked: Bool = false
     ) async throws -> UInt64 {
         guard case .durable(let rawFrameID) = memoryID else {
             throw BrokerValidationError.invalid(
@@ -121,7 +125,7 @@ extension AgentBrokerService {
             )
         }
         let metadata = meta.metadata?.entries ?? [:]
-        if metadata[MemoryMetadataKeys.durability] == MemoryDurability.locked.rawValue {
+        if !allowLocked, metadata[MemoryMetadataKeys.durability] == MemoryDurability.locked.rawValue {
             throw BrokerValidationError.invalid(
                 "memory_id \(wire) is locked; locked memories are protected from \(verb). Ask the user before changing it."
             )
