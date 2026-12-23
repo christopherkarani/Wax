@@ -50,6 +50,11 @@ struct SyncLedger {
             let metadata = SyncFormat.entryMetadata(of: frame)
             let sources = SyncEntry.sources(in: metadata)
             if SyncFormat.isDeviceOnly(frame) { deviceOnly.insert(id) }
+            // Also from a deleted frame: other devices may have this close already.
+            if let close = Self.impliedClose(of: frame, id: id, in: frames) {
+                records.append(.close(close.record))
+                if close.isDeviceOnly { deviceOnlyCloses.insert(close.record.id) }
+            }
             guard frame.status == .active else {
                 sourcesOfDeleted[id] = sources
                 continue
@@ -68,10 +73,6 @@ struct SyncLedger {
                 isSuperseded: frame.supersededBy != nil,
                 isCut: Self.isCut(frame, cuts: state.cuts(in: id))
             ))
-            if let close = Self.impliedClose(of: frame, id: id, in: frames) {
-                records.append(.close(close.record))
-                if close.isDeviceOnly { deviceOnlyCloses.insert(close.record.id) }
-            }
         }
         for (id, copies) in liveFrames {
             let cut = copies.filter(\.isCut)
