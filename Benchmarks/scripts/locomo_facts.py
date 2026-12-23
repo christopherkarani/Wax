@@ -312,8 +312,15 @@ def day(date: str) -> str:
     return date.split(" on ")[-1]
 
 
+# "headings": one heading per session date. "lines": the date and time on every line, as in
+# locomo.py; costs about 9 tokens a line. Set once from --layout, for every arm of a run.
+LAYOUT = "headings"
+
+
 def layout(items: list) -> str:
-    """Items in conversation order, one heading per session date."""
+    """Items in conversation order, with their session dates."""
+    if LAYOUT == "lines":
+        return "".join(f"{i['date']} | {i['text']}\n" for i in sorted(items, key=lambda i: i["order"]))
     lines, current = [], None
     for item in sorted(items, key=lambda i: i["order"]):
         if item["date"] != current:
@@ -327,7 +334,10 @@ def pack(ranked: list, characters: int) -> list:
     """Best-ranked items first; an item that does not fit is skipped and smaller ones still get a try."""
     chosen, dates, used = [], set(), 0
     for item in ranked:
-        cost = len(item["text"]) + 1 + (0 if item["date"] in dates else len(day(item["date"])) + 3)
+        if LAYOUT == "lines":
+            cost = len(item["date"]) + 3 + len(item["text"]) + 1
+        else:
+            cost = len(item["text"]) + 1 + (0 if item["date"] in dates else len(day(item["date"])) + 3)
         if used + cost <= characters:
             chosen.append(item)
             dates.add(item["date"])
@@ -591,6 +601,7 @@ def main() -> None:
         "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
         arm={"choices": ["text", "facts", "facts+text"], "required": True},
         budget={"type": int, "default": 1000}, fact_share={"type": float, "default": 0.5},
+        layout={"choices": ["headings", "lines"], "default": "headings"},
         fuse={"action": "store_true"}, fuse_k={"type": float, "default": 10}, fuse_facts={"type": int, "default": 20}, dedupe={"action": "store_true"},
         split={"choices": ["all", "dev", "heldout"], "default": "all"},
     )
@@ -603,6 +614,8 @@ def main() -> None:
     command("agree", agree, facts=need, labels=need, checks=need)
     command("sample", sample, windows=need, facts=need, out=need, count={"type": int, "default": 200}, seed={"type": int, "default": 1})
     args = parser.parse_args()
+    global LAYOUT
+    LAYOUT = getattr(args, "layout", LAYOUT)
     args.function(args)
 
 
