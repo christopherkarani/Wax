@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Behavior change: Foundation Models sessions now recall what people said ahead of old chat. Saved questions and the model's own earlier replies often matched a prompt better than the fact that answers it, so they filled the few memory slots. Recall now looks at the 20 best matches and moves questions the user asked, and every model reply but the best match, behind everything else. This applies to `.waxMemory` and `WaxFoundationModelSession`; `Memory.search` and the memory tools keep their order.
+- Fixed Foundation Models recall and the `waxRecall` and `waxSearch` tools missing recent facts when a question names a past date. "Which mountain did I hike last week?" searched only memories saved last week, so a fact saved today was skipped. `Memory.search` still infers a save-time filter by default (`SearchOptions.inferTimeRange`).
+- New benchmark, `Benchmarks/` `wax-fm-bench`: asks Apple's on-device model questions about facts from earlier chats, on a Mac or an iPhone, and separates facts Wax didn't find from facts the model misread.
+
 ## 0.1.55 (2026-12-23)
 
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.
@@ -11,9 +17,6 @@
 - New `Memory.Config.fileLocking`. `Memory` held its file lock from open to close, which iOS answers by terminating an app suspended with a store in an app group container (`0xdead10cc`), and which kept widgets, App Intents and extensions out of the store. Stores in an app group container now release the lock one second after the last call and reopen on the next one. Other stores hold it until `close()` as before; `.whileInUse(idle:)` and `.whileOpen` choose explicitly.
 - Vector search on stores with 10,000 or more vectors now falls back to an exact CPU scan when the GPU search fails, as it does for an app in the background.
 - Wax memory now works with any Foundation Models model on iOS 27, macOS 27 and visionOS 27. Add `.waxMemory(memory)` to a `LanguageModelSession` profile: Wax recalls before each prompt and saves the turn after each response, on the on-device model, Private Cloud Compute, MLX or a server model. Recalled memory is shown to the model without entering `session.transcript`, and a store failure never fails the response. `memory.foundationModelsSession(model:)` also takes any `LanguageModel`. Building these needs Xcode 27; with Xcode 26 the package builds without them.
-- Behavior change: Foundation Models sessions now recall what people said ahead of old chat. Saved questions and the model's own earlier replies often matched a prompt better than the fact that answers it, so they filled the few memory slots. Recall now looks at the 20 best matches and moves questions the user asked, and every model reply but the best match, behind everything else. This applies to `.waxMemory` and `WaxFoundationModelSession`; `Memory.search` and the memory tools keep their order.
-- Fixed Foundation Models recall and the `waxRecall` and `waxSearch` tools missing recent facts when a question names a past date. "Which mountain did I hike last week?" searched only memories saved last week, so a fact saved today was skipped. `Memory.search` still infers a save-time filter by default (`SearchOptions.inferTimeRange`).
-- New benchmark, `Benchmarks/` `wax-fm-bench`: asks Apple's on-device model questions about facts from earlier chats, on a Mac or an iPhone, and separates facts Wax didn't find from facts the model misread.
 - Fixed `Memory.search` returning snippets with invisible highlight characters (U+E000 and U+E001) around matched words. They also reached the prompts and tool results built from a search.
 
 ## 0.1.54 (2026-12-23)

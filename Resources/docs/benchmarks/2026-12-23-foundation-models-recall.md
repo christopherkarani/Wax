@@ -36,8 +36,8 @@ but the best match, behind the rest. It was chosen on a separate 39-question dev
 95 of 117 over three passes there, at 8 memories and 2,000 characters). The problem itself was
 found on the 84 questions, so they are not a blind test of it.
 
-Keeping one reply matters. An order that moved every reply back found none of 6 pieces of the
-model's own earlier advice with 2,000 unrelated turns in the store; this one found 4.
+Keeping one reply matters. With 2,000 unrelated turns in the store, an order that moved every reply
+back got none of 6 questions about the model's own earlier advice right; this one got 3.
 
 ## More memory did not help
 
