@@ -9,7 +9,7 @@ Source: `Sources/Wax/Memory.swift`
 - `public actor Memory`
 - `public init(at url: URL, config: Memory.Config = .default) async throws`
   - Embedder selection lives on `config.embedding` (`Memory.EmbeddingSource`, default `.automatic`). With `.automatic` and `config.enableVectorSearch == true` (default), the store opens while a built-in provider loads (iOS 18/macOS 15+), then live-attaches: e5 for a new store (default `E5Embeddings` trait), and for an existing store the built-in that wrote its vectors (a MiniLM store keeps MiniLM). Hybrid search is text until attach; `vectorOnly` throws. If no provider activates, status is `unavailable` and any existing vector index remains. Check `stats().embeddingStatus` or `RAGContext.diagnostics`.
-  - Opening waits for another process's lock on the store file for at most 30 seconds, then throws `WaxError.lockUnavailable`. Earlier releases waited indefinitely. Share one process (for example the MCP HTTP server) per store instead of opening it from several.
+  - Opening waits for another process's lock on the store file for at most 30 seconds, then throws `WaxError.lockUnavailable`. Earlier releases waited indefinitely. Share one process (for example the MCP HTTP server) per store instead of opening it from several, or let app and extension take turns with `config.fileLocking`.
   - `Memory` owns the store it opens: if the text index is missing frames (after a crash, or frames written without one), opening indexes them and `close()` commits that. A store opened only to read can therefore still be written once on close.
 - `public init(at url: URL, configure: (inout Memory.Config) -> Void) async throws` — convenience closure form of the above.
 - `@discardableResult public func save(_ text: String, metadata: [String: String] = [:]) async throws -> UInt64` — returns the saved document's frame ID (pass it to `delete(frameID:)`). Re-saving identical text and metadata returns the existing ID. Text longer than one chunk is also indexed as chunk frames, whose IDs appear in search results.
@@ -28,7 +28,22 @@ Source: `Sources/Wax/Memory.swift`
 
 ### Memory.Config
 
-`public struct Config: Sendable` with `enableTextSearch` (true), `enableVectorSearch` (true), `enableStructuredMemory` (false), `enableAccessStatsScoring` (true), `enableAsyncEnrichment` (false), `ingestConcurrency` (1), `ingestBatchSize` (32), `requireOnDeviceProviders` (true), `embedding` (`.automatic`), `reranking` (`.automatic`); `public static let .default`. `enableAccessStatsScoring` applies a bounded rank offset from stored access stats. Search and recall are non-mutating; stats accrue from explicit get/promote (`memory_get` / `memory_promote`). Access stats persist as a system frame, not a user-visible content frame.
+`public struct Config: Sendable` with `enableTextSearch` (true), `enableVectorSearch` (true), `enableStructuredMemory` (false), `enableAccessStatsScoring` (true), `enableAsyncEnrichment` (false), `ingestConcurrency` (1), `ingestBatchSize` (32), `requireOnDeviceProviders` (true), `embedding` (`.automatic`), `reranking` (`.automatic`), `resolvesRelativeDates` (true), `fileProtection` (`.completeUntilFirstUserAuthentication`), `fileLocking` (`.automatic`); `public static let .default`. `enableAccessStatsScoring` applies a bounded rank offset from stored access stats. Search and recall are non-mutating; stats accrue from explicit get/promote (`memory_get` / `memory_promote`). Access stats persist as a system frame, not a user-visible content frame.
+
+### Locked and suspended iPhones
+
+`config.fileProtection: StoreFileProtection` is the iOS Data Protection class of the store file and of its temporary text-index copy. It is applied on every open, so an existing store is converted the next time it opens. macOS and Linux ignore it.
+
+- `.completeUntilFirstUserAuthentication` (default) works while the device is locked, once it has been unlocked after a restart. This is the class iOS gives app files by default.
+- `.complete` seals memories whenever the device is locked: about 10 seconds after locking, saves and searches throw until it is unlocked. Releases before this option always used it for the store file.
+
+`config.fileLocking: Memory.FileLocking` is how long the store holds its exclusive file lock:
+
+- `.automatic` (default) uses `.whileInUse()` for a store in an iOS app group container, otherwise `.whileOpen`.
+- `.whileOpen` holds it until `close()`.
+- `.whileInUse(idle: Duration = .seconds(1))` commits and releases it `idle` after the last call, and reopens on the next one, so an app, its widgets and its App Intents can take turns on one store. iOS terminates an app suspended while it holds a lock on an app group file (`0xdead10cc`); this mode asks iOS for time to release it first. If a reopen fails, `stats()` reports 0 frames and `embeddingStatus` `.unavailable` with the reason. A single call that outlasts the background time iOS grants (such as a large `importDocuments`) can still be suspended while it holds the lock.
+
+`FrameStore`, `PhotoMemory` and `VideoMemory` do not take these options: they use `.complete` and hold the lock until `close()`.
 
 ### Memory.EmbeddingSource
 

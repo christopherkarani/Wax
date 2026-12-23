@@ -14,6 +14,22 @@ import Testing
     let protection = attributes[.protectionKey] as? FileProtectionType
     #expect(protection == .complete)
 }
+
+/// Stores written before the class was configurable are `.complete`; opening converts them.
+@Test func openingConvertsTheProtectionOfAnExistingFile() async throws {
+    let url = TempFiles.uniqueURL()
+    defer { try? FileManager.default.removeItem(at: url) }
+    func protection() throws -> FileProtectionType? {
+        try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType
+    }
+
+    try await Wax.create(at: url).close()
+    try #require(try protection() == .complete)
+
+    let options = WaxOptions(fileProtection: .completeUntilFirstUserAuthentication)
+    try await Wax.open(at: url, options: options).close()
+    #expect(try protection() == .completeUntilFirstUserAuthentication)
+}
 #endif
 
 @Test func waxFileIsReadableAfterCreate() async throws {

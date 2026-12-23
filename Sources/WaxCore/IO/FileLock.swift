@@ -166,6 +166,14 @@ package final class FileLock {
                 descriptor = open(path, openFlags)
             }
             guard descriptor >= 0 else {
+                #if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+                if errno == EPERM {
+                    throw WaxError.io(
+                        "open failed for \(url.path): \(stringError()). Data Protection keeps the file "
+                            + "sealed until the device is unlocked"
+                    )
+                }
+                #endif
                 throw WaxError.io("open failed for \(url.path): \(stringError())")
             }
             return descriptor

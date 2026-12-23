@@ -130,6 +130,28 @@ func docsRetrievalModes(memory: Memory) async throws {
 
 `alpha` is the text weight: 0 is all vector, 1 is all text. When you leave ``Memory/SearchOptions/mode`` unset, hybrid search uses the store's default weight: 0.4 when the store's embedder is e5-small-v2, which retrieves best there, and 0.5 for every other embedder. A mode you pass, `.hybrid()` (0.5) included, is used as given.
 
+## Locked iPhones, Widgets and Extensions
+
+By default a store keeps working in the background while the device is locked, once it has been unlocked after a restart. To seal memories whenever the device is locked, choose `.complete`. Saves and searches then throw until it is unlocked:
+
+```swift
+func openSealedDocsMemory(storeURL: URL) async throws -> Memory {
+    try await Memory(at: storeURL) { config in
+        config.fileProtection = .complete
+    }
+}
+```
+
+To share memory with a widget or an App Intent, put the store in your app group container. Wax then holds its file lock only while it is in use, so your processes take turns and iOS does not terminate the app for holding a lock while suspended:
+
+```swift
+func openSharedDocsMemory(appGroup: String) async throws -> Memory? {
+    guard let container = FileManager.default
+        .containerURL(forSecurityApplicationGroupIdentifier: appGroup) else { return nil }
+    return try await Memory(at: container.appending(path: "memory.wax"))
+}
+```
+
 ## Configuration
 
 ```swift

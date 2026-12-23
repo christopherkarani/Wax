@@ -26,6 +26,15 @@ public actor Memory {
         /// ("yesterday" becomes "yesterday (21 Aug 2023)"). Saves without one are stored as
         /// given. See ``Memory/RelativeDates``.
         public var resolvesRelativeDates: Bool
+        /// When iOS can decrypt the store file. The default,
+        /// ``StoreFileProtection/completeUntilFirstUserAuthentication``, keeps memory working
+        /// in the background while the device is locked. Choose
+        /// ``StoreFileProtection/complete`` to seal memories whenever the device is locked;
+        /// saves and searches then throw until it is unlocked. Applied on every open, so
+        /// changing it converts an existing store.
+        public var fileProtection: StoreFileProtection
+        /// How long the store holds its file lock. See ``Memory/FileLocking``.
+        public var fileLocking: FileLocking
 
         public init(
             enableTextSearch: Bool = true,
@@ -38,7 +47,9 @@ public actor Memory {
             requireOnDeviceProviders: Bool = true,
             embedding: EmbeddingSource = .automatic,
             reranking: RerankingSource = .automatic,
-            resolvesRelativeDates: Bool = true
+            resolvesRelativeDates: Bool = true,
+            fileProtection: StoreFileProtection = .completeUntilFirstUserAuthentication,
+            fileLocking: FileLocking = .automatic
         ) {
             self.enableTextSearch = enableTextSearch
             self.enableVectorSearch = enableVectorSearch
@@ -51,9 +62,44 @@ public actor Memory {
             self.embedding = embedding
             self.reranking = reranking
             self.resolvesRelativeDates = resolvesRelativeDates
+            self.fileProtection = fileProtection
+            self.fileLocking = fileLocking
         }
 
         public static let `default` = Config()
+    }
+
+    /// How long a ``Memory`` holds the exclusive lock on its store file. One process at a time
+    /// can hold it; others wait up to 30 seconds to open the store.
+    public enum FileLocking: Sendable, Equatable {
+        /// ``whileInUse(idle:)`` for a store in an iOS app group container, otherwise
+        /// ``whileOpen``. iOS terminates an app that is suspended while it holds a lock on a
+        /// file in an app group container (`0xdead10cc`); files in the app's own container are
+        /// exempt.
+        case automatic
+        /// From opening until ``Memory/close()``. Fastest, and right when one process uses the
+        /// store.
+        case whileOpen
+        /// Only while calls run and for `idle` after the last one. Then the store commits,
+        /// closes its file and lets widgets, App Intents and extensions open it; the next call
+        /// reopens it. On iOS the process also asks not to be suspended while it holds the lock.
+        case whileInUse(idle: Duration = .seconds(1))
+
+        /// The idle time after which the lock is released, or `nil` to hold it until close.
+        func idleRelease(for url: URL) -> Duration? {
+            switch self {
+            case .whileOpen: nil
+            case .whileInUse(let idle): idle
+            case .automatic: Self.isInAppGroupContainer(url) ? .seconds(1) : nil
+            }
+        }
+
+        /// iOS keeps app group containers under `…/Containers/Shared/AppGroup/<UUID>/`, on
+        /// devices and in the simulator. macOS uses `~/Library/Group Containers` and does not
+        /// suspend apps, so its stores do not match.
+        static func isInAppGroupContainer(_ url: URL) -> Bool {
+            url.standardizedFileURL.path.contains("/Containers/Shared/AppGroup/")
+        }
     }
 
     /// Selects the embedding provider that backs vector search for a ``Memory`` store.
@@ -155,14 +201,14 @@ public actor Memory {
     public typealias Results = RAGContext
     public typealias Error = WaxError
 
-    private let orchestrator: MemoryOrchestrator
+    private let lease: StoreLease
     /// ``Config/resolvesRelativeDates``.
     let resolvesRelativeDates: Bool
 
     /// Package-visible wrap of an existing orchestrator for in-module adapters. Saves keep
     /// their text as given.
     package init(orchestrator: MemoryOrchestrator) {
-        self.orchestrator = orchestrator
+        self.lease = StoreLease(pinned: orchestrator)
         self.resolvesRelativeDates = false
     }
 
@@ -171,6 +217,9 @@ public actor Memory {
     /// Embedder selection lives on ``Config/embedding`` and defaults to
     /// ``EmbeddingSource/automatic``: the store opens while the built-in provider
     /// loads, then live-attaches. Inspect ``RAGContext/diagnostics`` or ``stats()``.
+    ///
+    /// ``Config/fileLocking`` decides how long the store stays locked, and
+    /// ``Config/fileProtection`` whether it works while an iPhone is locked.
     ///
     /// If another process holds the store file's lock, opening waits up to 30 seconds and
     /// then throws `WaxError.lockUnavailable`.
@@ -191,13 +240,27 @@ public actor Memory {
     ) async throws {
         let reranking = try await BuiltInRerankerCompiler.stage(for: config.reranking)
         self.resolvesRelativeDates = config.resolvesRelativeDates
-        self.orchestrator = try await EmbeddingReadinessBinding.openOrchestrator(
-            at: url,
-            config: Self.makeOrchestratorConfig(config, reranking: reranking),
-            request: Self.openRequest(for: config),
-            readiness: readiness,
-            factoryOverride: readinessFactory
-        )
+        let orchestratorConfig = Self.makeOrchestratorConfig(config, reranking: reranking)
+        let request = Self.openRequest(for: config)
+        let waxOptions = WaxOptions(fileProtection: config.fileProtection)
+        let open: StoreLease.Opener = {
+            try await EmbeddingReadinessBinding.openOrchestrator(
+                at: url,
+                config: orchestratorConfig,
+                request: request,
+                waxOptions: waxOptions,
+                readiness: readiness,
+                factoryOverride: readinessFactory
+            )
+        }
+        if let idle = config.fileLocking.idleRelease(for: url) {
+            let lease = StoreLease(idle: idle, open: open)
+            // Open now, so a store that cannot open throws here and not on first use.
+            try await lease.use { _ in }
+            self.lease = lease
+        } else {
+            self.lease = StoreLease(pinned: try await open())
+        }
     }
 
     /// Create or open a memory store at the given URL with inline configuration.
@@ -219,7 +282,9 @@ public actor Memory {
     @discardableResult
     public func save(_ text: String, metadata: [String: String] = [:]) async throws -> UInt64 {
         let prepared = try prepareForSave(text, metadata: metadata)
-        return try await orchestrator.remember(prepared.text, metadata: prepared.metadata).frameId
+        return try await lease.use {
+            try await $0.remember(prepared.text, metadata: prepared.metadata).frameId
+        }
     }
 
     /// Persist many texts that share one metadata dictionary, embedding and writing
@@ -252,7 +317,8 @@ public actor Memory {
     public func save(
         contentsOf documents: some Sequence<(text: String, metadata: [String: String])>
     ) async throws -> [UInt64] {
-        try await orchestrator.remember(batch: prepareForSave(documents))
+        let prepared = try prepareForSave(documents)
+        return try await lease.use { try await $0.remember(batch: prepared) }
     }
 
     /// Import many documents, each with its own metadata, as one atomic write: the fast way
@@ -289,7 +355,8 @@ public actor Memory {
     public func importDocuments(
         _ documents: some Sequence<(text: String, metadata: [String: String])>
     ) async throws -> [UInt64] {
-        try await orchestrator.importDocuments(prepareForSave(documents))
+        let prepared = try prepareForSave(documents)
+        return try await lease.use { try await $0.importDocuments(prepared) }
     }
 
     /// Persist multiple texts in one call, in order.
@@ -297,7 +364,12 @@ public actor Memory {
     /// Not atomic: each text is saved separately. If one save throws, the texts
     /// before it stay saved.
     public func save<each S: StringProtocol>(_ texts: repeat each S) async throws {
-        repeat _ = try await orchestrator.remember(String(each texts))
+        var copies: [String] = []
+        repeat copies.append(String(each texts))
+        let ordered = copies
+        try await lease.use { orchestrator in
+            for text in ordered { _ = try await orchestrator.remember(text) }
+        }
     }
 
     /// Search memory and return ranked context.
@@ -308,16 +380,17 @@ public actor Memory {
         let maxContextTokens = options.maxContextTokens.map {
             min(max($0, tokenRange.lowerBound), tokenRange.upperBound)
         }
-        let execution = try await orchestrator.recallExecution(
-            query: query,
-            mode: options.modeRequest,
-            frameFilter: frameFilter,
-            timeRange: mappedTimeRange,
-            topK: options.topK,
-            maxContextTokens: maxContextTokens,
-            inferTimeRange: options.inferTimeRange
-        )
-        return execution.context
+        return try await lease.use { orchestrator in
+            try await orchestrator.recallExecution(
+                query: query,
+                mode: options.modeRequest,
+                frameFilter: frameFilter,
+                timeRange: mappedTimeRange,
+                topK: options.topK,
+                maxContextTokens: maxContextTokens,
+                inferTimeRange: options.inferTimeRange
+            ).context
+        }
     }
 
     /// Search with inline option customization.
@@ -353,18 +426,18 @@ public actor Memory {
     /// Used by forget tooling and callers that need to retract a specific frame ID
     /// returned from ``search(_:options:)``.
     public func delete(frameID: UInt64) async throws {
-        try await orchestrator.delete(frameId: frameID)
+        try await lease.use { try await $0.delete(frameId: frameID) }
     }
 
     /// Deletes several frames (and their chunk frames) in one commit. An
     /// unknown ID throws before anything is deleted.
     package func delete(frameIDs: [UInt64]) async throws {
-        try await orchestrator.delete(frameIds: frameIDs)
+        try await lease.use { try await $0.delete(frameIds: frameIDs) }
     }
 
     /// Force pending writes to durable storage.
     public func flush() async throws {
-        try await orchestrator.flush()
+        try await lease.use { try await $0.flush() }
     }
 
     /// Embed live searchable frames that have no vectors, using the attached provider.
@@ -374,12 +447,12 @@ public actor Memory {
     /// Call ``flush()`` afterward to commit the new vectors.
     @discardableResult
     public func backfillUnembedded() async throws -> UInt64 {
-        try await orchestrator.backfillUnembedded()
+        try await lease.use { try await $0.backfillUnembedded() }
     }
 
     /// Close the memory handle and release resources.
     public func close() async throws {
-        try await orchestrator.close()
+        try await lease.close()
     }
 
     /// Snapshot of memory health and retrieval configuration.
@@ -433,8 +506,24 @@ public actor Memory {
     ///
     /// Use this to verify that semantic search is actually active — for example after
     /// opening a store on a platform where the built-in embedder is unavailable.
+    ///
+    /// With ``FileLocking/whileInUse(idle:)`` this may have to reopen the store. If that
+    /// fails, the counts are 0 and ``Stats/embeddingStatus`` is `.unavailable` with the reason.
     public func stats() async -> Stats {
-        let runtime = await orchestrator.runtimeStats()
+        let runtime: MemoryOrchestrator.RuntimeStats
+        do {
+            runtime = try await lease.use { await $0.runtimeStats() }
+        } catch {
+            return Stats(
+                frameCount: 0,
+                pendingFrames: 0,
+                vectorSearchEnabled: false,
+                queryEmbedderConfigured: false,
+                queryEmbeddingCircuitOpen: false,
+                embedderIdentity: nil,
+                embeddingStatus: .unavailable(reason: "store could not be opened: \(error.localizedDescription)")
+            )
+        }
         return Stats(
             frameCount: runtime.frameCount,
             pendingFrames: runtime.pendingFrames,
@@ -451,23 +540,25 @@ public actor Memory {
     /// Waits for an automatic embedder load in flight to attach or fail, then returns the
     /// embedding status. Returns at once when no load is in flight.
     package func embeddingStatusAfterPendingLoad() async throws -> EmbeddingStatus {
-        do {
-            try await orchestrator.waitUntilReadyForRemember()
-        } catch let error as CancellationError {
-            throw error
-        } catch {
-            // A failed or mismatched load is reported by the status, not as an error.
+        try await lease.use { orchestrator in
+            do {
+                try await orchestrator.waitUntilReadyForRemember()
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                // A failed or mismatched load is reported by the status, not as an error.
+            }
+            return await orchestrator.runtimeStats().embeddingStatus
         }
-        return await orchestrator.runtimeStats().embeddingStatus
     }
 
     package func setSearchSnapshotHoldForTesting(_ duration: Duration?) async {
-        await orchestrator.setSearchSnapshotHoldForTesting(duration)
+        try? await lease.use { await $0.setSearchSnapshotHoldForTesting(duration) }
     }
 
     /// The built-in `.automatic` chose for this store, or `nil` for other embedding sources.
     package var automaticProviderForTesting: BuiltInEmbeddingProvider? {
-        orchestrator.automaticProvider
+        get async { try? await lease.use { $0.automaticProvider } }
     }
 
     private static func openRequest(for config: Config) -> EmbeddingOpenRequest {
