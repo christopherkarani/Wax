@@ -14,7 +14,7 @@ come out of llm_run.py.
 Tune on `--split dev` (conversations 0-2). `--split heldout` is conversations 3-9.
 
 Steps:
-  windows  --data locomo10.json --out windows.jsonl [--turns 10] [--json-reply]
+  windows  --data locomo10.json --out windows.jsonl [--turns 10 | --per-message] [--json-reply]
            one request per window of a session, for wax-fact-bench or llm_run.py
   ground   --windows windows.jsonl --raw facts.raw.jsonl --out facts.jsonl --dropped dropped.jsonl
            keeps only facts whose quote is in a turn and whose names and numbers are in the source
@@ -61,6 +61,21 @@ SYSTEM = (
     "- Never guess. If the chat does not say it, leave it out.\n"
     "- One fact per detail. Do not repeat a fact."
 )
+# One message at a time: small models skip facts in a long window and mix up who said what.
+MESSAGE_SYSTEM = (
+    "You write down the facts in one chat message, for a memory. You get the message, who wrote it, and the "
+    "messages before it to understand it.\n"
+    "Rules:\n"
+    "- Write every fact the message states about people's lives, plans, past, things, opinions and feelings. "
+    "Several short facts are better than one long one.\n"
+    "- fact: one short sentence that makes sense on its own. Use people's names. Say what \"it\" or \"that\" is.\n"
+    "- quote: copy the exact words from the message that state the fact. Do not change them.\n"
+    "- Keep every specific detail: names, places, numbers, titles, reasons.\n"
+    "- Keep words such as \"yesterday\" or \"last week\" exactly as said. Do not work out dates.\n"
+    "- A suggestion, question, wish or piece of advice is not something that happened. Leave it out.\n"
+    "- Greetings, thanks and praise are not facts. Many messages have no facts: then write nothing.\n"
+    "- Never guess."
+)
 JSON_FORMAT = (
     "\n\nReply with only a JSON array, such as "
     '[{"message": 3, "quote": "exact words", "fact": "Name did something."}]. Reply [] if there is nothing.'
@@ -80,12 +95,35 @@ def sessions(sample: dict):
     return grouped.items()
 
 
+def message_prompt(before: list, turn: dict, other: str) -> str:
+    lines = ["Messages before it:"] + [f"{t['speaker']}: {t['text']}" for t in before] + [""] if before else []
+    name = turn["speaker"]
+    return "\n".join(lines + [
+        f"The message, number 1, from {name} to {other}:",
+        turn["text"],
+        "",
+        f"In it, \"I\", \"me\" and \"my\" mean {name}. \"You\" and \"your\" mean {other}.",
+        "Write the facts in this message.",
+    ])
+
+
 def windows(args: argparse.Namespace) -> None:
     with open(args.data) as handle:
         samples = json.load(handle)
     with open(args.out, "w") as out:
         for conv, sample in enumerate(samples):
+            speakers = [sample["conversation"][key] for key in ("speaker_a", "speaker_b")]
             for session, turns in sessions(sample):
+                if args.per_message:
+                    for index, turn in enumerate(turns):
+                        other = speakers[1] if turn["speaker"] == speakers[0] else speakers[0]
+                        before = turns[max(0, index - CONTEXT_TURNS):index]
+                        out.write(json.dumps({
+                            "id": f"conv{conv}_s{session}_m{index}", "conv": conv, "date": turn["date"],
+                            "system": MESSAGE_SYSTEM + (JSON_FORMAT if args.json_reply else ""),
+                            "prompt": message_prompt(before, turn, other), "before": before, "turns": [turn],
+                        }) + "\n")
+                    continue
                 for start in range(0, len(turns), args.turns):
                     before = turns[max(0, start - CONTEXT_TURNS):start]
                     current = turns[start:start + args.turns]
@@ -486,7 +524,7 @@ def main() -> None:
             p.add_argument("--" + option.replace("_", "-"), **settings)
 
     need = {"required": True}
-    command("windows", windows, data=need, out=need, json_reply={"action": "store_true"}, turns={"type": int, "default": 10})
+    command("windows", windows, data=need, out=need, json_reply={"action": "store_true"}, turns={"type": int, "default": 10}, per_message={"action": "store_true"})
     command("ground", ground, windows=need, raw=need, out=need, dropped=need)
     command("jobs", jobs, data=need, facts=need, jobs=need)
     command(
