@@ -3,7 +3,7 @@ import Testing
 import Wax
 
 // Ungated semantic-retrieval gate. Unlike the stub-embedder suites, these tests load
-// the real built-in MiniLM model and assert paraphrase retrieval through the public
+// the real built-in e5 model and assert paraphrase retrieval through the public
 // Memory facade — the query shares no content tokens with the stored text, so a
 // text-only pipeline cannot rank the target first. If semantic search silently
 // degrades (no embedder, vector lane dropped), these tests fail loudly.
@@ -19,8 +19,8 @@ private let semanticGateDistractors = [
 func memoryDefaultInitAutoWiresBuiltInEmbedderAndRetrievesParaphrase() async throws {
     try await TempFiles.withTempFile { url in
         // Default config: enableVectorSearch == true, no explicit embedder.
-        // On iOS 18/macOS 15+ with the default MiniLMEmbeddings trait this must
-        // auto-wire the built-in MiniLM embedder.
+        // On iOS 18/macOS 15+ with the default E5Embeddings trait this must
+        // auto-wire the built-in e5 embedder.
         let memory = try await Memory(at: url)
         try await waitUntilEmbeddingReady(memory)
 
@@ -55,9 +55,9 @@ func memoryDefaultInitAutoWiresBuiltInEmbedderAndRetrievesParaphrase() async thr
 }
 
 @Test
-func memoryBuiltInMiniLMHybridSearchRunsVectorLaneForParaphrase() async throws {
+func memoryBuiltInE5HybridSearchRunsVectorLaneForParaphrase() async throws {
     try await TempFiles.withTempFile { url in
-        let memory = try await Memory(at: url) { $0.embedding = .builtIn(.miniLM) }
+        let memory = try await Memory(at: url) { $0.embedding = .builtIn(.e5) }
 
         try await memory.save(semanticGateTarget)
         for distractor in semanticGateDistractors {

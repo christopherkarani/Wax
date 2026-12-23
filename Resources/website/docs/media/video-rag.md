@@ -13,7 +13,7 @@ Video RAG is experimental public API on Darwin (`canImport(ImageIO)`). Applicati
 Wax does not transcribe and does not store media bytes. The host supplies transcripts.
 
 ```swift
-let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
 let videos = try await VideoMemory(
     at: storeURL,
     embedder: embedder,

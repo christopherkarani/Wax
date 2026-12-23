@@ -256,14 +256,14 @@ import Wax
 func openOwnedFoundationModelsSession(storeURL: URL) async throws -> WaxFoundationModelSession {
     try await Memory.openFoundationModelsSession(
         at: storeURL,
-        builtInEmbedding: .miniLM,
+        builtInEmbedding: .e5,
         instructions: "You have durable memory."
     )
     // session.close() also closes the underlying Memory
 }
 ```
 
-Built-in MiniLM needs iOS 18+ and the default `MiniLMEmbeddings` trait. If the model cannot load, this initializer throws.
+Built-in e5 needs iOS 18+ and the default `E5Embeddings` trait. If the model cannot load, this initializer throws.
 
 ## Reset chat, keep the file
 

@@ -12,7 +12,7 @@ This site is aimed at people adding Wax to **iOS and iPadOS** apps, especially a
 
 - **`Memory`** — public API: open a store, `save`, `search`, `flush`, `close`
 - **`PhotoMemory` / `VideoMemory`** — experimental Darwin facades for photo and video RAG; build the embedder with `BuiltInMultimodalEmbeddings`
-- **Built-in MiniLM embeddings** on iOS 18+ (default package trait) so hybrid text + vector search works without wiring your own model
+- **Built-in e5 embeddings** on iOS 18+ (default package trait) so hybrid text + vector search works without wiring your own model
 - **Foundation Models adapters** on iOS 26+ — prompt injection, memory tools, and turn persistence around `LanguageModelSession`
 
 ## Start here
@@ -28,7 +28,7 @@ API reference also ships as DocC inside the package (`Sources/Wax/Wax.docc`).
 | Feature | Minimum |
 | --- | --- |
 | Wax library | iOS 17 / iPadOS 17 |
-| Built-in MiniLM embeddings | iOS 18 / iPadOS 18 |
+| Built-in e5 embeddings | iOS 18 / iPadOS 18 |
 | Foundation Models tools & session | iOS 26 / iPadOS 26 |
 
 ## Public vs internal APIs

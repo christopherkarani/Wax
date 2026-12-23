@@ -1,4 +1,4 @@
-#if canImport(WaxVectorSearchMiniLM) && canImport(XCTest)
+#if MiniLMEmbeddings && canImport(WaxVectorSearchMiniLM) && canImport(XCTest)
 import Foundation
 import XCTest
 import WaxVectorSearchMiniLM
