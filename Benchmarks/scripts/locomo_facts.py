@@ -355,7 +355,8 @@ def merged(args: argparse.Namespace) -> None:
                     dropped["no such fact"] += 1
                     continue
                 sources = [facts[n - 1] for n in dict.fromkeys(numbers)]
-                known = " ".join(f"{f['fact']} {f['date']}" for f in sources)
+                # "8 July, 2023" is also "8 Jul 2023".
+                known = " ".join(f"{f['fact']} {f['date']} {f['date'].split()[-2][:3]}" for f in sources)
                 if specifics(text) - specifics(known) - set(re.findall(r"\w+", known.lower())) - {
                     word.lower() for word in re.findall(r"(?:^|[:;(] ?)([A-Z]\w*)", text.strip())
                 }:
@@ -400,10 +401,15 @@ def day(date: str) -> str:
 LAYOUT = "headings"
 
 
+def dated(item: dict) -> str:
+    """One line of the "lines" layout. A merged line has the dates of its facts in its text."""
+    return f"{item['text']}\n" if len(item.get("turns", [])) > 1 else f"{item['date']} | {item['text']}\n"
+
+
 def layout(items: list) -> str:
     """Items in conversation order, with their session dates."""
     if LAYOUT == "lines":
-        return "".join(f"{i['date']} | {i['text']}\n" for i in sorted(items, key=lambda i: i["order"]))
+        return "".join(dated(i) for i in sorted(items, key=lambda i: i["order"]))
     lines, current = [], None
     for item in sorted(items, key=lambda i: i["order"]):
         if item["date"] != current:
@@ -418,7 +424,7 @@ def pack(ranked: list, characters: int) -> list:
     chosen, dates, used = [], set(), 0
     for item in ranked:
         if LAYOUT == "lines":
-            cost = len(item["date"]) + 3 + len(item["text"]) + 1
+            cost = len(dated(item))
         else:
             cost = len(item["text"]) + 1 + (0 if item["date"] in dates else len(day(item["date"])) + 3)
         if used + cost <= characters:
