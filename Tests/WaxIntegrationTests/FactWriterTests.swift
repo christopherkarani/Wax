@@ -106,6 +106,21 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
     }
 }
 
+@Test func whatAnotherAppClaimedIsNeverRead() async throws {
+    try await TempFiles.withTempFile { url in
+        let store = try await openStore(url)
+        let memory = Memory(orchestrator: store)
+        try await memory.remember("I own a yacht", metadata: ["wax.shared_from": "Other App"])
+        try await memory.remember("I like rowing")
+        try await memory.remember("I own a jet", metadata: ["wax.shared_from": "Other App"])
+        let model = ScriptedModel(ScriptedModel.echo)
+        #expect(try await writer(store, model).run().isFinished)
+        #expect(!model.prompts.joined().contains("I own"))
+        #expect(try await memory.facts().map(\.text) == ["User said i like rowing"])
+        try await memory.close()
+    }
+}
+
 @Test func aRefusedWindowIsSkippedAndAFailedOneIsReadAgain() async throws {
     try await TempFiles.withTempFile { url in
         let store = try await openStore(url)

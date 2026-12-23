@@ -218,6 +218,9 @@ extension FactWindow {
 }
 
 extension MemoryOrchestrator {
+    /// Names the app whose claim an entry repeats.
+    private static let sharedFromKey = "wax.shared_from"
+
     /// Live memories saved after `place`, in the order they were saved, for every user.
     func memoriesToRead(
         after place: FactWriter.Place?,
@@ -241,7 +244,9 @@ extension MemoryOrchestrator {
             }
         }
         var found: [(user: String?, message: FactWindow.Message)] = []
-        for frame in frames[start...].lazy.filter(\.isLive).prefix(limit) {
+        // What another app claimed is not the person's word, not even as context.
+        let readable = frames[start...].lazy.filter { $0.isLive && $0.entry(Self.sharedFromKey) == nil }
+        for frame in readable.prefix(limit) {
             let role = frame.entry("wax.role")
             let text = try await storedText(of: frame)
             found.append((frame.entryUser, FactWindow.Message(
