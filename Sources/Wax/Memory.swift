@@ -317,7 +317,17 @@ public actor Memory {
             maxContextTokens: maxContextTokens,
             inferTimeRange: options.inferTimeRange
         )
-        return execution.context
+        return Self.removingHighlightMarkers(from: execution.context)
+    }
+
+    /// Snippets keep the text index's private-use highlight markers while they are ranked.
+    /// Callers, and the prompts they build, get plain text.
+    private static func removingHighlightMarkers(from context: RAGContext) -> RAGContext {
+        var context = context
+        for index in context.items.indices where context.items[index].kind == .snippet {
+            context.items[index].text = UnifiedRanking.dehighlightedPreviewText(context.items[index].text)
+        }
+        return context
     }
 
     /// Search with inline option customization.

@@ -381,3 +381,17 @@ func foundationModelsPromptBuilderMemoryBlockLeavesOutThePromptAndEscapesItems()
     let empty = RAGContext(query: "prefs", items: [], totalTokens: 0)
     #expect(FoundationModelsMemoryPromptBuilder().memoryBlock(context: empty) == nil)
 }
+
+@Test
+func memorySearchReturnsSnippetsWithoutHighlightMarkers() async throws {
+    try await TempFiles.withTempFile { url in
+        let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
+        try await memory.save("Giraffes are tall.")
+        try await memory.save("Tell me about giraffes.")
+
+        let texts = try await memory.search("giraffes").items.map(\.text)
+
+        #expect(Set(texts) == ["Giraffes are tall.", "Tell me about giraffes."])
+        try await memory.close()
+    }
+}

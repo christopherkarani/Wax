@@ -52,7 +52,7 @@ struct WaxMemoryProfileModifierTests {
         try await withMemory { memory in
             let first = LanguageModelSession(
                 profile: LanguageModelSession.Profile {}
-                    .model(ScriptedModel(.text("Noted, sailing it is.")))
+                    .model(ScriptedModel(.text("Sailing is a great weekend hobby.")))
                     .waxMemory(memory)
             )
             _ = try await first.respond(to: "My weekend hobby is sailing.")
@@ -64,7 +64,8 @@ struct WaxMemoryProfileModifierTests {
             _ = try await later.respond(to: "What is my weekend hobby?")
 
             let prompt = try #require(laterModel.requests.first?.promptTexts.last)
-            #expect(prompt.contains("My weekend hobby is sailing."))
+            #expect(prompt.contains("The user said: My weekend hobby is sailing."))
+            #expect(prompt.contains("The assistant said: Sailing is a great weekend hobby."))
         }
     }
 
@@ -150,7 +151,8 @@ struct WaxMemoryProfileModifierTests {
                 try await session.respond(to: "Remember the walrus.")
             }
 
-            #expect(try await savedTexts(memory, matching: "walrus").isEmpty)
+            let saved = try await savedTexts(memory, matching: "walrus")
+            #expect(saved.isEmpty)
         }
     }
 
@@ -169,8 +171,8 @@ struct WaxMemoryProfileModifierTests {
             let answer = try await session.respond(to: "Are you there?")
 
             #expect(answer.content == "Still here.")
-            // One recall and two saves.
-            #expect(errors.withLock { $0 } == 3)
+            // Both saves fail; searching a closed store returns nothing instead of throwing.
+            #expect(errors.withLock { $0 } == 2)
         }
     }
 
