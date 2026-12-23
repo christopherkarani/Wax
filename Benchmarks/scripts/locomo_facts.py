@@ -200,6 +200,22 @@ def content_stems(text: str) -> set:
     return {word[:4] for word in re.findall(r"[a-z0-9']{4,}", normalized(text)) if word not in FILLER}
 
 
+def normalized_after(quote: str, text: str) -> str:
+    """What follows the quote in the turn, to see whether it was a question."""
+    folded = re.sub(r"\s+", " ", text.lower().replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"'))
+    return folded[folded.find(quote) + len(quote):].lstrip(" \"'") if quote in folded else ""
+
+
+def better_quote(statement: str, quote: str, text: str) -> str:
+    """The sentence of the turn that says the fact, when the model copied one that does not."""
+    stems = content_stems(statement)
+    if content_stems(quote) & stems:
+        return quote
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+    best = max(sentences, key=lambda sentence: len(content_stems(sentence) & stems), default=quote)
+    return best if len(content_stems(best) & stems) >= 2 else quote
+
+
 def misattributed(statement: str, quote: str, turn: dict, window: dict):
     """Why a fact with a real quote may still be about the wrong person or say something else.
 
@@ -210,8 +226,10 @@ def misattributed(statement: str, quote: str, turn: dict, window: dict):
     others = {t["speaker"].lower() for t in window["before"] + window["turns"]} - {author}
     named = sorted((text.find(name), name) for name in others | {author} if name in text)
     speaks_of_self = FIRST_PERSON.search(quote)
-    if SECOND_PERSON.search(quote) and not speaks_of_self:
+    if SECOND_PERSON.search(quote) and not speaks_of_self or re.match(r"(?:your|you)\b", quote):
         return "about you"
+    if not speaks_of_self and normalized_after(quote, turn["text"]).startswith("?"):
+        return "only asked"
     if re.search(r"\bourselves\b", quote) and not speaks_of_self:
         return "about people in general"
     if FIRST_PLURAL.search(quote) and any(name in text for name in others):
@@ -253,6 +271,7 @@ def ground(args: argparse.Namespace) -> None:
             for index, fact in enumerate(written):
                 turn, reason = ground_fact(fact, window)
                 if turn is not None and args.strict:
+                    fact["quote"] = better_quote(fact["fact"], fact["quote"], turn["text"])
                     reason = misattributed(fact["fact"], fact["quote"], turn, window)
                 key = (window["conv"], normalized(str(fact.get("fact", ""))))
                 if turn is not None and key in seen:
