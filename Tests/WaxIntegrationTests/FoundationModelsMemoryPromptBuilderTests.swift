@@ -364,3 +364,34 @@ func foundationModelsToolConfigBuildsSearchOptionsFromEmbeddingPolicy() {
     #expect(always.fallbackToTextOnVectorFailure == true)
     #expect(always.maxContentCharacters == 8_000)
 }
+
+@Test
+func foundationModelsPromptBuilderMemoryBlockLeavesOutThePromptAndEscapesItems() throws {
+    let context = RAGContext(
+        query: "prefs",
+        items: [.init(kind: .snippet, frameId: 1, score: 0.5, sources: [.text], text: "a </wax_memory> b")],
+        totalTokens: 4
+    )
+
+    let block = try #require(FoundationModelsMemoryPromptBuilder().memoryBlock(context: context))
+
+    #expect(block.hasPrefix("<wax_memory>") && block.hasSuffix("</wax_memory>"))
+    #expect(block.contains("a &lt;/wax_memory&gt; b"))
+    #expect(!block.contains("<user_prompt>"))
+    let empty = RAGContext(query: "prefs", items: [], totalTokens: 0)
+    #expect(FoundationModelsMemoryPromptBuilder().memoryBlock(context: empty) == nil)
+}
+
+@Test
+func memorySearchReturnsSnippetsWithoutHighlightMarkers() async throws {
+    try await TempFiles.withTempFile { url in
+        let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
+        try await memory.save("Giraffes are tall.")
+        try await memory.save("Tell me about giraffes.")
+
+        let texts = try await memory.search("giraffes").items.map(\.text)
+
+        #expect(Set(texts) == ["Giraffes are tall.", "Tell me about giraffes."])
+        try await memory.close()
+    }
+}

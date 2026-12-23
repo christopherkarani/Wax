@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Wax memory now works with any Foundation Models model on iOS 27, macOS 27 and visionOS 27. Add `.waxMemory(memory)` to a `LanguageModelSession` profile: Wax recalls before each prompt and saves the turn after each response, on the on-device model, Private Cloud Compute, MLX or a server model. Recalled memory is shown to the model without entering `session.transcript`, and a store failure never fails the response. `memory.foundationModelsSession(model:)` also takes any `LanguageModel`. Building these needs Xcode 27; with Xcode 26 the package builds without them.
+- Fixed `Memory.search` returning snippets with invisible highlight characters (U+E000 and U+E001) around matched words. They also reached the prompts and tool results built from a search.
+
 ## 0.1.54 (2026-12-23)
 
 - Fixed Wax not compiling for iOS. Broker code that starts and stops helper processes, and a `git` ancestry check, used `Process`, which iOS does not have. That code is now left out of iOS builds; apps never ran it. CI built only for macOS and Linux, so nothing caught it.

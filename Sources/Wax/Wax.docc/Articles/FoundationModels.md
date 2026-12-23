@@ -37,6 +37,58 @@ try await session.close() // does not close `memory`
 try await memory.close()
 ```
 
+## Any model on iOS 27 / macOS 27
+
+iOS 27 lets `LanguageModelSession` run on any `LanguageModel`: the on-device model, Private Cloud Compute, MLX and Core AI models, or a server model. Add `.waxMemory(memory)` to the profile and the agent gets lasting memory on whichever one you pick:
+
+```swift
+import Foundation
+import FoundationModels
+import Wax
+
+@available(iOS 27.0, macOS 27.0, *)
+func rememberingSession(memory: Memory, model: some LanguageModel) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant.")
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+```
+
+It is your own `LanguageModelSession`, so `respond`, `streamResponse` and guided generation work as usual:
+
+- **Before each prompt**, Wax recalls related memory and shows it to the model with the prompt. It stays out of `session.transcript`, so it does not pile up over a long chat.
+- **After each response**, streamed ones included, Wax saves both sides of the turn. A failed generation saves nothing.
+- **If the store fails**, the model still answers, without memory. Pass `onError:` to hear about it; otherwise the error is logged.
+
+`waxMemory` takes the same `FoundationModelsMemorySessionConfig` as the wrapper session, for limits and `persistencePolicy`. A modifier cannot add tools, so `toolKit` and `includeMemoryTools` have no effect there. List the tools in the profile when the model should also search or save by itself:
+
+```swift
+import FoundationModels
+import Wax
+
+@available(iOS 27.0, macOS 27.0, *)
+func rememberingSessionWithTools(memory: Memory, model: some LanguageModel) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant. Save lasting facts with waxRemember.")
+            memory.foundationModelsTools(kit: .compact)
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+```
+
+`memory.foundationModelsSession(model:)` takes any `LanguageModel` too.
+
+Recalled memory is part of the request. With a server model, it leaves the device.
+
+Building this needs Xcode 27. With Xcode 26, Wax still builds and leaves these APIs out.
+
 ## How the adapter works
 
 ``WaxFoundationModelSession`` combines three strategies (defaults use **hybrid**):

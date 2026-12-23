@@ -238,6 +238,29 @@ let session = LanguageModelSession(tools: tools) {
 
 Kits: `.focused` (default), `.compact`, `.combined`, `.focusedWithForget`. Full walkthrough: [Foundation Models](Resources/website/docs/ios/foundation-models.md).
 
+### Any model on iOS 27 / macOS 27
+
+iOS 27 lets `LanguageModelSession` run on any `LanguageModel`: the on-device model, Private Cloud Compute, MLX and Core AI models, or a server model. Add `.waxMemory(memory)` to the profile and the agent gets lasting memory on whichever one you pick:
+
+```swift
+import Foundation
+import FoundationModels
+import Wax
+
+@available(iOS 27.0, macOS 27.0, *)
+func rememberingSession(memory: Memory, model: some LanguageModel) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant.")
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+```
+
+Wax recalls before each prompt and saves after each response. With a server model, recalled memory leaves the device as part of the request. Needs Xcode 27.
+
 ---
 
 ## Swift app

@@ -70,8 +70,9 @@ public enum WaxFoundationModelsAvailability: Sendable, Equatable {
 
 /// A memory-backed Foundation Models chat session.
 ///
-/// This is the recommended way to use Wax as long-term memory for Apple's on-device
-/// Foundation Models framework. By default it:
+/// Wraps a ``LanguageModelSession`` on the on-device system model or, on OS 27, on any
+/// `LanguageModel`. To add memory to a session you build yourself on OS 27, use the
+/// `waxMemory(_:configuration:onError:)` profile modifier instead. By default this session:
 /// 1. Recalls relevant context and injects it into the prompt
 /// 2. Registers a ``WaxMemoryTool`` so the model can actively remember/recall
 /// 3. Optionally persists each turn back into the Wax store
@@ -97,7 +98,8 @@ public enum WaxFoundationModelsAvailability: Sendable, Equatable {
 @available(watchOS, unavailable)
 public actor WaxFoundationModelSession {
     private let memory: Memory
-    private let model: SystemLanguageModel
+    /// Starts a fresh ``LanguageModelSession`` on this session's model.
+    private let makeLanguageModelSession: @Sendable ([any Tool], String?) -> LanguageModelSession
     private let userInstructions: String?
     private let additionalTools: [any Tool]
     /// When `true`, ``close()`` closes the underlying ``Memory`` (session opened the store).
@@ -124,8 +126,53 @@ public actor WaxFoundationModelSession {
         configuration: FoundationModelsMemorySessionConfig = .default,
         ownsMemory: Bool = false
     ) {
+        self.init(
+            memory: memory,
+            instructions: instructions,
+            additionalTools: additionalTools,
+            configuration: configuration,
+            ownsMemory: ownsMemory
+        ) { tools, instructions in
+            LanguageModelSession(model: model, tools: tools, instructions: instructions)
+        }
+    }
+
+    #if compiler(>=6.4)
+    /// Creates a memory-backed session on any model, such as Private Cloud Compute, an MLX
+    /// model or a server model.
+    ///
+    /// Recalled memory is part of the prompt, so with a server model it leaves the device.
+    @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
+    public init(
+        memory: Memory,
+        model: some LanguageModel,
+        instructions: String? = nil,
+        additionalTools: [any Tool] = [],
+        configuration: FoundationModelsMemorySessionConfig = .default,
+        ownsMemory: Bool = false
+    ) {
+        self.init(
+            memory: memory,
+            instructions: instructions,
+            additionalTools: additionalTools,
+            configuration: configuration,
+            ownsMemory: ownsMemory
+        ) { tools, instructions in
+            LanguageModelSession(model: model, tools: tools, instructions: instructions)
+        }
+    }
+    #endif
+
+    private init(
+        memory: Memory,
+        instructions: String?,
+        additionalTools: [any Tool],
+        configuration: FoundationModelsMemorySessionConfig,
+        ownsMemory: Bool,
+        makeLanguageModelSession: @escaping @Sendable ([any Tool], String?) -> LanguageModelSession
+    ) {
         self.memory = memory
-        self.model = model
+        self.makeLanguageModelSession = makeLanguageModelSession
         self.userInstructions = instructions
         self.additionalTools = additionalTools
         self.configuration = configuration
@@ -141,11 +188,7 @@ public actor WaxFoundationModelSession {
             includesMemoryTools: configuration.includeMemoryTools,
             toolKit: configuration.toolKit
         )
-        self.languageModelSession = LanguageModelSession(
-            model: model,
-            tools: tools,
-            instructions: resolvedInstructions
-        )
+        self.languageModelSession = makeLanguageModelSession(tools, resolvedInstructions)
         self.languageModelSession.prewarm()
     }
 
@@ -158,7 +201,9 @@ public actor WaxFoundationModelSession {
         @InstructionsBuilder instructions: () throws -> Instructions
     ) rethrows {
         self.memory = memory
-        self.model = model
+        self.makeLanguageModelSession = { tools, instructions in
+            LanguageModelSession(model: model, tools: tools, instructions: instructions)
+        }
         // InstructionsBuilder content is not a String; reset falls back to configuration-only.
         self.userInstructions = nil
         self.additionalTools = additionalTools
@@ -371,11 +416,11 @@ public actor WaxFoundationModelSession {
     ) -> WaxFoundationModelSession {
         WaxFoundationModelSession(
             memory: memory,
-            model: model,
             instructions: instructions ?? userInstructions,
             additionalTools: additionalTools,
             configuration: configuration,
-            ownsMemory: false
+            ownsMemory: false,
+            makeLanguageModelSession: makeLanguageModelSession
         )
     }
 
@@ -639,6 +684,26 @@ public extension Memory {
             configuration: configuration
         )
     }
+
+    #if compiler(>=6.4)
+    /// Creates a memory-backed session on any model, such as Private Cloud Compute, an MLX
+    /// model or a server model.
+    @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
+    nonisolated func foundationModelsSession(
+        model: some LanguageModel,
+        instructions: String? = nil,
+        additionalTools: [any Tool] = [],
+        configuration: FoundationModelsMemorySessionConfig = .default
+    ) -> WaxFoundationModelSession {
+        WaxFoundationModelSession(
+            memory: self,
+            model: model,
+            instructions: instructions,
+            additionalTools: additionalTools,
+            configuration: configuration
+        )
+    }
+    #endif
 
     /// Opens a store and returns a memory-backed Foundation Models session that **owns**
     /// the store (``WaxFoundationModelSession/close()`` closes ``Memory``).

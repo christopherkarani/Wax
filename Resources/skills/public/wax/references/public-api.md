@@ -150,6 +150,19 @@ When `canImport(FoundationModels)`: `memory.foundationModelsMemoryTool()`, `memo
 
 - `public enum Memory.EmbeddingPolicy { case automatic, always, never }` — retrieval lane for the tools and session config (`WaxMemoryToolConfig.embeddingPolicy`, session config `embeddingPolicy`): `.automatic` → hybrid, `.always` → vector-only, `.never` → text-only. `WaxMemoryToolConfig.init` takes `searchAlpha: Float? = nil`; with no `searchAlpha` and no per-call `alpha`, hybrid uses the store's default text weight (0.4 for e5-small-v2 stores, 0.5 otherwise), and reading `searchAlpha` returns 0.5.
 
+On iOS 27/macOS 27 with Xcode 27, any `LanguageModel` works:
+
+- `LanguageModelSession.DynamicProfile.waxMemory(_ memory: Memory, configuration: FoundationModelsMemorySessionConfig = .default, onError: (@Sendable (any Error) -> Void)? = nil)` — profile modifier that recalls before each prompt and saves the turn after each response. Recalled memory reaches the model but not `session.transcript`. Store failures go to `onError` (logged when `nil`) and never fail the response. It adds no tools; list `memory.foundationModelsTools(kit:)` inside the profile for those.
+- `memory.foundationModelsSession(model: some LanguageModel, ...)` and `WaxFoundationModelSession.init(memory:model:...)` — the wrapper session on any model.
+
+```swift
+let session = LanguageModelSession(
+    profile: LanguageModelSession.Profile { Instructions("You are a helpful assistant.") }
+        .model(model)
+        .waxMemory(memory)
+)
+```
+
 ## Photo and video memory (experimental, Darwin)
 
 Sources: `Sources/Wax/PhotoRAG/PhotoMemory.swift`, `Sources/Wax/VideoRAG/VideoMemory.swift`, `Sources/Wax/Embeddings/BuiltInMultimodalEmbeddings.swift`
