@@ -55,7 +55,7 @@ struct AnswerRow: Encodable {
     }
 }
 
-@available(macOS 27.0, *)
+@available(macOS 27.0, iOS 27.0, *)
 struct FMBench {
     static let instructions = "You are a helpful personal assistant. Answer in one or two short sentences."
 
@@ -381,11 +381,6 @@ struct FMBench {
     }
 }
 
-struct BenchError: Error, CustomStringConvertible {
-    let description: String
-    init(_ description: String) { self.description = description }
-}
-
 /// Writes one JSON object per line as results arrive, so an interrupted run keeps its rows.
 struct LineWriter {
     private let handle: FileHandle
@@ -409,7 +404,7 @@ extension ContinuousClock.Instant {
     }
 }
 
-@available(macOS 27.0, *)
+@available(macOS 27.0, iOS 27.0, *)
 extension [Transcript.Entry] {
     /// The last prompt's memory block and any tool output.
     var recalledText: String {
@@ -428,7 +423,7 @@ extension [Transcript.Entry] {
     }
 }
 
-@available(macOS 27.0, *)
+@available(macOS 27.0, iOS 27.0, *)
 extension Transcript.Segment {
     var text: String? {
         guard case .text(let segment) = self else { return nil }
@@ -437,7 +432,7 @@ extension Transcript.Segment {
 }
 
 /// Answers "ok" at once, to measure what Wax puts in front of a model without running one.
-@available(macOS 27.0, *)
+@available(macOS 27.0, iOS 27.0, *)
 struct StubModel: LanguageModel {
     struct Executor: LanguageModelExecutor {
         typealias Model = StubModel

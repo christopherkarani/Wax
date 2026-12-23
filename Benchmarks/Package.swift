@@ -4,9 +4,12 @@ import PackageDescription
 
 let package = Package(
     name: "WaxBenchmarks",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
+    products: [
+        .library(name: "WaxFMBenchCore", targets: ["WaxFMBenchCore"]),
+    ],
     dependencies: [
-        .package(path: "..", traits: ["MiniLMEmbeddings", "ArcticEmbeddings", "E5Embeddings", "MiniLMReranker"]),
+        .package(name: "Wax", path: "..", traits: ["MiniLMEmbeddings", "ArcticEmbeddings", "E5Embeddings", "MiniLMReranker"]),
     ],
     targets: [
         .executableTarget(
@@ -17,8 +20,14 @@ let package = Package(
         // Needs macOS 27 and Xcode 27; builds to a stub elsewhere.
         .executableTarget(
             name: "wax-fm-bench",
-            dependencies: [.product(name: "Wax", package: "Wax")],
+            dependencies: ["WaxFMBenchCore"],
             path: "Sources/WaxFMBench"
+        ),
+        // Shared by wax-fm-bench and the iPhone app in FMBenchApp.
+        .target(
+            name: "WaxFMBenchCore",
+            dependencies: [.product(name: "Wax", package: "Wax")],
+            path: "Sources/WaxFMBenchCore"
         ),
     ]
 )

@@ -218,3 +218,22 @@ python3 -I $S/fm_recall_score.py --data $D --failures $RUNS/{none,full,user-only
   store that holds earlier questions.
 - `--model stub` skips the model and measures only whether the facts reach it.
 - Scoring uses patterns, not a judge model, so read the output of `--failures` too.
+
+### On an iPhone
+
+`FMBenchApp` runs the same commands on a phone with iOS 27. Keep it unlocked and the app open: iOS
+limits the model in the background. `--out` and `--taught` are file names in the app's Documents.
+
+```bash
+cd Benchmarks/FMBenchApp
+xcodebuild -project FMBenchApp.xcodeproj -scheme FMBenchApp -configuration Release \
+  -destination "id=$PHONE" -derivedDataPath $RUNS/dd -allowProvisioningUpdates DEVELOPMENT_TEAM=$TEAM build
+xcrun devicectl device install app --device $PHONE $RUNS/dd/Build/Products/Release-iphoneos/FMBenchApp.app
+run() { xcrun devicectl device process launch --console --device $PHONE com.wax.fmbench "$@"; }
+run teach --out taught.jsonl
+run answer --taught taught.jsonl --condition full --out full.jsonl
+xcrun devicectl device copy from --device $PHONE --domain-type appDataContainer \
+  --domain-identifier com.wax.fmbench --source Documents/full.jsonl --destination $RUNS/full.jsonl
+```
+
+The wait Wax adds is `total_ms` of `answer --model stub`, less the same run with `--condition none`.
