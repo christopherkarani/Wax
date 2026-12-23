@@ -20,6 +20,10 @@ extension Wax {
         var firstFrameId: UInt64
         var frames: [FrameMeta] = []
         var embeddings: [PutEmbedding] = []
+        /// Frames the commit supersedes, by the frame that replaces them.
+        var supersedes: [SupersedeFrame] = []
+        /// Frames the commit deletes, with their vectors.
+        var deletedFrameIds: [UInt64] = []
         /// Data-region ranges holding the imported payloads.
         var payloadRanges: [Range<UInt64>] = []
         /// What the commit may grow to; `importFrames` refuses a batch that cannot fit.
@@ -51,10 +55,18 @@ extension Wax {
     }
 
     /// Writes the payloads of new frames for the open import and returns their ids, which
-    /// continue after the store's frames and the frames imported before.
-    package func importFrames(_ contents: [Data], options: [FrameMetaSubset]) async throws -> [UInt64] {
+    /// continue after the store's frames and the frames imported before. A frame whose entry
+    /// in `timestampsMs` is `nil` gets the current time, as every frame does without the list.
+    package func importFrames(
+        _ contents: [Data],
+        options: [FrameMetaSubset],
+        timestampsMs: [Int64?]? = nil
+    ) async throws -> [UInt64] {
         guard contents.count == options.count else {
             throw WaxError.encodingError(reason: "importFrames: contents.count (\(contents.count)) != options.count (\(options.count))")
+        }
+        guard timestampsMs == nil || timestampsMs?.count == contents.count else {
+            throw WaxError.encodingError(reason: "importFrames: timestampsMs.count != contents.count (\(contents.count))")
         }
         guard !contents.isEmpty else { return [] }
         return try await withWriteLock {
@@ -70,7 +82,7 @@ extension Wax {
                 let checksum = SHA256Checksum.digest(content)
                 frames.append(try FrameMeta.fromPut(PutFrame(
                     frameId: current.nextFrameId + UInt64(frames.count),
-                    timestampMs: timestampMs,
+                    timestampMs: timestampsMs?[frames.count] ?? timestampMs,
                     options: option,
                     payloadOffset: offset,
                     payloadLength: UInt64(content.count),
@@ -144,6 +156,35 @@ extension Wax {
                 added.append(PutEmbedding(frameId: frameId, dimension: vectorDimension, vector: vector))
             }
             storeFrameImportLocked(&current) { $0.embeddings += added }
+        }
+    }
+
+    /// Retires frames in the open import's commit, so they leave the store in the same step as
+    /// the import's frames enter it. Both lists may name frames the store already has or
+    /// frames of the import. A frame that is already superseded keeps its first replacement.
+    package func importRetirements(
+        superseding supersedes: [(supersededId: UInt64, supersedingId: UInt64)] = [],
+        deleting deletedFrameIds: [UInt64] = []
+    ) async throws {
+        try await withWriteLock {
+            guard var current = frameImport else { throw Self.noFrameImport }
+            for frameId in supersedes.flatMap({ [$0.supersededId, $0.supersedingId] }) + deletedFrameIds
+            where frameId >= current.nextFrameId {
+                throw WaxError.frameNotFound(frameId: frameId)
+            }
+            for (superseded, superseding) in supersedes {
+                // Replacements are always newer, which also rules out cycles.
+                guard superseded < superseding else {
+                    throw WaxError.invalidToc(reason: "frame \(superseding) cannot supersede newer frame \(superseded)")
+                }
+            }
+            storeFrameImportLocked(&current) {
+                $0.supersedes += supersedes.map {
+                    SupersedeFrame(supersededId: $0.supersededId, supersedingId: $0.supersedingId)
+                }
+                $0.deletedFrameIds += deletedFrameIds
+            }
+            dirty = true
         }
     }
 

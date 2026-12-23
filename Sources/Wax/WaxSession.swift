@@ -546,13 +546,17 @@ package actor WaxSession {
     /// caller to abandon.
     ///
     /// Text searches wait from the indexing (the first early batch, if any) to the end of the
-    /// store commit, so none ranks a frame readers cannot see yet. If loading the vectors into
+    /// store commit, so none ranks a frame readers cannot see yet. The vectors of
+    /// `deletedFrameIds`, which ``Wax/importRetirements(superseding:deleting:)`` deleted in
+    /// this commit, leave the engine as well; their text leaves the index when it is next
+    /// staged, and searches skip deleted frames until then. If loading the vectors into
     /// the engine fails after the commit, the next vector search reloads the engine from the
     /// store.
     package func commitFrameImport(
         texts: [(frameId: UInt64, text: String)],
         hasVectors: Bool,
-        memoryBinding: MemoryBinding?
+        memoryBinding: MemoryBinding?,
+        deletedFrameIds: [UInt64] = []
     ) async throws {
         try ensureWritable()
         let early = importTextIndexing
@@ -571,8 +575,12 @@ package actor WaxSession {
             throw error
         }
         await releaseImportSearchHolds(early: early)
-        guard !embeddings.isEmpty, let concreteVectorEngine else { return }
+        guard let concreteVectorEngine, !embeddings.isEmpty || !deletedFrameIds.isEmpty else { return }
         do {
+            for frameId in deletedFrameIds {
+                try await concreteVectorEngine.remove(frameId: frameId)
+            }
+            guard !embeddings.isEmpty else { return }
             if let fault = frameImportVectorLoadFaultForTesting {
                 frameImportVectorLoadFaultForTesting = nil
                 throw fault
