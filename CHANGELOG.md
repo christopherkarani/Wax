@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.55 (2026-12-23)
 
 - New `Memory.Config.sync`. With `.iCloud()`, a person's memories stay the same on all their devices through their own iCloud account, in encrypted fields that the app's developer cannot read. Devices can save, correct and forget offline and sync in any order: nothing is lost, and nothing forgotten comes back. Memories saved with `keepOnDevice: true`, and facts learned from them, never leave the device. Off by default. `syncStatus` says what it is doing, and it stops instead of moving memories to another iCloud account.
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.

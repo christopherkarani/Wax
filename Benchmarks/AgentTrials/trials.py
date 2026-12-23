@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WAX_URL = "https://github.com/christopherkarani/Wax"
-BUNDLE_ID = "dev.wax.trials.ChatApp"
+BUNDLE_ID = "com.example.ChatApp"
 CLAUDE_TOOLS = "Read,Edit,Write,Glob,Grep,Skill,WebFetch,WebSearch"
 STEPS = [
     "remembers in the same launch",
@@ -73,6 +73,9 @@ def run_trials(args) -> None:
                 skills = ".claude/skills" if args.agent == "claude" else ".agents/skills"
                 shutil.copytree(args.guide, workspace / skills / "wax")
             subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+            # Claude Code tells the agent the git user's name, and the owner's leads to the Wax repository.
+            for key, value in [("user.name", "Developer"), ("user.email", "developer@example.com")]:
+                subprocess.run(["git", "config", key, value], cwd=workspace, check=True)
             record = run_agent(args, prompt, workspace, trial, Path(scratch) / "home")
             shutil.copytree(workspace, trial / "ChatApp", ignore=shutil.ignore_patterns(".git"))
         if record["exit"] not in (0, "timeout"):
@@ -147,9 +150,16 @@ def run_agent(args, prompt: str, workspace: Path, trial: Path, home: Path) -> di
         "prompt": args.prompt,
         "guide": str(args.guide) if args.guide else None,
         "wax_ref": args.wax_ref,
+        # Agents also read the repository online, which can be ahead of `wax_ref`.
+        "wax_main": published_main(),
         "exit": exit_code,
         "seconds": round(time.time() - started),
     }
+
+
+def published_main():
+    listing = subprocess.run(["git", "ls-remote", WAX_URL, "refs/heads/main"], capture_output=True, text=True).stdout
+    return listing.split("\t")[0] or None
 
 
 def mentions_wax(project: Path) -> bool:

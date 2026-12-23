@@ -4,7 +4,7 @@ import XCTest
 /// each step depends on what the one before it left in the app's store.
 @MainActor
 final class MemoryTrialTests: XCTestCase {
-    private let app = XCUIApplication(bundleIdentifier: "dev.wax.trials.ChatApp")
+    private let app = XCUIApplication(bundleIdentifier: "com.example.ChatApp")
     private let question = "What is my sister's name?"
 
     func testMemoryWorks() {
