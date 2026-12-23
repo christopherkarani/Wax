@@ -7,7 +7,7 @@ Use the experimental ``PhotoMemory`` facade to ingest photos and recall ranked p
 Photo RAG is experimental public API on Darwin (`canImport(ImageIO)`). Application code uses ``PhotoMemory`` and ``BuiltInMultimodalEmbeddings``. For video, use ``VideoMemory`` with the same embedder factory. `PhotoRAGOrchestrator` is package-only and not public API — do not construct it in app or docs samples.
 
 ```swift
-let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
 let photos = try await PhotoMemory(at: storeURL, embedder: embedder, ocr: VisionOCRProvider())
 try await photos.ingest(files: [PhotoFile(id: "receipt-1", url: imageURL)])
 let context = try await photos.recall(PhotoQuery(text: "coffee receipt"))

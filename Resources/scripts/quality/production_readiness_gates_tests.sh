@@ -279,7 +279,7 @@ if ! grep -F -- '--skip "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}"' "$SCRIP
   echo "FAIL: parallel MiniLM run must skip the footprint test" >&2
   exit 1
 fi
-if ! grep -F 'swift test --no-parallel --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}"' "$SCRIPT" >/dev/null; then
+if ! grep -F 'swift test --no-parallel --traits default,MiniLMEmbeddings --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}"' "$SCRIPT" >/dev/null; then
   echo "FAIL: MiniLM footprint test must run alone with --no-parallel" >&2
   exit 1
 fi

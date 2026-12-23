@@ -162,6 +162,38 @@ private enum Fixture {
     }
 }
 
+#if !MiniLMEmbeddings
+/// MiniLM left the default traits, so an app update meets the stores its last version wrote.
+@Test(arguments: ["MiniLMAll-mean", "MiniLMAll"])
+func aMiniLMStoreMovesToE5InABuildWithoutMiniLM(model: String) async throws {
+    try await TempFiles.withTempFile { url in
+        let e5 = KeywordEmbedder(model: "E5SmallV2-prefixed", rotation: 2)
+        try await Fixture.writeLegacyStore(at: url, legacy: KeywordEmbedder(model: model, rotation: 0))
+
+        let memory = try await MemoryOrchestrator(at: url, config: Fixture.config(), embedder: e5)
+        // Text search answers until the new vectors are in.
+        #expect(await memory.runtimeStats().vectorsNeedReembed)
+        let meanwhile = try await memory.searchExecution(query: "apple", mode: .hybrid(), topK: 3)
+        #expect(meanwhile.effectiveMode == .textOnly)
+        #expect(meanwhile.hits.first?.previewText?.contains("apple") == true)
+        #expect(try await memory.remember(Fixture.documents[0]).deduplicated)
+        try await memory.close()
+
+        let updated = try await MemoryOrchestrator(at: url, config: Fixture.config(autoReembed: true), embedder: e5)
+        try await Fixture.waitUntilReembedded(updated)
+        #expect(await updated.runtimeStats().embeddingStatus == .active(e5.identity))
+        try await Fixture.expectVectorHits(updated)
+        try await updated.close()
+
+        let wax = try await Wax.open(at: url)
+        #expect(await wax.memoryBinding()?.embeddingModel == "E5SmallV2-prefixed")
+        let texts = await wax.frameMetas().compactMap(\.searchText)
+        #expect(Fixture.documents.allSatisfy(texts.contains))
+        try await wax.close()
+    }
+}
+#endif
+
 @Test func readOnlyHostOnStaleStoreNeverStartsReembed() async throws {
     try await TempFiles.withTempFile { url in
         try await Fixture.writeLegacyStore(at: url)
@@ -196,6 +228,27 @@ private enum Fixture {
         try await memory.close()
         #expect(try await Fixture.boundModel(at: url) == "MiniLMAll-mean")
     }
+}
+
+@Test func statusTurnsActiveInTheSameStepAsTheLastVector() async throws {
+    try await TempFiles.withTempFile { url in
+        try await Fixture.writeLegacyStore(at: url)
+        let memory = try await MemoryOrchestrator(at: url, config: Fixture.config(), embedder: Fixture.current())
+        let seen = StatsLog()
+        await memory.setCoverageScanHookForTesting { await seen.add(await memory.runtimeStats()) }
+        try await memory.backfillUnembedded()
+        await memory.setCoverageScanHookForTesting(nil)
+
+        let finished = await seen.stats.filter { !$0.vectorsNeedReembed }
+        #expect(!finished.isEmpty)
+        #expect(finished.allSatisfy { $0.embeddingStatus == .active(Fixture.current().identity) })
+        try await memory.close()
+    }
+}
+
+private actor StatsLog {
+    private(set) var stats: [MemoryOrchestrator.RuntimeStats] = []
+    func add(_ next: MemoryOrchestrator.RuntimeStats) { stats.append(next) }
 }
 
 @Test func interruptedReembedResumesFromCommittedMarker() async throws {

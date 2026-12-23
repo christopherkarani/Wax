@@ -35,7 +35,7 @@ broker-managed live store are refused.
 
 Backfill embeds live searchable frames that have no vector on a verified copy.
 It is idempotent and requires a build with an embedding provider (for example,
-the `MiniLMEmbeddings` trait).
+the `E5Embeddings` trait).
 
 ```bash
 wax-cli embed-backfill \

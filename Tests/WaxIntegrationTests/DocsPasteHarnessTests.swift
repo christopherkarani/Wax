@@ -410,8 +410,8 @@ func docsPastePublicAPISkillAndWebsiteNamePhotoVideoFacades() throws {
 /// Mirrors the `public-api.md` PhotoMemory / VideoMemory construction sample.
 func docsPaste_photoVideoFacades(photoStoreURL: URL, videoStoreURL: URL) async throws {
     let embedder: any MultimodalEmbeddingProvider
-    if ProcessInfo.processInfo.environment["WAX_TEST_MINILM"] == "1" {
-        embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+    if ProcessInfo.processInfo.environment["WAX_TEST_E5"] == "1" {
+        embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
     } else {
         embedder = DeterministicMultimodalEmbedder()
     }

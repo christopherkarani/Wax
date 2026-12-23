@@ -151,7 +151,7 @@ private enum LexRunFixture {
 }
 
 @Test func aV2StoreWithALexBlobOpensAdoptsItAsTheBaseAndAddsDeltas() async throws {
-    let url = try await copyLexMigrationFixture(named: "migration-v2-lex-blob")
+    let url = try await expandedStoreFixture(named: "migration-v2-lex-blob")
     defer { try? FileManager.default.removeItem(at: url) }
 
     // Fixture (written by the build before lex runs): frames 0..<50 indexed with
@@ -200,8 +200,9 @@ private enum LexRunFixture {
     #expect(try await LexRunFixture.reopenedHits(at: url) == after)
 }
 
-/// Expands a gzip fixture with gzip on a GCD thread, off the cooperative pool.
-private func copyLexMigrationFixture(named name: String) async throws -> URL {
+/// Expands `Fixtures/<name>.wax.gz` into a temporary store, with gzip on a GCD thread, off
+/// the cooperative pool.
+func expandedStoreFixture(named name: String) async throws -> URL {
     try await BlockingWork.run {
         guard let bundled = Bundle.module.url(forResource: "\(name).wax", withExtension: "gz") else {
             throw WaxError.io("missing migration fixture \(name).wax.gz")
