@@ -16,6 +16,7 @@ set -euo pipefail
 #   7. Resources/npm/waxmcp/homebrew-wax/Formula/wax.rb (Homebrew SHA256)
 #   8. .pi/extensions/wax-agents/package.json (optional local OpenCode/pi copy)
 #   9. Resources/hermes/README.md (Hermes MCP config reference)
+#  10. Swift package install snippets (README, locales, DocC, iOS docs)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
