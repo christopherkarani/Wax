@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.1.55 (2026-12-23)
+## Unreleased
 
 - New `Memory.Config.sync`. With `.iCloud()`, a person's memories stay the same on all their devices through their own iCloud account, in encrypted fields that the app's developer cannot read. Devices can save, correct and forget offline and sync in any order: nothing is lost, and nothing forgotten comes back. Memories saved with `keepOnDevice: true`, and facts learned from them, never leave the device. Off by default. `syncStatus` says what it is doing, and it stops instead of moving memories to another iCloud account.
+
+## 0.1.55 (2026-12-23)
+
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.
 - `Memory(at:) { … }` and `memory.search(_:) { … }` now compile when called from the main actor, where most app code runs. Swift 6 rejected the closure before.
 - The MiniLM embedding model is no longer in the default download, which makes an app 87 MB smaller. New stores already used e5. A store written by MiniLM moves to e5 when it opens: it re-embeds in the background, answers from text search until that is done, and resumes if the app stops partway. To keep MiniLM, add the `MiniLMEmbeddings` package trait. Code that names `.miniLM` needs that trait, or it throws `unavailable`. The CLI and MCP server still include MiniLM.
