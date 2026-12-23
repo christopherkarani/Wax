@@ -116,6 +116,7 @@ extension MemoryOrchestrator {
             outcomes.append(try await planFact(draft, mayReplacePersonsFacts: false, into: &plan))
         }
         for closing in batch.closings {
+            if let ending = closing.endedBy, outcomes[ending] == .sourcesForgotten { continue }
             guard let fact = try await facts(for: &plan).first(where: { $0.id == closing.id }),
                   fact.isLive, fact.author != .person else { continue }
             await close(fact, endMs: closing.endMs, replacement: nil, in: &plan)

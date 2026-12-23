@@ -9,11 +9,11 @@ import WaxTestSupport
 private final class ScriptedModel: FactModel {
     let name = "scripted"
     private let answer: @Sendable (_ messages: [String], _ call: Int) throws -> String
-    private let revision: @Sendable (_ prompt: String) -> String
+    private let revision: @Sendable (_ prompt: String) async -> String
     private let calls = Mutex<[String]>([])
 
     init(
-        revision: @escaping @Sendable (_ prompt: String) -> String = { _ in "KEEP" },
+        revision: @escaping @Sendable (_ prompt: String) async -> String = { _ in "KEEP" },
         _ answer: @escaping @Sendable (_ messages: [String], _ call: Int) throws -> String
     ) {
         self.revision = revision
@@ -24,7 +24,7 @@ private final class ScriptedModel: FactModel {
     var prompts: [String] { calls.withLock { $0 } }
 
     func reply(instructions: String, prompt: String) async throws -> String {
-        if instructions == FactRevision.instructions { return revision(prompt) }
+        if instructions == FactRevision.instructions { return await revision(prompt) }
         let call = calls.withLock { $0.append(prompt); return $0.count }
         let new = prompt.components(separatedBy: "New messages:\n").last ?? ""
         return try answer(new.split(separator: "\n").filter { $0.hasPrefix("[") }.map(String.init), call)
@@ -244,6 +244,29 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
         let entries = try await memory.entries()
         #expect(ended.first?.validTo == entries.first { $0.id == utrecht }?.savedAt)
         #expect(Set(entries.map(\.id)) == [lisbon, again, utrecht])
+        try await memory.close()
+    }
+}
+
+@Test func aMessageCorrectedWhileItIsReadEndsNothing() async throws {
+    try await TempFiles.withTempFile { url in
+        let store = try await openStore(url)
+        let memory = Memory(orchestrator: store)
+        try await memory.remember("My home is in Lisbon")
+        try await Task.sleep(for: .milliseconds(5))
+        let utrecht = try await memory.remember("My home is in Utrecht now")
+        let model = ScriptedModel(revision: { _ in
+            _ = try? await memory.correct(utrecht, to: "My office is in Utrecht now")
+            return "ENDED 1"
+        }, { messages, _ in
+            messages.joined().contains("Utrecht")
+                ? "1 | home is in Utrecht | User has a home in Utrecht."
+                : "1 | home is in Lisbon | User has a home in Lisbon."
+        })
+        let report = try await writer(store, model, messages: 1).run()
+        #expect(report.ended == 0)
+        #expect(try await memory.entries().contains { $0.text == "My office is in Utrecht now" })
+        #expect(try await memory.facts().map(\.text) == ["User has a home in Lisbon."])
         try await memory.close()
     }
 }

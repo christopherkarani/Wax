@@ -63,10 +63,14 @@ package struct EntryBatch: Sendable, Equatable {
     package struct Closing: Sendable, Equatable {
         package var id: MemoryID
         package var endMs: Int64
+        /// The place in ``EntryBatch/facts`` of the fact that ended this one. If that fact is not
+        /// written because its sources are gone, this one stays open.
+        package var endedBy: Int?
 
-        package init(id: MemoryID, endMs: Int64) {
+        package init(id: MemoryID, endMs: Int64, endedBy: Int? = nil) {
             self.id = id
             self.endMs = endMs
+            self.endedBy = endedBy
         }
     }
 

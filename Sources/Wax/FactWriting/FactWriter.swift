@@ -109,7 +109,9 @@ package struct FactWriter: Sendable {
         }
         var closings: [EntryBatch.Closing] = []
         for index in facts.indices {
-            closings += try await revise(&facts[index], from: window)
+            closings += try await revise(&facts[index], from: window).map {
+                .init(id: $0.id, endMs: $0.endMs, endedBy: index)
+            }
         }
         try Task.checkCancellation()
         guard let last = window.messages.last else { return }
@@ -120,7 +122,7 @@ package struct FactWriter: Sendable {
         )
         let outcomes = try await lease.use { try await $0.perform(.write(batch)) }
         report.windows += 1
-        report.ended += closings.count
+        report.ended += closings.count { $0.endedBy.map { outcomes[$0] != .sourcesForgotten } ?? true }
         for outcome in outcomes {
             switch outcome {
             case .written: report.written += 1
