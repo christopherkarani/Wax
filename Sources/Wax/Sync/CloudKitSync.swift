@@ -110,7 +110,7 @@ actor CloudKitSync: CKSyncEngineDelegate {
 
     /// Fetches and sends now instead of when the system finds it convenient.
     func syncNow() async throws {
-        if engine == nil { try await connect(adoptingAccount: false) }
+        if self.engine == nil { try await connect(adoptingAccount: false) }
         guard let engine else { return }
         try await engine.fetchChanges()
         try await queueChanges()
@@ -176,7 +176,7 @@ actor CloudKitSync: CKSyncEngineDelegate {
             try? PropertyListDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0)
         }
         // Another call may have connected while this one waited.
-        guard !isStopped, engine == nil else { return }
+        guard !isStopped, self.engine == nil else { return }
         serverCopies = [:]
         inFlight = [:]
         let engine = CKSyncEngine(CKSyncEngine.Configuration(
