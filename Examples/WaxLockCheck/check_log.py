@@ -2,11 +2,12 @@
 """Judges a log.jsonl written by WaxLockCheck. Exits 0 only when the check passed.
 
     check_log.py locked  log.jsonl [--min-rounds 20]
-    check_log.py suspend log.jsonl --cycles N            # the app must survive every cycle
-    check_log.py suspend log.jsonl --cycles N --control  # iOS must have ended the app
+    check_log.py suspend log.jsonl --cycles N --crash-logs DIR            # must survive every cycle
+    check_log.py suspend log.jsonl --cycles N --crash-logs DIR --control  # iOS must have ended the app
 """
 import argparse
 import json
+import pathlib
 import sys
 
 DEFAULT_STORES = ["own-default", "own-reopened", "group-default"]
@@ -36,7 +37,14 @@ def check_locked(events, min_rounds):
     return problems
 
 
-def check_suspend(events, cycles, control):
+def lock_kills(folder):
+    """Crash logs in which iOS says it ended the app for holding a lock while suspended (0xdead10cc)."""
+    markers = ("0xdead10cc", str(0xDEAD10CC))
+    logs = sorted(pathlib.Path(folder).glob("*.ips"))
+    return [log.name for log in logs if any(m in log.read_text(errors="replace").lower() for m in markers)]
+
+
+def check_suspend(events, cycles, control, kills):
     launches = [e for e in events if e["event"] == "launch"]
     phases = [e["phase"] for e in events if e["event"] == "phase"]
     failures = [e for e in events if e["event"] in ("save-failed", "fatal")]
@@ -47,12 +55,15 @@ def check_suspend(events, cycles, control):
         if before["pid"] == after["pid"] and seconds(after) - seconds(before) > 5:
             gaps += 1
     print(f"launches {len(launches)}, backgrounded {backgrounds}, suspended and resumed {gaps}, "
-          f"failures {len(failures)}")
+          f"failures {len(failures)}, ended over the lock {kills}")
     if control:
-        return [] if len(launches) > 1 else ["the control was never ended, so this setup proves nothing"]
+        # A relaunch alone isn't proof: iOS also ends suspended apps to free memory.
+        return [] if kills else ["no 0xdead10cc crash log, so this setup has not shown it can catch the problem"]
     problems = []
+    if kills:
+        problems.append("iOS ended the app for holding the lock")
     if len(launches) != 1:
-        problems.append(f"the app was ended and relaunched {len(launches) - 1} times")
+        problems.append(f"the app was ended and relaunched {len(launches) - 1} times, whatever the reason")
     if backgrounds < cycles or gaps < cycles:
         problems.append(f"need {cycles} suspensions")
     if failures:
@@ -71,14 +82,17 @@ def main():
     parser.add_argument("log")
     parser.add_argument("--min-rounds", type=int, default=20)
     parser.add_argument("--cycles", type=int, default=1)
+    parser.add_argument("--crash-logs", help="folder with the crash logs of this run")
     parser.add_argument("--control", action="store_true")
     args = parser.parse_args()
+    if args.check == "suspend" and not args.crash_logs:
+        parser.error("suspend needs --crash-logs")
     with open(args.log, encoding="utf-8") as handle:
         events = [json.loads(line) for line in handle if line.strip()]
     if args.check == "locked":
         problems = check_locked(events, args.min_rounds)
     else:
-        problems = check_suspend(events, args.cycles, args.control)
+        problems = check_suspend(events, args.cycles, args.control, lock_kills(args.crash_logs))
     for problem in problems:
         print(f"FAIL: {problem}")
     print("FAILED" if problems else "PASSED")
