@@ -640,7 +640,7 @@ func foundationModelsOpenSessionWithBuiltInEmbeddingWhenAvailable() async throws
             let session = try await Memory.openFoundationModelsSession(
                 at: url,
                 config: config,
-                builtInEmbedding: .miniLM,
+                builtInEmbedding: .e5,
                 embeddingOptions: .default,
                 instructions: "You have durable memory.",
                 sessionConfiguration: .init(
@@ -649,18 +649,18 @@ func foundationModelsOpenSessionWithBuiltInEmbeddingWhenAvailable() async throws
                     embeddingPolicy: .never
                 )
             )
-            try await session.remember("Opened with MiniLM built-in embedding.")
-            let context = try await session.recall(query: "MiniLM embedding")
+            try await session.remember("Opened with e5 built-in embedding.")
+            let context = try await session.recall(query: "e5 embedding")
             #expect(!context.query.isEmpty || context.items.count >= 0)
             try await session.close()
         } catch is BuiltInEmbeddingProviderError {
-            // MiniLM trait / model unavailable in this build — skip gracefully.
+            // e5 trait / model unavailable in this build — skip gracefully.
             return
         } catch {
             // CoreML probe failures are environment-dependent.
             let message = String(describing: error)
             if message.localizedCaseInsensitiveContains("unavailable")
-                || message.localizedCaseInsensitiveContains("MiniLM")
+                || message.localizedCaseInsensitiveContains("e5")
                 || message.localizedCaseInsensitiveContains("embed")
             {
                 return

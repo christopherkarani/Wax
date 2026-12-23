@@ -60,7 +60,7 @@ Edit one path.
 
 ## Toolchain and Verification
 
-- Swift 6.2+ (`swift-tools-version: 6.2`; `@concurrent` needs it). Package traits. Default traits: `MiniLMEmbeddings`, `E5Embeddings`, `MiniLMReranker`. Opt-in: `ArcticEmbeddings`, `MCPServer`, `WaxRepo`. Linux CI uses Swift 6.2.
+- Swift 6.2+ (`swift-tools-version: 6.2`; `@concurrent` needs it). Package traits. Default traits: `E5Embeddings`, `MiniLMReranker`. Opt-in: `MiniLMEmbeddings` (87 MB; `MCPServer` and `WaxRepo` turn it on, and tests behind `#if MiniLMEmbeddings` need `--traits default,MiniLMEmbeddings`), `ArcticEmbeddings`, `MCPServer`, `WaxRepo`. Linux CI uses Swift 6.2.
 - Day-to-day: `swift test --filter <TestTargetOrCase>`. MCP process tests require `--traits MCPServer`. MiniLM/Arctic/e5 suites stay skipped unless `WAX_TEST_MINILM=1` / `WAX_TEST_ARCTIC=1` / `WAX_TEST_E5=1`.
 - Do not start with unfiltered `swift test` — it pulls benches. PR gate: `bash Resources/scripts/quality/production_readiness_gates.sh full` (skips soak/burn benches). CI also runs `opt-in-configs` (MiniLM inference + `--traits WaxRepo`); Arctic stays opt-in. `soak-smoke`, `burn-smoke` and `quarantine` run nightly (`nightly-gates.yml`), not on PRs. Known-flaky tests go in `Resources/scripts/quality/quarantined_tests.txt` (never delete them); the nightly `quarantine` mode still runs them.
 - Tests must not `setenv`/`unsetenv`: `--parallel` runs suites concurrently. Inject an `environment:` dictionary into the code under test (or into a spawned `Process`). Assert ordering/events, not tight wall-clock bounds.
@@ -73,7 +73,7 @@ Edit one path.
 
 - Exclusive backend: `memory.provider: wax-memory`. Do not add `wax-memory` to `plugins.enabled`.
 - Current contract: local `is_available()`, background `sync_turn` / `queue_prefetch`, `on_session_switch`, `on_memory_write`, `recall_status`, `backup_paths`. Narrow test: `python3 -m unittest discover -s Resources/hermes/wax-memory-plugin/tests -p 'test_*.py'`.
-- Vector search silently becomes text-only if only one of `wax-cli` / `wax-mcp` is built with embedder traits. Build both with `MiniLMEmbeddings` (and `MCPServer` for the server).
+- Vector search silently becomes text-only if only one of `wax-cli` / `wax-mcp` is built with embedder traits. Build both with the same embedder traits (plus `MCPServer` for the server). A build without `MiniLMEmbeddings` gives a MiniLM store to e5 and re-embeds it.
 
 ## Risk Areas
 

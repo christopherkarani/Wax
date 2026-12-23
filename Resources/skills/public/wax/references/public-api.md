@@ -8,7 +8,7 @@ Source: `Sources/Wax/Memory.swift`
 
 - `public actor Memory`
 - `public init(at url: URL, config: Memory.Config = .default) async throws`
-  - Embedder selection lives on `config.embedding` (`Memory.EmbeddingSource`, default `.automatic`). With `.automatic` and `config.enableVectorSearch == true` (default), the store opens while a built-in provider loads (iOS 18/macOS 15+), then live-attaches: e5 for a new store (default `E5Embeddings` trait), and for an existing store the built-in that wrote its vectors (a MiniLM store keeps MiniLM). Hybrid search is text until attach; `vectorOnly` throws. If no provider activates, status is `unavailable` and any existing vector index remains. Check `stats().embeddingStatus` or `RAGContext.diagnostics`.
+  - Embedder selection lives on `config.embedding` (`Memory.EmbeddingSource`, default `.automatic`). With `.automatic` and `config.enableVectorSearch == true` (default), the store opens while a built-in provider loads (iOS 18/macOS 15+), then live-attaches: e5 for a new store (default `E5Embeddings` trait), and for an existing store the built-in that wrote its vectors. A MiniLM store keeps MiniLM only with the `MiniLMEmbeddings` trait; without it the store moves to e5, using text search until every memory is re-embedded. Hybrid search is text until attach; `vectorOnly` throws. If no provider activates, status is `unavailable` and any existing vector index remains. Check `stats().embeddingStatus` or `RAGContext.diagnostics`.
   - Opening waits for another process's lock on the store file for at most 30 seconds, then throws `WaxError.lockUnavailable`. Earlier releases waited indefinitely. Share one process (for example the MCP HTTP server) per store instead of opening it from several, or let app and extension take turns with `config.fileLocking`.
   - `Memory` owns the store it opens: if the text index is missing frames (after a crash, or frames written without one), opening indexes them and `close()` commits that. A store opened only to read can therefore still be written once on close.
 - `public init(at url: URL, configure: (inout Memory.Config) -> Void) async throws` — convenience closure form of the above.
@@ -148,7 +148,7 @@ Source: `Sources/Wax/RAG/RAGContext.swift`
 - `.disabled` — vector search was explicitly turned off
 - `.loading` — a provider is compiling; text operations remain available
 - `.active(EmbeddingIdentity?)` — provider ready
-- `.degraded(EmbeddingIdentity?, reason: String)` — provider ready, but some existing frames have no vectors, or (reason `"vectors from superseded MiniLM revision"`) the stored vectors come from the pre-mean-pooling MiniLM. In that case the store re-embeds every frame that has a vector, starting when it opens, while search uses the text lane. Progress is committed as it goes, so a store closed mid-way resumes where it stopped. When it finishes, the store is rebound to `MiniLMAll-mean`; older Wax builds then refuse to open it.
+- `.degraded(EmbeddingIdentity?, reason: String)` — provider ready, but some existing frames have no vectors, or (reason `"vectors from superseded MiniLM revision"`) the stored vectors come from the pre-mean-pooling MiniLM, or (reason `"vectors from MiniLM, which this build does not include"`) from MiniLM in a build without its trait. In both cases the store re-embeds every frame that has a vector, starting when it opens, while search uses the text lane. Progress is committed as it goes, so a store closed mid-way resumes where it stopped. When it finishes, the store is rebound to `MiniLMAll-mean` or `E5SmallV2-prefixed`; older Wax builds then refuse to open it.
 - `.unavailable(reason: String)` — no provider could be activated; a vector index may still exist
 - `isQueryEmbedderConfigured` — `true` only for `active` and `degraded`
 
@@ -171,9 +171,9 @@ Use `Memory` for text memory and search. `FrameStore` frames are not indexed.
 Source: `Sources/Wax/BuiltInEmbeddings.swift`
 
 - `public enum BuiltInEmbeddingProvider { case miniLM, arctic, e5 }`
-  - `.miniLM` — all-MiniLM-L6-v2 CoreML embedder; iOS 18/macOS 15+, default `MiniLMEmbeddings` trait.
+  - `.miniLM` — all-MiniLM-L6-v2 CoreML embedder; iOS 18/macOS 15+, `MiniLMEmbeddings` trait (87 MB, not on by default; without it `.builtIn(.miniLM)` throws `unavailable`).
   - `.arctic` — Snowflake Arctic Embed Small; iOS 18/macOS 15+, `ArcticEmbeddings` trait.
-  - `.e5` — `intfloat/e5-small-v2` (MIT), mean pooling, `"query: "` / `"passage: "` prefixes; iOS 18/macOS 15+, `E5Embeddings` trait.
+  - `.e5` — `intfloat/e5-small-v2` (MIT), mean pooling, `"query: "` / `"passage: "` prefixes; iOS 18/macOS 15+, default `E5Embeddings` trait.
 - `public enum BuiltInEmbeddings { public static func make(_:options:) async throws -> any EmbeddingProvider }`
 - `public struct BuiltInEmbeddingProviderOptions` (`batchSize`, `prewarmBatchSize`, `allowLowPrecisionGPU`, `timeoutSeconds`, `computeUnitsOrder`).
 - `public enum BuiltInEmbeddingComputeUnit { cpuOnly, cpuAndGPU, cpuAndNeuralEngine, all }`
@@ -240,7 +240,7 @@ Available when `canImport(ImageIO)`. These are the public facades. Do not constr
 - `VideoFile.id` is `VideoID`. Canonical init takes `VideoID`; `VideoFile(id: String, url:)` wraps `source: .file` (trim; empty id falls back to the file URL). `VideoScope.assetIDs` is `[VideoID]`. Wrap Photos `localIdentifier` as `VideoID(source: .photos, id:)`. On-disk video metadata stays strings.
 
 ```swift
-let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
 let photos = try await PhotoMemory(at: storeURL, embedder: embedder, ocr: VisionOCRProvider())
 try await photos.ingest(files: [PhotoFile(id: PhotoID(source: .file, id: "receipt-1"), url: imageURL)])
 let context = try await photos.recall(PhotoQuery(text: "coffee receipt"))
@@ -264,6 +264,6 @@ The following are `package`-access internals. They are used by Wax's own CLI/MCP
 - `MemoryOrchestrator`, `OrchestratorConfig`, `FastRAGConfig` (the engine behind `Memory`)
 - `PhotoRAGOrchestrator`, `VideoRAGOrchestrator` (engines behind `PhotoMemory` / `VideoMemory`)
 - `WaxSession`, `Wax` actor, `SearchRequest`, `SearchResponse`, `FrameFilter`, structured-memory types (`EntityKey`, facts)
-- `MiniLMEmbedder` (use `BuiltInEmbeddings.make(.miniLM)` or `Memory.Config.embedding = .builtIn(.miniLM)` instead)
+- `MiniLMEmbedder` (use `BuiltInEmbeddings.make(.e5)` or `Memory.Config.embedding = .builtIn(.e5)` instead)
 
 The MCP server's entity and fact graph (`entity_upsert`, `fact_assert`, `facts_query`) is a separate feature and stays MCP/broker-facing. Swift apps keep facts with `Memory.learn`.

@@ -97,7 +97,8 @@ package actor MemoryOrchestrator {
     /// Internal only because of the file split; use only from MemoryOrchestrator's own extensions.
     var accessStatsFrameId: UInt64?
     private var hasEnsuredMemoryBinding = false
-    /// Set while the store's vectors come from a superseded revision of the attached model
+    /// Set while the store's vectors come from a superseded revision of the attached model, or
+    /// from MiniLM in a build without it
     /// (``MemoryBindingCompatibility/Verdict/needsReembed(reason:)``). The vector lane is
     /// excluded from search, and the next backfill re-embeds every live frame before the
     /// binding is replaced, so an interrupted re-embed restarts on the next open.

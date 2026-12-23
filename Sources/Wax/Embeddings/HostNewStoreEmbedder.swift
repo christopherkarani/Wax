@@ -32,7 +32,7 @@ package enum HostNewStoreEmbedder {
         available: [BuiltInEmbeddingProvider: EmbeddingIdentity]
     ) -> BuiltInEmbeddingProvider {
         guard available[.e5] != nil else { return .miniLM }
-        // Without MiniLM in the build a MiniLM store gets no vector search, so nothing to match.
+        // Without MiniLM in the build e5 takes its stores over, so there is nothing to match.
         guard let miniLM = available[.miniLM] else { return .e5 }
         for case let state? in states where isBoundToMiniLM(state, miniLM: miniLM) {
             return .miniLM

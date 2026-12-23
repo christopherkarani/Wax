@@ -26,8 +26,8 @@ Do not load this skill at session start or for MCP `remember` / `recall` /
 
 ## Core Workflow
 1. Choose a `.wax` store URL.
-2. Open `Memory(at:)` — `.automatic` opens immediately while the built-in embedder loads (e5 for a new store, the one that wrote an existing store; iOS 18/macOS 15+, default `E5Embeddings` and `MiniLMEmbeddings` traits), then live-attaches. Check `stats().embeddingStatus`.
-3. Or select the embedder in config: `Memory(at: url) { $0.embedding = .custom(MyEmbedder()) }`, or force a built-in via `$0.embedding = .builtIn(.miniLM)` (throws when unavailable).
+2. Open `Memory(at:)` — `.automatic` opens immediately while the built-in embedder loads (e5; iOS 18/macOS 15+, default `E5Embeddings` trait; a store written by MiniLM moves to e5 in the background unless the `MiniLMEmbeddings` trait is on), then live-attaches. Check `stats().embeddingStatus`.
+3. Or select the embedder in config: `Memory(at: url) { $0.embedding = .custom(MyEmbedder()) }`, or force a built-in via `$0.embedding = .builtIn(.e5)` (throws when unavailable).
 4. Call `save(...)` to ingest and `search(...)` to retrieve `RAGContext`.
 5. Call `flush()` or `close()` to persist.
 
@@ -82,7 +82,7 @@ func demoDefault() async throws {
         .appendingPathComponent("wax-memory")
         .appendingPathExtension("wax")
 
-    // Semantic search out of the box on iOS 18/macOS 15+ (built-in MiniLM).
+    // Semantic search out of the box on iOS 18/macOS 15+ (built-in e5).
     let memory = try await Memory(at: url)
     try await memory.save("User: prefers Swift over Java.")
 
@@ -160,7 +160,7 @@ import Foundation
 import Wax
 
 func demoPhotoMemory(storeURL: URL, imageURL: URL) async throws {
-    let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+    let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
     let photos = try await PhotoMemory(at: storeURL, embedder: embedder, ocr: VisionOCRProvider())
     try await photos.ingest(files: [PhotoFile(id: "receipt-1", url: imageURL)])
     let context = try await photos.recall(PhotoQuery(text: "coffee receipt"))
@@ -176,7 +176,7 @@ func demoPhotoMemory(storeURL: URL, imageURL: URL) async throws {
 - `MemoryID`: Names a memory or fact, the same on every device.
 - `RAGContext`: Retrieval output with items, total token count, and `diagnostics` (requested vs. effective mode).
 - `EmbeddingProvider`: Supplies text embeddings for vector search.
-- `BuiltInEmbeddingProvider`: `.miniLM` / `.arctic` / `.e5` on-device CoreML embedders (iOS 18/macOS 15+).
+- `BuiltInEmbeddingProvider`: `.e5`, or `.miniLM` / `.arctic` with their traits; on-device CoreML embedders (iOS 18/macOS 15+).
 
 ## References
 - `references/public-api.md`

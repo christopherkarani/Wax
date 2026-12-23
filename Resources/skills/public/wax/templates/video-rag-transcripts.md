@@ -22,7 +22,7 @@ struct HostTranscripts: VideoTranscriptProvider {
 }
 
 func indexStandup(storeURL: URL, movieURL: URL) async throws {
-    let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+    let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
     let videos = try await VideoMemory(
         at: storeURL,
         embedder: embedder,
