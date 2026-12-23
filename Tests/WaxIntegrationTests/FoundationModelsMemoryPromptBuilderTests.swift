@@ -408,6 +408,7 @@ func chatTurnsThatRarelyHoldAFactComeAfterStatements() {
         item(1, "user", "Can I order the salmon?"),
         item(2, "assistant", "Yes, you can order the salmon."),
         item(3, "user", "我可以吃鱼吗？"),
+        item(9, "assistant", "I cannot confirm what is on the menu."),
         item(4, "user", "We moved to Utrecht. Any tips for the first week?"),
         item(5, nil, "What does the fish menu include?"),
         item(6, "user", "I don't eat meat or fish."),
@@ -415,5 +416,5 @@ func chatTurnsThatRarelyHoldAFactComeAfterStatements() {
         item(8, "user", "What did I say? I drink it black now"),
     ]
 
-    #expect(items.statementsFirst().map(\.frameId) == [4, 5, 6, 7, 8, 2, 1, 3])
+    #expect(items.statementsFirst().map(\.frameId) == [2, 4, 5, 6, 7, 8, 9, 1, 3])
 }

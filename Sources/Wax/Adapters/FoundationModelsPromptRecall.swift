@@ -22,30 +22,30 @@ package extension FoundationModelsMemorySessionConfig {
 
 package extension [RAGContext.Item] {
     /// Moves saved chat turns that rarely hold a fact behind everything else, keeping the
-    /// search order within each group: first the model's own replies, then questions the user
-    /// asked. Text that isn't a chat turn stays where it ranks.
+    /// search order within each group: every model reply but the best match, then questions
+    /// the user asked. Text that isn't a chat turn stays where it ranks.
+    ///
+    /// One reply keeps its place because it may be what the user asks about ("Which book did
+    /// you suggest?"). More of them bring back the model's old refusals and mistakes.
     func statementsFirst() -> [RAGContext.Item] {
-        // TEMPORARY, for the experiment only: compare orders without rebuilding.
-        let order = ProcessInfo.processInfo.environment["WAX_EXP_ORDER"] ?? "rank"
-        if order == "base" { return self }
-        var statements: [RAGContext.Item] = []
+        var leading: [RAGContext.Item] = []
         var replies: [RAGContext.Item] = []
         var questions: [RAGContext.Item] = []
-        var keptReply = false
+        var hasReply = false
         for item in self {
             switch item.metadata["wax.role"] {
-            case "assistant" where order == "one" && !keptReply:
-                keptReply = true
-                statements.append(item)
-            case "assistant":
+            case "assistant" where hasReply:
                 replies.append(item)
+            case "assistant":
+                hasReply = true
+                leading.append(item)
             case "user" where item.text.asksOnly:
                 questions.append(item)
             default:
-                statements.append(item)
+                leading.append(item)
             }
         }
-        return statements + replies + questions
+        return leading + replies + questions
     }
 }
 

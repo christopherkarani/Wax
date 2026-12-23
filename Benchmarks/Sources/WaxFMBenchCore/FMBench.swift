@@ -183,14 +183,14 @@ struct FMBench {
         }
     }
 
-    /// Runs many sessions on one store at once and checks that every turn was saved.
+    /// Runs many sessions on one store at once and checks each answer and that each prompt was saved.
     private func concurrent() async throws {
         let model = try languageModel()
         let count = try integer("sessions", default: 8)
         try await withStore { memory in
             try await fill(memory, taught: taughtTurns(), noise: integer("noise", default: 0), userOnly: false)
             let storeErrors = Mutex(0)
-            let results = await withTaskGroup(of: (marker: String, error: String?).self) { group in
+            let results = await withTaskGroup(of: (marker: String, answer: String, error: String?).self) { group in
                 for index in 0..<count {
                     group.addTask {
                         let marker = "parcel-\(1000 + index)"
@@ -198,10 +198,10 @@ struct FMBench {
                             storeErrors.withLock { $0 += 1 }
                         })
                         do {
-                            _ = try await chat.respond(to: "My package \(marker) arrives soon. What is my dog called?")
-                            return (marker, nil)
+                            let answer = try await chat.respond(to: "My package \(marker) arrives soon. What is my dog called?").content
+                            return (marker, answer, nil)
                         } catch {
-                            return (marker, String(describing: error))
+                            return (marker, "", String(describing: error))
                         }
                     }
                 }
@@ -213,7 +213,8 @@ struct FMBench {
                 if !hits.items.contains(where: { $0.text.contains(result.marker) }) { missing += 1 }
             }
             let errors = results.compactMap(\.error)
-            print("concurrent sessions=\(count) failed_responses=\(errors.count) store_errors=\(storeErrors.withLock { $0 }) missing_turns=\(missing)")
+            let wrong = results.count { $0.error == nil && !$0.answer.contains("Biscuit") }
+            print("concurrent sessions=\(count) failed_responses=\(errors.count) store_errors=\(storeErrors.withLock { $0 }) missing_turns=\(missing) wrong_answers=\(wrong)")
             for error in Set(errors) { print("  error: \(error)") }
         }
     }

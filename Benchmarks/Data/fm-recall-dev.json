@@ -265,7 +265,10 @@
      "kotlin"
     ]
    ],
-   "reject": []
+   "reject": [
+    "python",
+    "javascript"
+   ]
   },
   {
    "id": "direct-07",
@@ -530,7 +533,8 @@
      "without alcohol",
      "don't drink",
      "stopped drinking",
-     "mocktail"
+     "mocktail",
+     "green tea"
     ]
    ],
    "reject": []
@@ -596,7 +600,8 @@
      "afraid",
      "thunder",
      "comfort",
-     "fear"
+     "fear",
+     "calm"
     ]
    ],
    "reject": []

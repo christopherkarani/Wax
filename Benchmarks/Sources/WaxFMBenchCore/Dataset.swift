@@ -56,7 +56,7 @@ struct NoiseGenerator {
         ])
         let number = next(900) + 100
         return (
-            "How do I \(task) \(detail)? This is question \(number) today.",
+            "How do I \(task) \(detail), now that I have asked \(number) questions?",
             "Start with the simple version: set everything out, take it step by step, and check the result before you finish."
         )
     }
