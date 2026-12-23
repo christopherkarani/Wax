@@ -68,11 +68,14 @@ def collect(args: argparse.Namespace) -> None:
                 match = LINE.match(line)
                 if match:
                     notes[int(match.group(1))] = match.group(2).strip()
+            speakers = dict(re.findall(r"^(\d+)\. ([^:\n]+):", request["prompt"].split("Messages:\n")[-1], re.M))
             for index, turn_id in enumerate(request["turns"], 1):
                 if index not in notes:
                     missing += 1  # apply keeps the message's own words
                     continue
-                note = "" if notes[index] in {"-", "–", "—", ""} else notes[index]
+                # The packer writes the name in front already.
+                note = re.sub(rf"^{re.escape(speakers[str(index)])}(:\s*|\s+(?!and\b|&))", "", notes[index])
+                note = "" if note in {"-", "–", "—"} else note
                 written += bool(note)
                 empty += not note
                 out.write(json.dumps({"conv": request["conv"], "id": turn_id, "note": note}) + "\n")
