@@ -63,7 +63,7 @@ def run_trials(args) -> None:
         trial = args.out / f"{args.agent}-{args.prompt}-{index:02d}"
         if (trial / "run.json").exists():
             continue
-        shutil.rmtree(trial, ignore_errors=True)
+        set_aside(trial)
         trial.mkdir(parents=True)
         # The agent works outside any repository, so it can't read this harness or the test.
         with tempfile.TemporaryDirectory(prefix="chatapp-", ignore_cleanup_errors=True) as scratch:
@@ -76,11 +76,23 @@ def run_trials(args) -> None:
             record = run_agent(args, prompt, workspace, trial, Path(scratch) / "home")
             shutil.copytree(workspace, trial / "ChatApp", ignore=shutil.ignore_patterns(".git"))
         if record["exit"] not in (0, "timeout"):
-            # A usage limit or an outage says nothing about the agent. The next run tries this trial again.
+            # Often a usage limit or an outage, which says nothing about the agent. The next run
+            # tries this trial again and keeps this one under `failed-runs`, to be reported.
+            write_json(trial / "failed-run.json", record)
             sys.exit(f"{trial.name}: agent exit {record['exit']}, see {trial / 'agent.jsonl'}")
         record["mentions_wax"] = mentions_wax(trial / "ChatApp")
         write_json(trial / "run.json", record)
         print(f"{trial.name}: agent exit {record['exit']}, {record['seconds']} s", flush=True)
+
+
+def set_aside(trial: Path) -> None:
+    """Moves an unfinished trial out of the way, so a new run never erases a failed one."""
+    if not trial.exists():
+        return
+    kept = trial.parent / "failed-runs"
+    kept.mkdir(exist_ok=True)
+    number = len(list(kept.glob(f"{trial.name}-attempt-*"))) + 1
+    trial.rename(kept / f"{trial.name}-attempt-{number}")
 
 
 def run_agent(args, prompt: str, workspace: Path, trial: Path, home: Path) -> dict:
@@ -231,6 +243,9 @@ def same_assistant(trial: Path) -> bool:
 
 
 def print_report(args) -> None:
+    failed = sorted(args.out.glob("failed-runs/*")) + [
+        path.parent for path in sorted(args.out.glob("*/failed-run.json"))
+    ]
     groups = {}
     for trial in trials(args.out):
         run = json.loads((trial / "run.json").read_text())
@@ -255,6 +270,8 @@ def print_report(args) -> None:
         for trial, _, grade in results:
             if grade and not grade["passed"]:
                 print(f"- {trial.name}: {grade['failure'] or 'Assistant.swift was changed'}")
+    for run in failed:
+        print(f"- {run.name}: agent run failed, not counted above")
 
 
 def trials(out: Path) -> list:
