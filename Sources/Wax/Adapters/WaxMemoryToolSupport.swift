@@ -656,21 +656,39 @@ public enum WaxMemoryToolExecutor: Sendable {
         alpha: Float? = nil,
         embeddingPolicy: Memory.EmbeddingPolicy? = nil
     ) async throws -> RAGContext {
+        try await searchWithFallback(
+            memory: memory,
+            config: config,
+            query: query,
+            alpha: alpha,
+            embeddingPolicy: embeddingPolicy
+        ) { $0.topK = config.topK(topK) }
+    }
+
+    /// As above, with `configure` applied to the options of both attempts.
+    static func searchWithFallback(
+        memory: Memory,
+        config: WaxMemoryToolConfig,
+        query: String,
+        alpha: Float? = nil,
+        embeddingPolicy: Memory.EmbeddingPolicy?,
+        configure: (inout Memory.SearchOptions) -> Void
+    ) async throws -> RAGContext {
         var effective = config
         if let embeddingPolicy {
             effective.embeddingPolicy = embeddingPolicy
         }
-        let primary = effective.searchOptions(topK: topK, alpha: alpha)
+        var primary = effective.searchOptions(alpha: alpha)
+        configure(&primary)
         do {
             return try await memory.search(query, options: primary)
         } catch {
             guard effective.fallbackToTextOnVectorFailure else { throw error }
             switch effective.embeddingPolicy {
             case .always, .automatic:
-                return try await memory.search(
-                    query,
-                    options: effective.textOnlySearchOptions(topK: topK)
-                )
+                var textOnly = effective.textOnlySearchOptions()
+                configure(&textOnly)
+                return try await memory.search(query, options: textOnly)
             case .never:
                 throw error
             }

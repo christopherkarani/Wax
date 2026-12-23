@@ -126,6 +126,34 @@ public struct FoundationModelsMemoryPromptBuilder: Sendable, Equatable {
         }
     }
 
+    /// Places a finished memory block next to the user prompt, in this builder's style.
+    package func prepare(
+        userPrompt: String,
+        block: MemoryBlockWriter.Block?,
+        recalledItemCount: Int
+    ) -> PreparedMemoryPrompt {
+        let cleanedPrompt = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let promptBody = cleanedPrompt.isEmpty ? userPrompt : cleanedPrompt
+        var prepared = PreparedMemoryPrompt(
+            prompt: promptBody,
+            includedItemCount: block?.itemCount ?? 0,
+            recalledItemCount: recalledItemCount,
+            truncatedByBudget: block?.isTruncated ?? (recalledItemCount > 0)
+        )
+        guard let block else { return prepared }
+        switch injectionStyle {
+        case .xmlTags:
+            prepared.prompt = [
+                block.text, "", "<user_prompt>", Self.escapeXMLText(promptBody), "</user_prompt>",
+            ].joined(separator: "\n")
+        case .plainBullets:
+            prepared.prompt = "\(block.text)\n\n\(promptBody)"
+        case .instructionsAppendix:
+            prepared.memoryAppendix = block.text
+        }
+        return prepared
+    }
+
     // MARK: - Budget selection
 
     private struct SelectedItem: Sendable, Equatable {
@@ -430,6 +458,14 @@ public struct FoundationModelsMemorySessionConfig: Sendable, Equatable {
     /// Character budget applied at prepare time via ``promptBuilder``'s
     /// `maxMemoryCharacters` (`nil` = unlimited). Overrides the builder's budget field.
     public var memoryCharacterBudget: Int?
+    /// Token budget for the whole memory block, headings and tags included. When set, it
+    /// replaces ``memoryCharacterBudget`` and ``promptBuilder``'s limits: memories are added
+    /// best first until the budget is reached, and shown in time order under their day.
+    /// `nil` keeps the character budget.
+    ///
+    /// Tokens are counted by the model itself where it offers a count (Apple's on-device model
+    /// from OS 26.4), and otherwise estimated on the high side.
+    public var memoryTokenBudget: MemoryTokenBudget?
     public var structuredPersistence: StructuredPersistence
     /// Which Foundation Models tool kit to register when `includeMemoryTools` is true.
     public var toolKit: WaxMemoryToolKit
@@ -452,7 +488,8 @@ public struct FoundationModelsMemorySessionConfig: Sendable, Equatable {
         injectionStyle: MemoryInjectionStyle = .xmlTags,
         memoryCharacterBudget: Int? = 1_200,
         structuredPersistence: StructuredPersistence = .stringDescribing,
-        toolKit: WaxMemoryToolKit = .focused
+        toolKit: WaxMemoryToolKit = .focused,
+        memoryTokenBudget: MemoryTokenBudget? = nil
     ) {
         self.persistencePolicy = persistencePolicy
         self.contextStrategy = contextStrategy
@@ -464,6 +501,7 @@ public struct FoundationModelsMemorySessionConfig: Sendable, Equatable {
         self.assistantMetadata = assistantMetadata
         self.injectionStyle = injectionStyle
         self.memoryCharacterBudget = memoryCharacterBudget
+        self.memoryTokenBudget = memoryTokenBudget
         self.structuredPersistence = structuredPersistence
         self.toolKit = toolKit
 

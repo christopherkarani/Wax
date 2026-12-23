@@ -413,6 +413,13 @@ public actor Memory {
         return Self.removingHighlightMarkers(from: context)
     }
 
+    /// When each frame was saved, in milliseconds since 1970.
+    package func timestamps(ofFrames frameIDs: [UInt64]) async throws -> [UInt64: Int64] {
+        try await lease.use { orchestrator in
+            await orchestrator.wax.frameMetasIncludingPending(frameIds: frameIDs).mapValues(\.timestamp)
+        }
+    }
+
     /// Snippets keep the text index's private-use highlight markers while they are ranked.
     /// Callers, and the prompts they build, get plain text.
     private static func removingHighlightMarkers(from context: RAGContext) -> RAGContext {

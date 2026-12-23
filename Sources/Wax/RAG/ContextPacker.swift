@@ -69,12 +69,21 @@ package struct ContextPacker: Sendable {
     ) async rethrows -> Packed? {
         guard budget > 0, !candidates.isEmpty else { return nil }
         var best: Packed?
-        // Characters are cheap to add up and tokens are not, so memories are chosen by length
-        // and the finished text is counted. The length limit then moves toward the budget.
+        // Lengths are cheap to add up and tokens are not, so memories are chosen by length and
+        // the finished text is counted. The length limit then moves toward the budget, between
+        // the longest limit that fit and the shortest that did not.
         var limit = budget * 4
+        var fitting = 0
+        var tooLong = Int.max
         for _ in 0..<Self.maxAttempts {
             let kept = select(candidates, limit: limit)
-            guard !kept.isEmpty else { break }
+            guard !kept.isEmpty else {
+                // Too little room for the next memory. A longer limit was too long, so look between.
+                guard tooLong < Int.max, tooLong - limit > 1 else { break }
+                fitting = max(fitting, limit)
+                limit += (tooLong - limit) / 2
+                continue
+            }
             let text = Self.render(candidates, kept: kept)
             let tokens = try await countTokens(text)
             if tokens <= budget {
@@ -92,26 +101,38 @@ package struct ContextPacker: Sendable {
                 let isComplete = best?.isTruncated == false
                 if isComplete || tokens * 100 >= budget * Self.fullEnoughPercent { break }
             }
-            let next = limit * budget * 98 / max(1, tokens * 100)
-            guard next != limit, next > 0 else { break }
+            if tokens <= budget { fitting = max(fitting, limit) } else { tooLong = min(tooLong, limit) }
+            guard tooLong - fitting > 1 else { break }
+            var next = limit * budget * 98 / max(1, tokens * 100)
+            if next <= fitting || next >= tooLong {
+                next = tooLong == Int.max ? limit * 2 : fitting + (tooLong - fitting) / 2
+            }
             limit = next
         }
         return best
     }
 
-    private static let maxAttempts = 6
+    private static let maxAttempts = 10
     /// A text this close to the budget is not packed again for the last few tokens.
     private static let fullEnoughPercent = 95
 
-    /// The sentences to keep, by candidate index, within `limit` characters.
+    /// A length that follows token counts: a character of English is about a quarter of a token,
+    /// while one of Chinese or an emoji is one or more.
+    private static func size(_ text: String) -> Int {
+        text.utf8.reduce(0) { $0 + ($1 < 0x80 ? 1 : 2) }
+    }
+
+    /// The sentences to keep, by candidate index, within a total length of `limit`.
     private func select(_ candidates: [Candidate], limit: Int) -> [Int: Set<Int>] {
         var kept: [Int: Set<Int>] = [:]
         var days: Set<String> = []
         var size = 0
-        func cost(_ candidate: Candidate, _ sentences: [Int]) -> Int {
+        let sizes = candidates.map { $0.sentences.map(Self.size) }
+        func cost(_ position: Int, _ sentences: [Int]) -> Int {
+            let candidate = candidates[position]
             let header = candidate.day.map { days.contains($0) ? 0 : $0.count + 3 } ?? 0
             let speaker = candidate.speaker.map { $0.count + 2 } ?? 2
-            return header + speaker + sentences.reduce(0) { $0 + candidate.sentences[$1].count + 3 }
+            return header + speaker + sentences.reduce(0) { $0 + sizes[position][$1] + 3 }
         }
 
         for (position, candidate) in candidates.enumerated() where !candidate.sentences.isEmpty {
@@ -124,20 +145,20 @@ package struct ContextPacker: Sendable {
                 }
             }
             guard !wanted.isEmpty else { continue }
-            if size + cost(candidate, wanted) > limit {
+            if size + cost(position, wanted) > limit {
                 // Too long for the room left: its best sentences that still fit. Without scores
                 // those are the first ones.
                 let order = scores.isEmpty ? wanted : wanted.sorted {
                     scores[$0] != scores[$1] ? scores[$0] > scores[$1] : $0 < $1
                 }
                 var fitting: [Int] = []
-                for index in order where size + cost(candidate, fitting + [index]) <= limit {
+                for index in order where size + cost(position, fitting + [index]) <= limit {
                     fitting.append(index)
                 }
                 guard !fitting.isEmpty else { continue }
                 wanted = fitting
             }
-            size += cost(candidate, wanted)
+            size += cost(position, wanted)
             kept[position] = Set(wanted)
             if let day = candidate.day { days.insert(day) }
         }
@@ -145,7 +166,7 @@ package struct ContextPacker: Sendable {
         for (position, candidate) in candidates.enumerated() {
             guard var sentences = kept[position] else { continue }
             for index in candidate.sentences.indices where !sentences.contains(index) {
-                let extra = candidate.sentences[index].count + 3
+                let extra = sizes[position][index] + 3
                 guard size + extra <= limit else { continue }
                 sentences.insert(index)
                 size += extra

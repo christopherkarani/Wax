@@ -215,6 +215,7 @@ When `canImport(FoundationModels)`: `memory.foundationModelsMemoryTool()`, `memo
 On iOS 27/macOS 27 with Xcode 27, any `LanguageModel` works:
 
 - `LanguageModelSession.DynamicProfile.waxMemory(_ memory: Memory, configuration: FoundationModelsMemorySessionConfig = .default, onError: (@Sendable (any Error) -> Void)? = nil)` — profile modifier that recalls before each prompt and saves the turn after each response. Recalled memory reaches the model but not `session.transcript`. Store failures go to `onError` (logged when `nil`) and never fail the response. It adds no tools; list `memory.foundationModelsTools(kit:)` inside the profile for those.
+- `public enum MemoryTokenBudget { case automatic, automaticForWindow(Int), tokens(Int) }` — `FoundationModelsMemorySessionConfig(memoryTokenBudget:)` caps the whole recalled-memory block in tokens, headings and tags included. `.automatic` is a quarter of the model's context window, at most 2,000. `nil` (the default) keeps the 1,200-character item budget. Apple's on-device model counts its own tokens (OS 26.4+) in `WaxFoundationModelSession`; elsewhere, `.waxMemory` included, the count is an estimate on the high side.
 - `memory.foundationModelsSession(model: some LanguageModel, ...)` and `WaxFoundationModelSession.init(memory:model:...)` — the wrapper session on any model.
 
 ```swift

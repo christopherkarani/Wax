@@ -126,6 +126,17 @@ struct WaxMemoryTurnRecorder: Sendable {
         builder.injectionStyle = configuration.injectionStyle
         builder.maxMemoryCharacters = configuration.memoryCharacterBudget
         do {
+            if let budget = configuration.memoryTokenBudget {
+                // A profile does not say which model it runs on, so the count is an estimate.
+                turn.memoryBlock = try await MemoryBlockWriter.recall(
+                    text,
+                    from: memory,
+                    configuration: configuration,
+                    limit: budget.limit(),
+                    countTokens: MemoryTokenEstimate.count
+                ).block?.text
+                return turn
+            }
             let context = try await WaxMemoryToolExecutor.searchWithFallback(
                 memory: memory,
                 config: configuration.toolConfig,

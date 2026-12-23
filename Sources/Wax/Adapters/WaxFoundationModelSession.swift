@@ -68,6 +68,28 @@ public enum WaxFoundationModelsAvailability: Sendable, Equatable {
     }
 }
 
+/// Counts tokens the way a session's model does.
+@available(macOS 26.0, iOS 26.0, visionOS 26.0, *)
+@available(tvOS, unavailable)
+@available(watchOS, unavailable)
+struct ModelTokenizer: Sendable {
+    /// The model's context window, or `nil` when it does not report one.
+    let contextSize: Int?
+    let count: @Sendable (String) async throws -> Int
+
+    /// `nil` is a model that does not count tokens for us: the count is then an estimate.
+    init(_ model: SystemLanguageModel?) {
+        contextSize = model?.contextSize
+        count = { text in
+            if let model, #available(macOS 26.4, iOS 26.4, visionOS 26.4, *),
+               let tokens = try? await model.tokenCount(for: Prompt(text)) {
+                return tokens
+            }
+            return try await MemoryTokenEstimate.count(text)
+        }
+    }
+}
+
 /// A memory-backed Foundation Models chat session.
 ///
 /// Wraps a ``LanguageModelSession`` on the on-device system model or, on OS 27, on any
@@ -100,6 +122,8 @@ public actor WaxFoundationModelSession {
     private let memory: Memory
     /// Starts a fresh ``LanguageModelSession`` on this session's model.
     private let makeLanguageModelSession: @Sendable ([any Tool], String?) -> LanguageModelSession
+    /// How this session's model counts tokens, and its context window.
+    private let tokenizer: ModelTokenizer
     private let userInstructions: String?
     private let additionalTools: [any Tool]
     /// When `true`, ``close()`` closes the underlying ``Memory`` (session opened the store).
@@ -131,7 +155,8 @@ public actor WaxFoundationModelSession {
             instructions: instructions,
             additionalTools: additionalTools,
             configuration: configuration,
-            ownsMemory: ownsMemory
+            ownsMemory: ownsMemory,
+            tokenizer: ModelTokenizer(model)
         ) { tools, instructions in
             LanguageModelSession(model: model, tools: tools, instructions: instructions)
         }
@@ -156,7 +181,8 @@ public actor WaxFoundationModelSession {
             instructions: instructions,
             additionalTools: additionalTools,
             configuration: configuration,
-            ownsMemory: ownsMemory
+            ownsMemory: ownsMemory,
+            tokenizer: ModelTokenizer(model as? SystemLanguageModel)
         ) { tools, instructions in
             LanguageModelSession(model: model, tools: tools, instructions: instructions)
         }
@@ -169,10 +195,12 @@ public actor WaxFoundationModelSession {
         additionalTools: [any Tool],
         configuration: FoundationModelsMemorySessionConfig,
         ownsMemory: Bool,
+        tokenizer: ModelTokenizer,
         makeLanguageModelSession: @escaping @Sendable ([any Tool], String?) -> LanguageModelSession
     ) {
         self.memory = memory
         self.makeLanguageModelSession = makeLanguageModelSession
+        self.tokenizer = tokenizer
         self.userInstructions = instructions
         self.additionalTools = additionalTools
         self.configuration = configuration
@@ -204,6 +232,7 @@ public actor WaxFoundationModelSession {
         self.makeLanguageModelSession = { tools, instructions in
             LanguageModelSession(model: model, tools: tools, instructions: instructions)
         }
+        self.tokenizer = ModelTokenizer(model)
         // InstructionsBuilder content is not a String; reset falls back to configuration-only.
         self.userInstructions = nil
         self.additionalTools = additionalTools
@@ -248,6 +277,23 @@ public actor WaxFoundationModelSession {
         var builder = configuration.promptBuilder
         builder.injectionStyle = configuration.injectionStyle
         builder.maxMemoryCharacters = configuration.memoryCharacterBudget
+
+        if let budget = configuration.memoryTokenBudget {
+            let recalled = try await MemoryBlockWriter.recall(
+                userPrompt,
+                from: memory,
+                configuration: configuration,
+                limit: budget.limit(contextSize: tokenizer.contextSize),
+                countTokens: tokenizer.count
+            )
+            let prepared = builder.prepare(
+                userPrompt: userPrompt,
+                block: recalled.block,
+                recalledItemCount: recalled.recalledItemCount
+            )
+            lastPreparedPrompt = prepared
+            return prepared
+        }
 
         // Same search + vector→text fallback path as memory tools (M-8).
         // Session embeddingPolicy overrides toolConfig; hybrid alpha comes from toolConfig (M-7).
@@ -420,6 +466,7 @@ public actor WaxFoundationModelSession {
             additionalTools: additionalTools,
             configuration: configuration,
             ownsMemory: false,
+            tokenizer: tokenizer,
             makeLanguageModelSession: makeLanguageModelSession
         )
     }
