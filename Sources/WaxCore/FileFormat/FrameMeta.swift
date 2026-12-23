@@ -99,6 +99,15 @@ package struct FrameMeta: Equatable, Sendable {
         self.supersedes = supersedes
         self.supersededBy = supersededBy
     }
+
+    /// Whether compaction must keep the frame's content. A replaced memory is history, not
+    /// garbage: it is still listed, dated and synced. Other replaced frames, such as an older
+    /// access-stats snapshot, are garbage.
+    package var needsPayload: Bool {
+        guard status == .active else { return false }
+        return supersededBy == nil
+            || (role == .document && metadata?.entries[RememberDedupIndex.contentHashKey] != nil)
+    }
 }
 
 extension FrameMeta: BinaryEncodable {

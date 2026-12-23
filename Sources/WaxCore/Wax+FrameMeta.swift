@@ -156,8 +156,7 @@ extension Wax {
 
             for frame in toc.frames where frame.payloadLength > 0 {
                 totalPayloadBytes &+= frame.payloadLength
-                let isLive = frame.status == .active && frame.supersededBy == nil
-                if !isLive {
+                if !frame.needsPayload {
                     deadPayloadBytes &+= frame.payloadLength
                 }
             }

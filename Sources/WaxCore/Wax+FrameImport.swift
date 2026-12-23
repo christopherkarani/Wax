@@ -51,26 +51,34 @@ extension Wax {
     }
 
     /// Writes the payloads of new frames for the open import and returns their ids, which
-    /// continue after the store's frames and the frames imported before.
-    package func importFrames(_ contents: [Data], options: [FrameMetaSubset]) async throws -> [UInt64] {
+    /// continue after the store's frames and the frames imported before. `timestampsMs` gives a
+    /// frame its own timestamp; a `nil` entry, or no array, stamps the time of this call.
+    package func importFrames(
+        _ contents: [Data],
+        options: [FrameMetaSubset],
+        timestampsMs: [Int64?]? = nil
+    ) async throws -> [UInt64] {
         guard contents.count == options.count else {
             throw WaxError.encodingError(reason: "importFrames: contents.count (\(contents.count)) != options.count (\(options.count))")
+        }
+        if let timestampsMs, timestampsMs.count != contents.count {
+            throw WaxError.encodingError(reason: "importFrames: timestampsMs.count (\(timestampsMs.count)) != contents.count (\(contents.count))")
         }
         guard !contents.isEmpty else { return [] }
         return try await withWriteLock {
             guard var current = frameImport else { throw Self.noFrameImport }
             try reserveCommitCapacityLocked(for: options, in: &current)
-            let timestampMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             let totalBytes = contents.reduce(UInt64(0)) { $0 + UInt64($1.count) }
             let startOffset = allocateDataLocked(length: totalBytes)
             var offset = startOffset
             var frames: [FrameMeta] = []
             frames.reserveCapacity(contents.count)
-            for (content, option) in zip(contents, options) {
+            for (index, (content, option)) in zip(contents, options).enumerated() {
                 let checksum = SHA256Checksum.digest(content)
                 frames.append(try FrameMeta.fromPut(PutFrame(
                     frameId: current.nextFrameId + UInt64(frames.count),
-                    timestampMs: timestampMs,
+                    timestampMs: timestampsMs?[index] ?? nowMs,
                     options: option,
                     payloadOffset: offset,
                     payloadLength: UInt64(content.count),

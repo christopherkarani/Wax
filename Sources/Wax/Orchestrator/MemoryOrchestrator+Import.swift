@@ -10,6 +10,21 @@ extension MemoryOrchestrator {
     /// keep landing between its flush and the start of the import.
     private static let importOpenAttempts = 8
 
+    /// A document an import writes.
+    struct ImportDocument: Sendable {
+        /// What a frame keeps from the device that first saved it. A document with an origin is
+        /// written as given: never matched to a stored duplicate or stamped with this session.
+        struct Origin: Sendable {
+            var savedAtMs: Int64
+            var kind: String?
+            var role: FrameRole = .document
+        }
+
+        var text: String
+        var metadata: [String: String]
+        var origin: Origin?
+    }
+
     /// A frame an import writes, before its embedding (if any) is known.
     private struct ImportFrame {
         let content: Data
@@ -18,6 +33,8 @@ extension MemoryOrchestrator {
         let searchText: String?
         /// Whether the frame's text is embedded, and its vector identity stamped on it.
         let embedsWithIdentity: Bool
+        /// `nil` stamps the time of the write.
+        var timestampMs: Int64?
     }
 
     /// Everything an import adds, gathered across its windows.
@@ -49,13 +66,21 @@ extension MemoryOrchestrator {
         guard !documents.isEmpty else { return [] }
         try beginWrite()
         defer { endWrite() }
-        return try await flushMutex.withLock { [self] in
+        return try await importDocumentsAdmitted(documents.map {
+            ImportDocument(text: $0.text, metadata: $0.metadata)
+        })
+    }
+
+    /// ``importDocuments(_:)`` for a caller that already holds a write admission.
+    /// Internal only because of the file split.
+    func importDocumentsAdmitted(_ documents: [ImportDocument]) async throws -> [UInt64] {
+        try await flushMutex.withLock { [self] in
             try await importDocumentsSerialized(documents)
         }
     }
 
     private func importDocumentsSerialized(
-        _ documents: [(text: String, metadata: [String: String])]
+        _ documents: [ImportDocument]
     ) async throws -> [UInt64] {
         lastWriteActivityAt = .now
         try await openFrameImport()
@@ -125,7 +150,7 @@ extension MemoryOrchestrator {
     /// written: at 100k documents that indexing took about a second of the commit. Text
     /// searches wait from the first window's indexing to the end of the commit.
     private func writeImport(
-        _ documents: [(text: String, metadata: [String: String])],
+        _ documents: [ImportDocument],
         additions: inout ImportAdditions
     ) async throws -> [UInt64] {
         let (windowTexts, indexing) = AsyncStream.makeStream(of: [(frameId: UInt64, text: String)].self)
@@ -156,7 +181,7 @@ extension MemoryOrchestrator {
     }
 
     private func writeImportWindows(
-        _ documents: [(text: String, metadata: [String: String])],
+        _ documents: [ImportDocument],
         additions: inout ImportAdditions,
         indexing: AsyncStream<[(frameId: UInt64, text: String)]>.Continuation
     ) async throws -> [UInt64] {
@@ -203,7 +228,7 @@ extension MemoryOrchestrator {
     /// returns its frame ID: what ``remember(_:metadata:)`` would return for it now.
     /// `chunks` is `ingestChunks(for: document.text)`, chunked with the rest of the window.
     private func planImport(
-        _ document: (text: String, metadata: [String: String]),
+        _ document: ImportDocument,
         chunks: [String],
         firstFrameId: UInt64,
         attached: (any EmbeddingProvider)?,
@@ -214,6 +239,18 @@ extension MemoryOrchestrator {
     ) async throws -> UInt64 {
         let content = Data(document.text.utf8)
         let contentHash = ContentHasher.hash(content).hexString
+        if let origin = document.origin {
+            return try planImport(
+                document,
+                origin: origin,
+                contentHash: contentHash,
+                chunks: chunks,
+                firstFrameId: firstFrameId,
+                attached: attached,
+                frames: &frames,
+                additions: &additions
+            )
+        }
         let docMeta = rememberDocumentMetadata(document.metadata, contentHash: contentHash)
         let key = ImportKey(contentHash: contentHash, docMeta: docMeta)
         if let earlier = seen[key] { return earlier }
@@ -243,34 +280,78 @@ extension MemoryOrchestrator {
         }
 
         seen[key] = firstFrameId
-        guard !chunks.isEmpty else {
-            frames.append(ImportFrame(
-                content: content,
-                options: FrameMetaSubset(role: .document, metadata: docMeta),
-                searchText: nil,
-                embedsWithIdentity: false
-            ))
-            return firstFrameId
+        try appendImportFrames(
+            content: content,
+            docMeta: docMeta,
+            chunkMetadata: document.metadata,
+            origin: nil,
+            chunks: chunks,
+            firstFrameId: firstFrameId,
+            attached: attached,
+            frames: &frames,
+            additions: &additions
+        )
+        return firstFrameId
+    }
+
+    private func planImport(
+        _ document: ImportDocument,
+        origin: ImportDocument.Origin,
+        contentHash: String,
+        chunks: [String],
+        firstFrameId: UInt64,
+        attached: (any EmbeddingProvider)?,
+        frames: inout [ImportFrame],
+        additions: inout ImportAdditions
+    ) throws -> UInt64 {
+        var docMeta = Metadata(document.metadata)
+        if origin.role == .document {
+            docMeta.entries[Self.contentHashMetadataKey] = contentHash
         }
-        if config.enableVectorSearch, attached == nil {
+        try appendImportFrames(
+            content: Data(document.text.utf8),
+            docMeta: docMeta,
+            chunkMetadata: document.metadata,
+            origin: origin,
+            chunks: chunks,
+            firstFrameId: firstFrameId,
+            attached: attached,
+            frames: &frames,
+            additions: &additions
+        )
+        return firstFrameId
+    }
+
+    /// Appends a new document's frame, and its chunk frames when it has several chunks.
+    private func appendImportFrames(
+        content: Data,
+        docMeta: Metadata,
+        chunkMetadata: [String: String],
+        origin: ImportDocument.Origin?,
+        chunks: [String],
+        firstFrameId: UInt64,
+        attached: (any EmbeddingProvider)?,
+        frames: inout [ImportFrame],
+        additions: inout ImportAdditions
+    ) throws {
+        var options = FrameMetaSubset(kind: origin?.kind, role: origin?.role ?? .document, metadata: docMeta)
+        if !chunks.isEmpty, config.enableVectorSearch, attached == nil {
             if requiresEmbedderForSave {
                 throw WaxError.missingEmbedder
             }
             additions.wroteTextOnly = true
         }
-        if chunks.count == 1 {
-            var options = FrameMetaSubset(role: .document, metadata: docMeta)
-            options.searchText = chunks[0]
-            frames.append(ImportFrame(content: content, options: options, searchText: chunks[0], embedsWithIdentity: false))
-            return firstFrameId
-        }
-
+        let singleChunk = chunks.count == 1 ? chunks[0] : nil
+        options.searchText = singleChunk
         frames.append(ImportFrame(
             content: content,
-            options: FrameMetaSubset(role: .document, metadata: docMeta),
-            searchText: nil,
-            embedsWithIdentity: false
+            options: options,
+            searchText: singleChunk,
+            embedsWithIdentity: false,
+            timestampMs: origin?.savedAtMs
         ))
+        guard chunks.count > 1 else { return }
+
         let sessionId = docMeta.entries["session_id"]
         for (index, chunk) in chunks.enumerated() {
             var options = FrameMetaSubset()
@@ -279,14 +360,19 @@ extension MemoryOrchestrator {
             options.chunkIndex = UInt32(index)
             options.chunkCount = UInt32(chunks.count)
             options.searchText = chunk
-            var chunkMeta = Metadata(document.metadata)
+            var chunkMeta = Metadata(chunkMetadata)
             if let sessionId {
                 chunkMeta.entries["session_id"] = sessionId
             }
             options.metadata = chunkMeta
-            frames.append(ImportFrame(content: Data(chunk.utf8), options: options, searchText: chunk, embedsWithIdentity: true))
+            frames.append(ImportFrame(
+                content: Data(chunk.utf8),
+                options: options,
+                searchText: chunk,
+                embedsWithIdentity: true,
+                timestampMs: origin?.savedAtMs
+            ))
         }
-        return firstFrameId
     }
 
     /// Embeds a window's searchable frames (and the stored documents it repairs), then
@@ -338,7 +424,11 @@ extension MemoryOrchestrator {
             }
             options.append(try WaxSession.mergeOptions(frame.options, identity: identity, embeddingCount: vector.count))
         }
-        let written = try await wax.importFrames(frames.map(\.content), options: options)
+        let written = try await wax.importFrames(
+            frames.map(\.content),
+            options: options,
+            timestampsMs: frames.map(\.timestampMs)
+        )
         guard written == (0..<frames.count).map({ firstFrameId + UInt64($0) }) else {
             throw WaxError.io("import wrote frames \(written.first.map(String.init) ?? "none")... but planned them from \(firstFrameId)")
         }
