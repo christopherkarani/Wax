@@ -351,7 +351,8 @@ def merged(args: argparse.Namespace) -> None:
                 numbers, bar, text = line.partition("|")
                 if not bar:
                     continue
-                numbers = [int(n) for n in re.findall(r"\d+", numbers)]
+                # Some replies number their lines: "5. 113, 120 | ...".
+                numbers = [int(n) for n in re.findall(r"\d+", re.sub(r"^\W*\d+[.)]\s+(?=\d)", "", numbers))]
                 if not numbers or any(not 1 <= n <= len(facts) for n in numbers):
                     dropped["no such fact"] += 1
                     continue
