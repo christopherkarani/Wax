@@ -276,7 +276,8 @@ def facts_and_text(args, budget: int, text_ranked: list, fact_ranked: list, turn
     """The facts and turns shown for one question, and the context they make."""
     room = budget - len(FACTS_HEADING) - len(TEXT_HEADING)
     if args.fuse:
-        text_ranked = fuse(text_ranked, fact_ranked, turns, args.fuse_k)
+        # Weakly related facts would lift their turns over good ones that have no fact.
+        text_ranked = fuse(text_ranked, fact_ranked[:args.fuse_facts], turns, args.fuse_k)
     share = int(room * args.fact_share)
     if args.dedupe:
         # Text first: a fact whose own turn is shown says nothing new, so others get its place.
@@ -333,12 +334,15 @@ def coverage(args: argparse.Namespace) -> None:
         print(f"{name:<34} as text {100 * whole / len(gold):5.1f}%   as text or fact {100 * any_form / len(gold):5.1f}%")
 
     report("text", lambda e: ([], pack(turn_hits[e["qid"]], budget)))
-    for args.fuse, args.fuse_k in ((False, 0), (True, 10), (True, 30), (True, 60)):
+    fusions = [(False, 0, 0)] + [(True, k, n) for k in (5, 10, 20) for n in (10, 20, 40)]
+    for args.fuse, args.fuse_k, args.fuse_facts in fusions:
         for args.dedupe in (False, True):
             for args.fact_share in (0.0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7):
                 if args.fact_share == 0 and (args.dedupe or not args.fuse):
                     continue
-                name = f"share {args.fact_share}" + (f" fuse {args.fuse_k}" if args.fuse else "") + (" dedupe" if args.dedupe else "")
+                name = f"share {args.fact_share}"
+                name += f" fuse k{args.fuse_k} top {args.fuse_facts}" if args.fuse else ""
+                name += " dedupe" if args.dedupe else ""
                 report(name, lambda e: facts_and_text(
                     args, budget, turn_hits[e["qid"]], fact_hits.get(e["qid"], []), turns[e["conv"]]
                 )[:2])
@@ -431,7 +435,7 @@ def main() -> None:
         "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
         arm={"choices": ["text", "facts", "facts+text"], "required": True},
         budget={"type": int, "default": 1000}, fact_share={"type": float, "default": 0.5},
-        fuse={"action": "store_true"}, fuse_k={"type": float, "default": 30}, dedupe={"action": "store_true"},
+        fuse={"action": "store_true"}, fuse_k={"type": float, "default": 10}, fuse_facts={"type": int, "default": 20}, dedupe={"action": "store_true"},
         split={"choices": ["all", "dev", "heldout"], "default": "all"},
     )
     command(
