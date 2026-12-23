@@ -9,3 +9,6 @@ Runs two apps and a coding agent as separate programs on one shared folder, and 
 
 It also checks the files with MacPaw's own validator and importer. `gates.py` starts with how to run it.
 A run takes about 20 seconds and writes every call and answer to its `--out` file.
+
+`Apps/SharedMemory.xcodeproj` holds two apps for iPhone and Mac, Travel and Recipes, for the same checks by hand:
+both have a sandbox and a store of their own, and share through the folder picked with "Share with other apps…".
