@@ -19,6 +19,10 @@ Steps:
   ground   --windows windows.jsonl --raw facts.raw.jsonl --out facts.jsonl --dropped dropped.jsonl [--strict]
            keeps only facts whose quote is in a turn and whose names and numbers are in the source;
            --strict also drops those that may be about the wrong person
+  merge    --facts facts.jsonl --out merge.jsonl
+           one request per person: write related facts as one line per topic, for llm_run.py
+  merged   --facts facts.jsonl --raw merge.responses.jsonl --out merged.jsonl
+           those lines as facts with several source turns, without the ones that add names or numbers
   jobs     --data locomo10.json --facts facts.jsonl --jobs facts.jobs.jsonl
            wax-bench retrieve input: the facts of each conversation as documents
   reader   --data ... --gold gold.jsonl --arm text|facts|facts+text --budget 1000
@@ -289,6 +293,85 @@ def ground(args: argparse.Namespace) -> None:
     print(json.dumps({"kept": kept, "dropped": dropped, "failed_windows": failed, "unreadable_replies": unreadable}, indent=2))
 
 
+MERGE_SYSTEM = (
+    "You tidy a memory of facts about one person. You get numbered facts with the date each was said. "
+    "Write related facts together, one line per topic, so that a question about the topic needs only that line.\n"
+    "Rules:\n"
+    "- One line per topic, such as a hobby, a trip, a relative, a job or a pet. Lists belong in one line: all "
+    "books read, all places visited, all instruments played.\n"
+    "- Form: fact numbers | line. For example: 3, 17, 40 | Ana's sports: swims (since May 2021), ran a 10K in "
+    "Lyon (12 June 2022), broke her wrist climbing (3 July 2022).\n"
+    "- Start the line with the person's name and the topic. Leave out filler words, never details: keep every "
+    "name, number, place, title and reason.\n"
+    "- Give a date in brackets where it matters. If a fact says \"yesterday\" or \"last week\", keep those words "
+    "and add the date it was said: (last week, said 9 June 2022).\n"
+    "- At most 8 facts and 300 characters in a line. Split a bigger topic.\n"
+    "- Leave out facts that only thank, praise or greet. Use each other fact at least once.\n"
+    "- Never add anything that is not in the facts.\n"
+    "Reply with only the lines."
+)
+
+
+def merge_groups(path: str) -> dict:
+    """The facts of each person in a conversation, in order; the first name in a fact says whose it is."""
+    facts = locomo.load_jsonl(path)
+    names = defaultdict(lambda: defaultdict(int))
+    for fact in facts:
+        names[fact["conv"]][re.sub(r"['’]s?$", "", fact["fact"].split()[0].strip(",.")).lower()] += 1
+    groups = defaultdict(list)
+    for fact in facts:
+        speakers = sorted(names[fact["conv"]], key=lambda n: (-names[fact["conv"]][n], n))[:2]
+        text = fact["fact"].lower()
+        found = sorted((text.find(name), name) for name in speakers if name in text)
+        groups[(fact["conv"], found[0][1] if found else speakers[0])].append(fact)
+    return groups
+
+
+def merge(args: argparse.Namespace) -> None:
+    with open(args.out, "w") as out:
+        for (conv, name), facts in merge_groups(args.facts).items():
+            lines = [f"{i}. [{day(f['date'])}] {f['fact']}" for i, f in enumerate(facts, 1)]
+            out.write(json.dumps({
+                "id": f"conv{conv}_{name}", "system": MERGE_SYSTEM,
+                "prompt": f"Facts about {name.capitalize()}:\n" + "\n".join(lines),
+            }) + "\n")
+
+
+def merged(args: argparse.Namespace) -> None:
+    groups = {f"conv{conv}_{name}": facts for (conv, name), facts in merge_groups(args.facts).items()}
+    kept, dropped, used, failed = 0, defaultdict(int), set(), 0
+    with open(args.out, "w") as out:
+        for entry in locomo.load_jsonl(args.raw):
+            if entry.get("error"):
+                failed += 1
+                continue
+            facts = groups[entry["id"]]
+            for index, line in enumerate(entry["response"].splitlines()):
+                numbers, bar, text = line.partition("|")
+                if not bar:
+                    continue
+                numbers = [int(n) for n in re.findall(r"\d+", numbers)]
+                if not numbers or any(not 1 <= n <= len(facts) for n in numbers):
+                    dropped["no such fact"] += 1
+                    continue
+                sources = [facts[n - 1] for n in dict.fromkeys(numbers)]
+                known = " ".join(f"{f['fact']} {f['date']}" for f in sources)
+                if specifics(text) - specifics(known) - set(re.findall(r"\w+", known.lower())) - {
+                    word.lower() for word in re.findall(r"(?:^|[:;(] ?)([A-Z]\w*)", text.strip())
+                }:
+                    dropped["adds a name or number"] += 1
+                    continue
+                kept += 1
+                used.update(f["id"] for f in sources)
+                out.write(json.dumps({
+                    "id": f"{entry['id']}_t{index}", "conv": sources[0]["conv"], "turn": sources[-1]["turn"],
+                    "turns": [f["turn"] for f in sources], "date": sources[-1]["date"], "fact": text.strip(),
+                    "sources": [f["id"] for f in sources],
+                }) + "\n")
+    total = sum(map(len, groups.values()))
+    print(json.dumps({"lines": kept, "dropped": dropped, "failed": failed, "facts_used": len(used), "facts": total}))
+
+
 def jobs(args: argparse.Namespace) -> None:
     with open(args.data) as handle:
         samples = json.load(handle)
@@ -380,10 +463,11 @@ def fuse(text_ranked: list, fact_ranked: list, turns: dict, k: float) -> list:
         items[item["turn"]] = item
     seen = set()
     for fact in fact_ranked:
-        if fact["turn"] not in seen:
-            seen.add(fact["turn"])
-            scores[fact["turn"]] += 1 / (k + len(seen))
-            items.setdefault(fact["turn"], turns[fact["turn"]])
+        for turn in fact["turns"]:
+            if turn not in seen:
+                seen.add(turn)
+                scores[turn] += 1 / (k + len(seen))
+                items.setdefault(turn, turns[turn])
     return [items[turn] for turn in sorted(scores, key=lambda t: -scores[t])]
 
 
@@ -398,7 +482,7 @@ def facts_and_text(args, budget: int, text_ranked: list, fact_ranked: list, turn
         # Text first: a fact whose own turn is shown says nothing new, so others get its place.
         shown = pack(text_ranked, room - share)
         covered = {item["turn"] for item in shown}
-        facts = pack([f for f in fact_ranked if f["turn"] not in covered], share)
+        facts = pack([f for f in fact_ranked if not covered.issuperset(f["turns"])], share)
     else:
         facts = pack(fact_ranked, share)
     facts_text = layout(facts)
@@ -421,7 +505,8 @@ def load_hits(args: argparse.Namespace):
     if args.facts:
         facts = {
             (f["conv"], f["id"]): {
-                "order": turn_order[(f["conv"], f["turn"])], "turn": f["turn"], "date": f["date"], "text": f["fact"]
+                "order": turn_order[(f["conv"], f["turn"])], "turn": f["turn"], "date": f["date"], "text": f["fact"],
+                "turns": f.get("turns", [f["turn"]]),
             }
             for f in locomo.load_jsonl(args.facts)
         }
@@ -443,7 +528,7 @@ def coverage(args: argparse.Namespace) -> None:
         for entry in gold:
             facts, shown = contexts(entry)
             by_text = {item["turn"] for item in shown}
-            by_any = by_text | {item["turn"] for item in facts}
+            by_any = by_text | {turn for item in facts for turn in item["turns"]}
             whole += all(turn in by_text for turn in entry["evidence"])
             any_form += all(turn in by_any for turn in entry["evidence"])
         print(f"{name:<34} as text {100 * whole / len(gold):5.1f}%   as text or fact {100 * any_form / len(gold):5.1f}%")
@@ -596,6 +681,8 @@ def main() -> None:
     need = {"required": True}
     command("windows", windows, data=need, out=need, json_reply={"action": "store_true"}, turns={"type": int, "default": 10}, per_message={"action": "store_true"})
     command("ground", ground, windows=need, raw=need, out=need, dropped=need, strict={"action": "store_true"})
+    command("merge", merge, facts=need, out=need)
+    command("merged", merged, facts=need, raw=need, out=need)
     command("jobs", jobs, data=need, facts=need, jobs=need)
     command(
         "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
