@@ -251,6 +251,8 @@ extension MemorySemantics {
     }
 
     private static func isGitAncestor(_ stored: String, of live: String, repoRootPath: String) -> Bool {
+        // Apps cannot run `git` off macOS and Linux.
+        #if os(macOS) || os(Linux)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", repoRootPath, "merge-base", "--is-ancestor", stored, live]
@@ -270,6 +272,9 @@ extension MemorySemantics {
             return false
         }
         return process.terminationStatus == 0
+        #else
+        return false
+        #endif
     }
 
     static func resolvedAbsoluteDirectoryPath(

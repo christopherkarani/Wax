@@ -163,6 +163,12 @@ PLUGIN_SURFACES+=(
   "openclaw-npm:$(read_pkg_version "$OPENCLAW_NPM_PKG")"
   "openclaw-npm-dep:$(node -p "require('$OPENCLAW_NPM_PKG/package.json').dependencies.waxmcp" 2>/dev/null || echo "NOT_FOUND")"
 )
+# Swift package install snippets (SwiftPM resolves the plain `<version>` tag).
+for doc in README.md Resources/locales/README.{es,fr,ja,ko,pt,zh-CN}.md \
+  Sources/Wax/Wax.docc/Articles/GettingStarted.md \
+  Resources/website/docs/ios/getting-started.md; do
+  PLUGIN_SURFACES+=("swiftpm-$doc:$(sed -nE 's|.*christopherkarani/Wax\.git", from: "([^"]+)".*|\1|p' "$ROOT/$doc" 2>/dev/null | head -n1 || true)")
+done
 for surface in "${PLUGIN_SURFACES[@]}"; do
   if [[ "${surface#*:}" != "$CANONICAL" ]]; then
     CONGRUENT=false

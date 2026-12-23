@@ -144,6 +144,43 @@ jobs:
           path: Resources/npm/waxmcp/dist/${{ matrix.platform }}
           if-no-files-found: error
 
+  # SwiftPM and Xcode only read plain semver tags, so `waxmcp-v1.2.3` alone never
+  # reaches app developers. Tag the same commit `1.2.3` once the gates pass and an
+  # app-style package can resolve and build it for iOS. Independent of npm publish.
+  swiftpm-tag:
+    name: Tag Swift package release
+    needs: gates
+    timeout-minutes: 60
+    runs-on: macos-15
+    if: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'waxmcp-v') }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Keep in sync with quality-gates.yml.
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        with:
+          xcode-version: "26.3"
+      - name: Build as a versioned dependency for iOS
+        run: bash Resources/scripts/quality/swiftpm_consumer_check.sh
+      - name: Push the semver tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#waxmcp-v}"
+          SHA="$(git rev-parse HEAD)"
+          EXISTING="$(git ls-remote origin "refs/tags/${VERSION}" "refs/tags/${VERSION}^{}" | tail -n 1 | cut -f1)"
+          if [[ -n "$EXISTING" ]]; then
+            if [[ "$EXISTING" == "$SHA" ]]; then
+              echo "Tag ${VERSION} already points at ${SHA}"
+              exit 0
+            fi
+            echo "ERROR: tag ${VERSION} already points at ${EXISTING}, not ${SHA}" >&2
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${VERSION}" -f sha="$SHA"
+
   publish:
     name: Publish waxmcp to npm
     needs: [gates, build]

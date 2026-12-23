@@ -602,8 +602,8 @@ package enum AgentBrokerPathing {
         _ tool: String,
         environment: [String: String]
     ) -> String? {
-        #if os(iOS) || os(tvOS) || os(watchOS)
-        nil
+        #if !(os(macOS) || os(Linux))
+        return nil
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
