@@ -17,6 +17,9 @@ Steps:
   reader    --data locomo10.json --gold gold.jsonl --context {retrieval,full}
             [--ranked ranked.jsonl --top-k 30 [--hit-text]] --out reader.requests.jsonl
             (--hit-text: each turn's text as Wax stored it, from `wax-bench --emit-text`)
+  contexts  --gold gold.jsonl --contexts ranked.jsonl --out reader.requests.jsonl
+            (ranked.jsonl from `wax-bench retrieve --context-tokens 750 --prompt-characters N`,
+            where N is the prompt_characters this step prints)
   judge     --gold gold.jsonl --hypotheses reader.responses.jsonl --out judge.requests.jsonl
   score     --gold gold.jsonl --hypotheses reader.responses.jsonl --judgements judge.responses.jsonl
 """
@@ -198,6 +201,21 @@ def reader(args: argparse.Namespace) -> None:
             out.write(json.dumps({"id": entry["qid"], "system": READER_SYSTEM, "prompt": prompt}) + "\n")
 
 
+def contexts(args: argparse.Namespace) -> None:
+    """Reader prompts around the text `wax-bench retrieve --context-tokens` wrote."""
+    gold = {entry["qid"]: entry for entry in load_jsonl(args.gold)}
+    sizes = []
+    with open(args.out, "w") as out:
+        for result in load_jsonl(args.contexts):
+            entry = gold[result["qid"]]
+            prompt = READER_PROMPT.format(question=entry["question"], context=result.get("context") or "")
+            sizes.append(len(prompt) / 4)
+            out.write(json.dumps({"id": entry["qid"], "system": READER_SYSTEM, "prompt": prompt}) + "\n")
+    sizes.sort()
+    print(json.dumps({"prompts": len(sizes), "median_tokens": sizes[len(sizes) // 2], "max_tokens": sizes[-1],
+                      "prompt_characters": len(READER_PROMPT.format(question="", context=""))}))
+
+
 def judge(args: argparse.Namespace) -> None:
     gold = {entry["qid"]: entry for entry in load_jsonl(args.gold)}
     with open(args.out, "w") as out:
@@ -285,6 +303,10 @@ def main() -> None:
     p.add_argument("--top-k", type=int, default=30)
     p.add_argument("--hit-text", action="store_true")
     p.add_argument("--out", required=True)
+    p = sub.add_parser("contexts")
+    p.add_argument("--gold", required=True)
+    p.add_argument("--contexts", required=True)
+    p.add_argument("--out", required=True)
     p = sub.add_parser("judge")
     p.add_argument("--gold", required=True)
     p.add_argument("--hypotheses", required=True)
@@ -295,7 +317,8 @@ def main() -> None:
     p.add_argument("--judgements", required=True)
     p.add_argument("--json-out")
     args = parser.parse_args()
-    {"prepare": prepare, "recall": recall, "reader": reader, "judge": judge, "score": score}[args.command](args)
+    commands = {"prepare": prepare, "recall": recall, "reader": reader, "contexts": contexts, "judge": judge, "score": score}
+    commands[args.command](args)
 
 
 if __name__ == "__main__":

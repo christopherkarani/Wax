@@ -68,6 +68,9 @@ struct JobResult: Encodable {
     let effectiveMode: String
     let queryEmbedding: String
     let docCount: Int
+    /// The text `Memory.context(for:)` gives; only with `--context-tokens`.
+    var context: String?
+    var contextMs: Double?
 
     enum CodingKeys: String, CodingKey {
         case qid, ranked, hits
@@ -77,6 +80,8 @@ struct JobResult: Encodable {
         case effectiveMode = "effective_mode"
         case queryEmbedding = "query_embedding"
         case docCount = "doc_count"
+        case context
+        case contextMs = "context_ms"
     }
 }
 
@@ -104,6 +109,11 @@ struct Options {
     var resolvesRelativeDates = true
     /// `--emit-text`: write each hit's text.
     var emitText = false
+    /// `--context-tokens N`: write what `Memory.context(for:)` gives when the whole prompt, the
+    /// question included, may have N tokens of four characters. `--prompt-characters` is the
+    /// length of the rest of the prompt.
+    var contextTokens: Int?
+    var promptCharacters = 0
 
     static func parse(_ args: ArraySlice<String>) throws -> Options {
         var options = Options()
@@ -120,6 +130,8 @@ struct Options {
             case "--concurrency": options.concurrency = max(1, Int(try value(flag)) ?? options.concurrency)
             case "--store-dir": options.storeDir = try value(flag)
             case "--emit-text": options.emitText = true
+            case "--context-tokens": options.contextTokens = Int(try value(flag))
+            case "--prompt-characters": options.promptCharacters = Int(try value(flag)) ?? 0
             case "--relative-dates":
                 switch try value(flag) {
                 case "on": options.resolvesRelativeDates = true
@@ -260,14 +272,23 @@ func runJob(
         let searchStart = ContinuousClock.now
         let results = try await memory.search(query.query, options: searchOptions)
         let searchMs = elapsedMs(since: searchStart)
-        jobResults.append(rankedResult(
+        var result = rankedResult(
             qid: query.qid,
             results: results,
             ingestMs: ingestMs,
             searchMs: searchMs,
             docCount: job.docs.count,
             emitText: options.emitText
-        ))
+        )
+        if let tokens = options.contextTokens {
+            let room = tokens * 4 - options.promptCharacters - query.query.count
+            let contextStart = ContinuousClock.now
+            result.context = try await memory.context(
+                for: query.query, budget: .tokens(room), options: searchOptions, countTokens: { $0.count }
+            )
+            result.contextMs = elapsedMs(since: contextStart)
+        }
+        jobResults.append(result)
     }
     try await memory.close()
     return jobResults

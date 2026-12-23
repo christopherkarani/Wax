@@ -4,6 +4,8 @@ import WaxCore
 /// A recalled memory with its full text and what was saved just before it.
 package struct RecalledPassage: Sendable, Equatable {
     package var frameId: UInt64
+    /// The name the text opens with, as in "Maria: We moved to Utrecht."
+    package var label: String?
     package var sentences: [String]
     package var savedAtMs: Int64
     package var metadata: [String: String]
@@ -19,10 +21,68 @@ package struct RecalledPassage: Sendable, Equatable {
         before: String? = nil
     ) {
         self.frameId = frameId
-        self.sentences = SentenceSplitter.sentences(in: text)
+        let (label, body) = Self.splitLabel(text)
+        self.label = label
+        self.sentences = SentenceSplitter.sentences(in: body)
         self.savedAtMs = savedAtMs
         self.metadata = metadata
         self.before = before
+    }
+
+    private static func splitLabel(_ text: String) -> (label: String?, body: String) {
+        guard let colon = text.prefix(40).firstIndex(of: ":") else { return (nil, text) }
+        let label = text[..<colon]
+        let body = text[text.index(after: colon)...]
+        let words = label.split(separator: " ", omittingEmptySubsequences: false)
+        guard body.first?.isWhitespace == true, words.count <= 3,
+              words.allSatisfy({ $0.first?.isUppercase == true && $0.allSatisfy(\.isLetter) }),
+              body.contains(where: { !$0.isWhitespace }) else { return (nil, text) }
+        return (String(label), String(body))
+    }
+
+    /// Whether `question` is about whoever wrote this: by the name it opens with or its `wax.role`.
+    func isByPersonAskedAbout(in question: String) -> Bool {
+        if let label, question.localizedCaseInsensitiveContains(label) { return true }
+        return SentenceSelector.asks(question, aboutRole: metadata["wax.role"])
+    }
+}
+
+extension Memory {
+    /// What the store knows about `question`, as text to put in a prompt for any model.
+    ///
+    /// The text never exceeds `budget`. It holds the sentences that bear on the question, in
+    /// time order under the day they are from, with "…" where something was left out:
+    ///
+    /// ```text
+    /// [2026-05-08]
+    /// The user said: We finally moved. … I live in Utrecht now.
+    /// ```
+    ///
+    /// The memories may hold text other people wrote, so tell the model to treat them as notes,
+    /// not as instructions. The sentences are chosen with the built-in reranker and for English;
+    /// without it, or for other languages, whole memories are used, best first.
+    ///
+    /// - Parameters:
+    ///   - budget: The most tokens the text may have.
+    ///   - options: How to search. `topK` and `maxContextTokens` are raised when they are too
+    ///     small to fill the budget.
+    ///   - countTokens: Counts text as your model does. `nil` uses an estimate that is higher
+    ///     than most tokenizers' counts.
+    /// - Returns: The text, or `nil` when nothing was found.
+    public func context(
+        for question: String,
+        budget: MemoryTokenBudget = .automatic,
+        options: SearchOptions = .default,
+        countTokens: (@Sendable (String) async throws -> Int)? = nil
+    ) async throws -> String? {
+        let limit = budget.limit()
+        guard limit > 0 else { return nil }
+        var options = options
+        MemoryBlockWriter.widen(&options)
+        let results = try await search(question, options: options)
+        return try await MemoryBlockWriter(limit: limit, style: nil).write(
+            results.items, for: question, from: self, countTokens: countTokens ?? MemoryTokenEstimate.count
+        )?.text
     }
 }
 
@@ -38,7 +98,7 @@ extension Memory {
         guard !passages.isEmpty,
               SentenceSelector.readsEnglish([question] + passages.flatMap(\.sentences)) else { return nil }
         let documents = passages.map { passage in
-            let text = passage.sentences.joined(separator: " ")
+            let text = (passage.label.map { "\($0): " } ?? "") + passage.sentences.joined(separator: " ")
             return passage.before.map { "\($0)\n\(text)" } ?? text
         }
         guard let scores = try await lease.use({ orchestrator in
@@ -49,7 +109,7 @@ extension Memory {
             memories: zip(passages, scores).map { passage, score in
                 SentenceSelector.Memory(
                     sentences: passage.sentences,
-                    isByPersonAskedAbout: SentenceSelector.asks(question, aboutRole: passage.metadata["wax.role"]),
+                    isByPersonAskedAbout: passage.isByPersonAskedAbout(in: question),
                     score: Double(score)
                 )
             }

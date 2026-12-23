@@ -156,6 +156,40 @@ import Testing
         try await memory.close()
     }
 
+    @Test func contextIsReadyTextWithinTheBudget() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("budget-\(UUID().uuidString).wax")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var config = Memory.Config.default
+        config.enableVectorSearch = false
+        let memory = try await Memory(at: url, config: config)
+        #expect(try await memory.context(for: "Where does Maria live?") == nil)
+        try await memory.save("Maria: I live in Utrecht now.", metadata: ["wax.observed_at": "2026-05-08"])
+        try await memory.save("John: Does Maria still live in Delft?", metadata: ["wax.observed_at": "2026-05-07"])
+        try await memory.flush()
+        #expect(try await memory.context(for: "Where does Maria live?") == """
+            [2026-05-07]
+            John: Does Maria still live in Delft?
+            [2026-05-08]
+            Maria: I live in Utrecht now.
+            """)
+        let short = try await memory.context(for: "Where does Maria live?", budget: .tokens(50), countTokens: { $0.count })
+        #expect((short?.count ?? 0) <= 50)
+        #expect(short?.isEmpty == false)
+        try await memory.close()
+    }
+
+    @Test func readsTheNameATextOpensWith() {
+        func passage(_ text: String) -> RecalledPassage { RecalledPassage(frameId: 1, text: text, savedAtMs: 0) }
+        #expect(passage("Maria Lopez: We moved. I like it here.").label == "Maria Lopez")
+        #expect(passage("Maria: We finally moved.").sentences == ["We finally moved."])
+        #expect(passage("Maria: We finally moved.").isByPersonAskedAbout(in: "Where did maria move?"))
+        #expect(!passage("Maria: We finally moved.").isByPersonAskedAbout(in: "Where did John move?"))
+        for text in ["Meet at 10:30 today", "https://example.com is down", "note to self: buy milk", "Maria:", "No name here"] {
+            #expect(passage(text).label == nil, "\(text)")
+            #expect(passage(text).sentences == [text])
+        }
+    }
+
     @Test func promptKeepsTheUserTextNextToTheBlock() {
         let block = MemoryBlockWriter.Block(text: "MEMORY", tokens: 1, itemCount: 1, isTruncated: false)
         func prepare(_ style: MemoryInjectionStyle, _ block: MemoryBlockWriter.Block?) -> PreparedMemoryPrompt {
