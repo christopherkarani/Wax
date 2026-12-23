@@ -136,7 +136,7 @@ private func recallHits(
 }
 
 private func hit(_ text: String, frameID: UInt64, horizon: LayeredRecall.Horizon = .durable) -> LayeredRecall.Hit {
-    let id: MemoryID = horizon == .durable
+    let id: BrokerMemoryID = horizon == .durable
         ? .durable(frameID: frameID)
         : .make(horizon: horizon, sessionID: UUID(), frameID: frameID)
     return LayeredRecall.Hit(

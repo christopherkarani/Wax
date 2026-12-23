@@ -202,15 +202,25 @@ public actor Memory {
     public typealias Results = RAGContext
     public typealias Error = WaxError
 
-    private let lease: StoreLease
+    /// Internal only because of the file split.
+    let lease: StoreLease
     /// ``Config/resolvesRelativeDates``.
     let resolvesRelativeDates: Bool
+    /// The person this memory is for, as passed to ``user(_:)``; `nil` for the default person.
+    let userID: String?
+
+    init(sharing other: Memory, userID: String) {
+        self.lease = other.lease
+        self.resolvesRelativeDates = other.resolvesRelativeDates
+        self.userID = userID
+    }
 
     /// Package-visible wrap of an existing orchestrator for in-module adapters. Saves keep
     /// their text as given.
     package init(orchestrator: MemoryOrchestrator) {
         self.lease = StoreLease(pinned: orchestrator)
         self.resolvesRelativeDates = false
+        self.userID = nil
     }
 
     /// Create or open a memory store at the given URL.
@@ -241,6 +251,7 @@ public actor Memory {
     ) async throws {
         let reranking = try await BuiltInRerankerCompiler.stage(for: config.reranking)
         self.resolvesRelativeDates = config.resolvesRelativeDates
+        self.userID = nil
         let orchestratorConfig = Self.makeOrchestratorConfig(config, reranking: reranking)
         let request = Self.openRequest(for: config)
         let waxOptions = WaxOptions(fileProtection: config.fileProtection)
@@ -367,30 +378,37 @@ public actor Memory {
     public func save<each S: StringProtocol>(_ texts: repeat each S) async throws {
         var copies: [String] = []
         repeat copies.append(String(each texts))
-        let ordered = copies
+        let ordered = try prepareForSave(copies.map { (text: $0, metadata: [:]) })
         try await lease.use { orchestrator in
-            for text in ordered { _ = try await orchestrator.remember(text) }
+            for document in ordered {
+                _ = try await orchestrator.remember(document.text, metadata: document.metadata)
+            }
         }
     }
 
     /// Search memory and return ranked context.
     public func search(_ query: String, options: SearchOptions = .default) async throws -> Results {
-        let frameFilter = FrameFilter(includeSurrogates: options.includeSurrogates)
+        let user = try checkedUserID()
         let mappedTimeRange = options.timeRange.map { SearchTimeRange(after: $0.afterMs, before: $0.beforeMs) }
         let tokenRange = SearchOptions.maxContextTokensRange
         let maxContextTokens = options.maxContextTokens.map {
             min(max($0, tokenRange.lowerBound), tokenRange.upperBound)
         }
         let context = try await lease.use { orchestrator in
-            try await orchestrator.recallExecution(
+            var context = try await orchestrator.recallExecution(
                 query: query,
                 mode: options.modeRequest,
-                frameFilter: frameFilter,
+                frameFilter: await orchestrator.userFilter(user, includeSurrogates: options.includeSurrogates),
                 timeRange: mappedTimeRange,
                 topK: options.topK,
                 maxContextTokens: maxContextTokens,
                 inferTimeRange: options.inferTimeRange
             ).context
+            let ids = await orchestrator.memoryIDs(ofFrames: context.items.map(\.frameId))
+            for index in context.items.indices {
+                context.items[index].memoryID = ids[context.items[index].frameId]
+            }
+            return context
         }
         return Self.removingHighlightMarkers(from: context)
     }
@@ -438,13 +456,19 @@ public actor Memory {
     /// Used by forget tooling and callers that need to retract a specific frame ID
     /// returned from ``search(_:options:)``.
     public func delete(frameID: UInt64) async throws {
-        try await lease.use { try await $0.delete(frameId: frameID) }
+        try await delete(frameIDs: [frameID])
     }
 
     /// Deletes several frames (and their chunk frames) in one commit. An
     /// unknown ID throws before anything is deleted.
     package func delete(frameIDs: [UInt64]) async throws {
-        try await lease.use { try await $0.delete(frameIds: frameIDs) }
+        let user = try checkedUserID()
+        try await lease.use { orchestrator in
+            if let user, let other = await orchestrator.firstFrame(in: frameIDs, notOf: user) {
+                throw WaxError.frameNotFound(frameId: other)
+            }
+            try await orchestrator.delete(frameIds: frameIDs)
+        }
     }
 
     /// Force pending writes to durable storage.

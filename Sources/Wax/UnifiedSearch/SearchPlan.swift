@@ -89,7 +89,8 @@ package extension SearchPlan {
         let multiplied = boundedMultiply(topK, by: 5)
         let withSlack = topK > Int.max - 200 ? Int.max : topK + 200
         let overfetchLimit = min(1000, max(multiplied, withSlack))
-        return max(baseLimit, overfetchLimit)
+        let limit = max(baseLimit, overfetchLimit)
+        return max(limit, min(limit + max(filter.knownRejectedFrameCount, 0), 10_000))
     }
 
     private static func needsCallerFilterOverfetch(_ filter: FrameFilter) -> Bool {

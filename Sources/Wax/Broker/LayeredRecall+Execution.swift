@@ -223,7 +223,7 @@ extension LayeredRecall {
         // A nonempty window reranks to at least one hit, so the occupied-lane check below,
         // which reads a store, can only be needed when nothing is scored.
         if let stage, request.limit > 0, !window.isEmpty {
-            var texts: [MemoryID: String] = [:]
+            var texts: [BrokerMemoryID: String] = [:]
             for hit in window.prefix(stage.options.candidateCount)
             where !hit.flags.contains(.unlandedDemoted) {
                 texts[hit.id] = await rerankText(for: hit, stores: stores)

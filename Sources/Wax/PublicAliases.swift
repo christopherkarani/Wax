@@ -7,6 +7,7 @@ import WaxVectorSearch
 // with a docs entry. `@_exported import` was removed because it silently leaks every
 // public symbol of the underlying modules into Wax's namespace.
 
+public typealias MemoryID = WaxCore.MemoryID
 public typealias WaxError = WaxCore.WaxError
 public typealias StoreFileProtection = WaxCore.StoreFileProtection
 

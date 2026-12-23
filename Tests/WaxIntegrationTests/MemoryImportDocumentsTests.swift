@@ -517,3 +517,18 @@ func aTextOnlyImportFromACancelledTaskNeverCommitsFramesWithoutTheirText() async
         try await memory.close()
     }
 }
+
+@Test func savesOfOneMemoryUnderTwoIDsAreOneMemory() async throws {
+    try await TempFiles.withTempFile { url in
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let memory = try await MemoryOrchestrator(at: url, config: config)
+        func document() -> (text: String, metadata: [String: String]) {
+            ("I live in Utrecht.", [MemoryID.metadataKey: MemoryID().description])
+        }
+        let batch = try await memory.remember(batch: [document(), document()])
+        let imported = try await memory.importDocuments([document(), document()])
+        #expect(Set(batch + imported).count == 1)
+        try await memory.close()
+    }
+}

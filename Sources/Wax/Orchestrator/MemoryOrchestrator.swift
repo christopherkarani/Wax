@@ -50,6 +50,11 @@ package actor MemoryOrchestrator {
     var embeddingCache: EmbeddingMemoizer?
     /// Internal only because of the file split; use only from MemoryOrchestrator's own extensions.
     var committedVectorCoverage: CommittedVectorCoverage?
+    /// Internal only because of the file split; read it through `currentEntryIndex()`.
+    var entryIndex = EntryIndex()
+    /// The newest ID `mintMemoryID(atMs:)` made.
+    /// Internal only because of the file split.
+    var lastMintedMemoryID: MemoryID?
     /// Internal only because of the file split; use only from MemoryOrchestrator's own extensions.
     var isClosed = false
     /// Writes admitted by ``beginWrite()`` that have not finished; `close()` waits for them.
@@ -325,6 +330,7 @@ package actor MemoryOrchestrator {
         }
         if let enrichmentPipeline {
             let session = self.session
+            let wax = self.wax
             await enrichmentPipeline.start { task in
                 // Extraction is synchronous CPU work that grows with the chunk; on a
                 // cooperative thread a long chunk stalls every other task in the process.
@@ -336,7 +342,8 @@ package actor MemoryOrchestrator {
                     )
                 }
             } resultHandler: { result in
-                try await Self.persistEnrichmentResult(result, in: session)
+                let source = await wax.frameMetasIncludingPending(frameIds: [result.frameId])[result.frameId]
+                try await Self.persistEnrichmentResult(result, of: source, in: session)
             }
         }
         if supersededReason != nil {
