@@ -474,6 +474,26 @@ func docsPaste_factsAndUsers(storeURL: URL) async throws -> (facts: Int, entries
     }
 }
 
+/// Mirrors the sharing sample in `public-api.md`.
+@Test
+func docsPasteSharingRuns() async throws {
+    try await TempFiles.withTempFile { url in
+        let folder = url.deletingLastPathComponent().appendingPathComponent("shared-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
+        try await memory.startSharing(in: folder, as: "Travel")
+        let seat = try await memory.learn("Prefers an aisle seat")
+        try await memory.share(seat)
+        for fact in try await memory.sharedFacts() {
+            print("\(fact.appName): \(fact.text)")
+        }
+        #expect(try await memory.sharingOverview()?.sharedIDs == [seat])
+        #expect(try await memory.sharedFacts().isEmpty)
+        try await memory.close()
+    }
+}
+
 @Test
 func docsPasteSyncIsOffUnlessTurnedOn() async throws {
     #expect(Memory.Config.default.sync == Memory.SyncDestination.off)

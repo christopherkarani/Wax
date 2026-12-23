@@ -109,6 +109,34 @@ Memories saved with `keepOnDevice: true`, and facts learned from them, are never
 - `syncNow() async throws` fetches and sends at once, for a refresh the person asks for. Sync runs by itself otherwise.
 - `syncWithCurrentAccount() async throws` continues after `accountChanged` or `removedFromICloud`. Until it is called, one person's memories never move to another account. It sends the whole store to the account signed in now, so ask first.
 
+### Sharing with other apps
+
+Apps from different developers can share chosen memories through a folder the person picks, for example in iCloud Drive. Off until the app calls `startSharing(in:as:)`.
+
+```swift
+// folder: from .fileImporter(allowedContentTypes: [.folder])
+try await memory.startSharing(in: folder, as: "Travel")
+let seat = try await memory.learn("Prefers an aisle seat")
+try await memory.share(seat)
+for fact in try await memory.sharedFacts() {
+    print("\(fact.appName): \(fact.text)")
+}
+```
+
+- `startSharing(in folder: URL, as appName: String) async throws` joins a folder. It shares nothing yet, and stays on after a relaunch. `stopSharing() async throws` takes everything this app shared out again.
+- `share(_ id: MemoryID) async throws` shares one memory or fact of up to 500 characters, and its later corrections. `stopSharing(_ id: MemoryID) async throws` takes it back. Let the person choose; the message a fact came from is not shared with it. Memories saved with `keepOnDevice: true`, texts with a password or key, other users' memories, and repeats of another app's claim are refused with a `Memory.SharingError`.
+- `sharedFacts() async throws -> [Memory.SharedFact]` lists what the other apps share: `id`, `text`, `key`, `appName`, `appID`, `validFrom`.
+- `sharingOverview() async throws -> Memory.SharingOverview?` is for a settings screen: `folder`, `appName`, `sharedIDs`, `problem`, and `apps: [Memory.SharingApp]` with a `state` each (`current`, `incomplete`, `untrusted`, `unreadable`, `ignored`). `nil` when sharing is off.
+- `setIgnored(_ isIgnored: Bool, app id: SharingApp.ID) async throws` leaves an app out.
+
+What another app shared is that app's claim, not the person's words. `search` adds up to three matching claims after this app's own memories. Each has `sharedBy` set to the app's name and a text that starts with `Claim from another app (“Travel”), not said by the user here: `. Claims never appear in `facts()` or `entries()`, and none is added on a subject (`key`) this app has a current fact about. When a model repeats a claim through Wax's Foundation Models tools or sessions, the saved text stays marked. An app chooses its own name, so show it as a name and not as proof of who wrote it.
+
+`forget(_:)` with the ID of a shared memory or a `SharedFact` forgets it in every app: readers leave it out at once, and the app it came from deletes it from its store with its next call.
+
+Each app writes one file of its own, a signed [Portable Memory](https://github.com/MacPaw/portable-memory) bundle, and never edits another's. A damaged file, an older copy, or one signed with another key than before is not used. The folder is not encrypted: anyone who can read it can read what is shared.
+
+On a Mac, coding agents join with `wax-cli shared-folder on <folder>`. `wax-cli shared-folder share durable:42` shares one memory; `status`, `unshare`, `ignore`, `forget` and `off` do the rest. Recall then returns what the apps share in a separate `shared_claims` list.
+
 ### Memory.EmbeddingSource
 
 `public enum EmbeddingSource: Sendable` — selects the embedder for a store:
@@ -149,7 +177,7 @@ Source: `Sources/Wax/RAG/RAGContext.swift`
 - `RAGContext.Diagnostics`: closed retrieval record. Read computed `requestedMode: SearchMode`, `effectiveMode: SearchMode`, `queryEmbeddingState: QueryEmbeddingState`. There is no public memberwise init that accepts an arbitrary requested×effective×state triple — hybrid/vector **effective** retrieval always implies `queryEmbeddingState == .available`. `Memory.search` produces this value. Use `SearchMode.diagnosticsSummary` (or `String(describing:)`) for the historical wire/docs strings (`"text"`, `"vector"`, `"hybrid(alpha=…)"`). MCP JSON keys stay those strings via `diagnosticsSummary` / `QueryEmbeddingState.rawValue`.
 - `RAGContext.Diagnostics.inferredTimeRange: Memory.TimeRange?` — the save-time window Wax inferred from the query and applied (see `SearchOptions.inferTimeRange`). `nil` when nothing was inferred, inference is off, or the caller passed `timeRange`.
 - `RAGContext.QueryEmbeddingState`: `.notRequested`, `.available`, `.timeout`, `.circuitOpen`, `.noEmbedder`, `.vectorDisabled`, `.failed`, `.vectorsRebuilding` (stored vectors come from a superseded model revision and are being re-embedded; the text lane was used, and vector-only search throws `WaxError.vectorsRebuilding` until it finishes).
-- `RAGContext.Item`: `kind` (`.snippet`/`.expanded`/`.surrogate`), `frameId`, `score`, `sources` (`.text`/`.vector`/`.timeline`/`.structured`/`.unknown`), `text`, `metadata`, `explanations`, `memoryID: MemoryID?` (pass it to `correct` or `forget`; `Memory.search` always sets it).
+- `RAGContext.Item`: `kind` (`.snippet`/`.expanded`/`.surrogate`), `frameId`, `score`, `sources` (`.text`/`.vector`/`.timeline`/`.structured`/`.unknown`), `text`, `metadata`, `explanations`, `memoryID: MemoryID?` (pass it to `correct` or `forget`; `Memory.search` always sets it), `sharedBy: String?` (the app whose claim this is, see Sharing with other apps).
   - `score` is the rank key used to order hits. It is not a probability. Hybrid fusion may scale fused ranks to `0...1`; intent or semantic rerank may then write an unbounded composite onto the same field.
 
 ### Memory.Stats
