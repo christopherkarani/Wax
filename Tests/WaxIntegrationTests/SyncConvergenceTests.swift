@@ -179,7 +179,8 @@ struct SyncSimulation {
         var memory: MemoryOrchestrator
         /// Runs a Wax from before sync: it writes no IDs, closes or forgets, and cannot sync.
         var isOld = false
-        var received: Set<SyncRecordName> = []
+        /// The version of each record it last received.
+        var received: [SyncRecordName: Data] = [:]
 
         init(index: Int, url: URL) async throws {
             self.index = index
@@ -455,7 +456,7 @@ struct SyncSimulation {
 
         var names = cloud.records.keys.sorted { $0.rawValue < $1.rawValue }
         names = names.filter { _ in Bool.random(using: &random) }
-        if let again = device.received.sorted(by: { $0.rawValue < $1.rawValue }).randomElement(using: &random) {
+        if let again = device.received.keys.sorted(by: { $0.rawValue < $1.rawValue }).randomElement(using: &random) {
             names.append(again)
         }
         names.shuffle(using: &random)
@@ -470,7 +471,12 @@ struct SyncSimulation {
             for device in devices {
                 let had = try await device.memory.outgoingSyncRecords()
                 try await send(Array(had), from: device)
-                try await receive(Array(cloud.records.keys), on: device)
+                // Only what is new to it, as a real server does: a record that a device dropped when
+                // it came too early is not offered again.
+                try await receive(
+                    cloud.records.filter { device.received[$0.key] != $0.value }.map(\.key),
+                    on: device
+                )
                 changed = try await device.memory.outgoingSyncRecords() != had || changed
             }
             if !changed, cloud.records == before { return }
@@ -493,7 +499,7 @@ struct SyncSimulation {
 
     private func receive(_ names: [SyncRecordName], on device: Device) async throws {
         try await device.memory.mergeSyncRecords(names.compactMap { cloud.records[$0] }.map(SyncRecord.init(encoded:)))
-        device.received.formUnion(names)
+        for name in names { device.received[name] = cloud.records[name] }
     }
 
     /// Everything a device shares, byte for byte: closed entries, closes and forgets too.
