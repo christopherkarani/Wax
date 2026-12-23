@@ -65,6 +65,12 @@ try await ana.remember("I'm allergic to nuts.")
 - `public func forgetEverything() async throws` — forgets everything of this user and nobody else.
 - `public nonisolated func user(_ id: String) -> Memory` — one person's memory in an app that several people use. It finds and changes only that person's entries, through every call including `save` and `search`. A `Memory` without a user sees only entries saved without one. Both share one open store, so closing either closes it for both. An empty ID makes every call throw `emptyUserID`.
 
+### MemoryScreen
+
+Source: `Sources/WaxUI/MemoryScreen.swift`. Product `WaxUI`, `import WaxUI`.
+
+- `public struct MemoryScreen: View { public init(_ memory: Memory) }` — lists the current facts and the memories, newest first. Tapping a row edits it, swiping it left shows Delete, and a button at the end deletes everything after asking. Put it in a `NavigationStack`, pushed or in a sheet. Pass `memory.user("ana")` to show one person's memories. Its texts are looked up in the app's string catalog.
+
 Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if the app stops partway, the store is as it was before the call.
 
 - `public struct MemoryID: Hashable, Comparable, Codable, Sendable, LosslessStringConvertible` — wraps a `uuid: UUID`. New ones are UUID version 7. Entries saved by earlier Wax versions, or with `save`, get an ID calculated from their time, content and metadata, so nothing in an old store is rewritten. Frame IDs stay valid for existing code but mean something only inside one file.

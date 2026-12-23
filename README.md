@@ -294,6 +294,8 @@ try await memory.close()
 
 `Memory(at:)` auto-configures an on-device embedder on iOS 18 / macOS 15+: e5-small-v2 for a new store, and for an existing store the built-in that wrote it. MiniLM is no longer in the default download: a MiniLM store moves to e5 in the background when it opens, or keeps MiniLM if you add the `MiniLMEmbeddings` trait. Hybrid search is text until the embedder attaches; `vectorOnly` throws. Check `results.diagnostics` and `memory.stats()`.
 
+To let people read, fix and delete what the app remembers about them, add the `WaxUI` product and show `MemoryScreen(memory)`. Coding agents: start with the [Swift skill](Resources/skills/public/wax/SKILL.md).
+
 <details>
 <summary><strong>SwiftUI</strong></summary>
 

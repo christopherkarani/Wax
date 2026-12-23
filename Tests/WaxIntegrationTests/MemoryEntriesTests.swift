@@ -492,6 +492,21 @@ func aQuietUserIsFoundAmongAnothersManyMatches(vectors: Bool) async throws {
 
 // MARK: - Background writers and crashes
 
+@Test func whatWasRememberedSurvivesAnAppThatIsKilled() async throws {
+    try await Entries.withMemory { memory, url in
+        try await memory.remember("My sister's name is Priya")
+        // iOS kills apps without a word: no flush, no close.
+        let killed = url.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).wax")
+        try FileManager.default.copyItem(at: url, to: killed)
+        defer { try? FileManager.default.removeItem(at: killed) }
+
+        let reopened = try await Memory(at: killed, config: Entries.config())
+        #expect(try await reopened.entries().map(\.text) == ["My sister's name is Priya"])
+        #expect(try await Entries.found(reopened, "sister name") == ["My sister's name is Priya"])
+        try await reopened.close()
+    }
+}
+
 @Test func aBackgroundFactFromWordsCorrectedMeanwhileIsNotWritten() async throws {
     try await TempFiles.withTempFile { url in
         let store = try await openStore(url)

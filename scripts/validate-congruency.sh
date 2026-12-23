@@ -166,9 +166,10 @@ PLUGIN_SURFACES+=(
 # Swift package install snippets (SwiftPM resolves the plain `<version>` tag).
 for doc in README.md Resources/locales/README.{es,fr,ja,ko,pt,zh-CN}.md \
   Sources/Wax/Wax.docc/Articles/GettingStarted.md \
-  Resources/website/docs/ios/getting-started.md; do
+  Resources/website/docs/ios/getting-started.md Resources/skills/public/wax/SKILL.md; do
   PLUGIN_SURFACES+=("swiftpm-$doc:$(sed -nE 's|.*christopherkarani/Wax\.git", from: "([^"]+)".*|\1|p' "$ROOT/$doc" 2>/dev/null | head -n1 || true)")
 done
+PLUGIN_SURFACES+=("swiftpm-xcode-project:$(sed -nE 's|.*minimumVersion = ([0-9.]+);.*|\1|p' "$ROOT/Resources/skills/public/wax/references/xcode-project.md" | head -n1)")
 for surface in "${PLUGIN_SURFACES[@]}"; do
   if [[ "${surface#*:}" != "$CANONICAL" ]]; then
     CONGRUENT=false
