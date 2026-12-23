@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""LoCoMo with facts a language model wrote from the conversations, under a token budget.
+
+Compares, for the same questions, reader and judge as locomo.py:
+  text         the best-ranked conversation turns that fit the budget
+  facts        only the best-ranked facts that fit
+  facts+text   facts up to a share of the budget, original turns in the rest
+
+Both arms use the same context layout (one heading per session date), the same
+ranking pipeline and the same budget, so only the content differs. Tokens are
+characters / 4, as in the published reports; the reader's real input token counts
+come out of llm_run.py.
+
+Tune on `--split dev` (conversations 0-2). `--split heldout` is conversations 3-9.
+
+Steps:
+  windows  --data locomo10.json --out windows.jsonl
+           one request per window of a session, for wax-fact-bench or llm_run.py
+  ground   --windows windows.jsonl --raw facts.raw.jsonl --out facts.jsonl --dropped dropped.jsonl
+           keeps only facts whose quote is in a turn and whose names and numbers are in the source
+  jobs     --data locomo10.json --facts facts.jsonl --jobs facts.jobs.jsonl
+           wax-bench retrieve input: the facts of each conversation as documents
+  reader   --data ... --gold gold.jsonl --arm text|facts|facts+text --budget 1000
+           --ranked turns.ranked.jsonl [--facts facts.jsonl --fact-ranked facts.ranked.jsonl]
+           [--fact-share 0.5] [--split all|dev|heldout] --out reader.requests.jsonl
+  compare  --gold gold.jsonl --base A.judge.responses.jsonl --test B.judge.responses.jsonl
+           paired difference with a 95% bootstrap interval, per split
+  sample   --windows windows.jsonl --facts facts.jsonl --count 200 --seed 1 --out sample.jsonl
+           random facts with their source turns, for the support check
+"""
+import argparse
+import json
+import random
+import re
+from collections import OrderedDict, defaultdict
+
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+locomo = SourceFileLoader("locomo", str(Path(__file__).with_name("locomo.py"))).load_module()
+
+WINDOW_TURNS = 10
+CONTEXT_TURNS = 4
+DEV_CONVERSATIONS = {0, 1, 2}
+
+SYSTEM = (
+    "You turn a chat into short facts for a memory. Write down only what a speaker says about their own "
+    "life, plans, past, people, things, opinions and feelings.\n"
+    "Rules:\n"
+    "- quote: copy the exact words from ONE message that state the fact. Do not change them.\n"
+    "- fact: one short sentence that makes sense on its own. Start with the person's name. Replace "
+    "\"I\", \"it\", \"they\" and \"that\" with what they stand for.\n"
+    "- Keep every specific detail: names, places, numbers, titles, reasons.\n"
+    "- Keep words such as \"yesterday\" or \"last week\" exactly as said. Do not work out dates.\n"
+    "- If a message only asks, greets, thanks or praises, write nothing for it.\n"
+    "- Never guess. If the chat does not say it, leave it out.\n"
+    "- One fact per detail. Do not repeat a fact."
+)
+JSON_FORMAT = (
+    "\n\nReply with only a JSON array, such as "
+    '[{"message": 3, "quote": "exact words", "fact": "Name did something."}]. Reply [] if there is nothing.'
+)
+
+# Capitalized words that are not names when they open a sentence or a phrase.
+COMMON = set(
+    "a an and as at but by for from he her his i in is it its my no not of on or our she so that the their they "
+    "this to was we when with you monday tuesday wednesday thursday friday saturday sunday".split()
+)
+
+
+def sessions(sample: dict):
+    grouped = OrderedDict()
+    for turn in locomo.conversation_turns(sample):
+        grouped.setdefault(int(turn["id"][1:].split(":")[0]), []).append(turn)
+    return grouped.items()
+
+
+def windows(args: argparse.Namespace) -> None:
+    with open(args.data) as handle:
+        samples = json.load(handle)
+    with open(args.out, "w") as out:
+        for conv, sample in enumerate(samples):
+            for session, turns in sessions(sample):
+                for start in range(0, len(turns), WINDOW_TURNS):
+                    before = turns[max(0, start - CONTEXT_TURNS):start]
+                    current = turns[start:start + WINDOW_TURNS]
+                    lines = []
+                    if before:
+                        lines.append("Earlier messages, only to understand the new ones:")
+                        lines += [f"{t['speaker']}: {t['text']}" for t in before]
+                        lines.append("")
+                    lines.append("New messages:")
+                    lines += [f"[{i}] {t['speaker']}: {t['text']}" for i, t in enumerate(current, 1)]
+                    out.write(json.dumps({
+                        "id": f"conv{conv}_s{session}_w{start // WINDOW_TURNS}",
+                        "conv": conv,
+                        "date": turns[0]["date"],
+                        "system": SYSTEM + (JSON_FORMAT if args.json_reply else ""),
+                        "prompt": "\n".join(lines) + "\n\nWrite the facts in the new messages.",
+                        "before": before,
+                        "turns": current,
+                    }) + "\n")
+
+
+def normalized(text: str) -> str:
+    text = text.lower().replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    return re.sub(r"\s+", " ", text).strip(" \"'.,!?")
+
+
+def specifics(text: str) -> set:
+    """Names and numbers: what a made-up fact most often gets wrong."""
+    found = set(re.findall(r"\d[\d,.:]*\d|\d", text))
+    for word in re.findall(r"[A-Z][\w'’-]*", text):
+        word = re.sub(r"['’]s?$", "", word).lower()
+        if word not in COMMON:
+            found.add(word)
+    return found
+
+
+def ground_fact(fact: dict, window: dict):
+    """The turn a fact comes from, or the reason to drop it."""
+    quote = normalized(str(fact.get("quote", "")))
+    statement = str(fact.get("fact", "")).strip()
+    if len(quote) < 4 or len(statement) < 8:
+        return None, "empty"
+    turns = window["turns"]
+    message = fact.get("message")
+    order = list(range(len(turns)))
+    if isinstance(message, int) and 1 <= message <= len(turns):
+        order.insert(0, message - 1)
+    turn = next((turns[i] for i in order if quote in normalized(turns[i]["text"])), None)
+    if turn is None:
+        return None, "quote not found"
+    seen = " ".join(f"{t['speaker']} {t['text']}" for t in window["before"] + turns).lower()
+    missing = [s for s in specifics(statement) if s not in seen]
+    if missing:
+        return None, "not in source: " + ", ".join(sorted(missing))
+    speakers = {t["speaker"].lower() for t in window["before"] + turns}
+    if not any(name in statement.lower() for name in speakers):
+        return None, "no person"
+    return turn, None
+
+
+def parse_facts(entry: dict) -> list:
+    if "facts" in entry:
+        return entry["facts"]
+    match = re.search(r"\[.*\]", entry.get("response", ""), re.S)
+    try:
+        facts = json.loads(match.group(0)) if match else []
+    except json.JSONDecodeError:
+        return []
+    return [fact for fact in facts if isinstance(fact, dict)]
+
+
+def ground(args: argparse.Namespace) -> None:
+    by_id = {w["id"]: w for w in locomo.load_jsonl(args.windows)}
+    kept, dropped, seen, failed = 0, defaultdict(int), set(), 0
+    with open(args.out, "w") as out, open(args.dropped, "w") as dropped_out:
+        for entry in locomo.load_jsonl(args.raw):
+            if entry.get("error"):
+                failed += 1
+                continue
+            window = by_id[entry["id"]]
+            for index, fact in enumerate(parse_facts(entry)):
+                turn, reason = ground_fact(fact, window)
+                key = (window["conv"], normalized(str(fact.get("fact", ""))))
+                if turn is not None and key in seen:
+                    reason = "repeat"
+                if reason:
+                    dropped[reason.split(":")[0]] += 1
+                    dropped_out.write(json.dumps({"window": entry["id"], "reason": reason, **fact}) + "\n")
+                    continue
+                seen.add(key)
+                kept += 1
+                out.write(json.dumps({
+                    "id": f"{entry['id']}_f{index}", "conv": window["conv"], "window": entry["id"],
+                    "turn": turn["id"], "date": turn["date"], "quote": fact["quote"], "fact": fact["fact"].strip(),
+                }) + "\n")
+    print(json.dumps({"kept": kept, "dropped": dropped, "failed_windows": failed}, indent=2))
+
+
+def jobs(args: argparse.Namespace) -> None:
+    with open(args.data) as handle:
+        samples = json.load(handle)
+    facts = defaultdict(list)
+    for fact in locomo.load_jsonl(args.facts):
+        facts[fact["conv"]].append(fact)
+    with open(args.jobs, "w") as out:
+        for conv, sample in enumerate(samples):
+            queries = [
+                {"qid": f"conv{conv}_q{i}", "query": qa["question"]}
+                for i, qa in enumerate(sample["qa"]) if qa["category"] != 5
+            ]
+            docs = [
+                {"id": f["id"], "text": f["fact"], "observed_at": locomo.observed_date(f["date"])} for f in facts[conv]
+            ]
+            if docs:
+                out.write(json.dumps({"queries": queries, "docs": docs}) + "\n")
+
+
+def day(date: str) -> str:
+    return date.split(" on ")[-1]
+
+
+def layout(items: list) -> str:
+    """Items in conversation order, one heading per session date."""
+    lines, current = [], None
+    for item in sorted(items, key=lambda i: i["order"]):
+        if item["date"] != current:
+            current = item["date"]
+            lines.append(f"[{day(current)}]")
+        lines.append(item["text"])
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def pack(ranked: list, characters: int) -> list:
+    """Best-ranked items first; an item that does not fit is skipped and smaller ones still get a try."""
+    chosen, dates, used = [], set(), 0
+    for item in ranked:
+        cost = len(item["text"]) + 1 + (0 if item["date"] in dates else len(day(item["date"])) + 3)
+        if used + cost <= characters:
+            chosen.append(item)
+            dates.add(item["date"])
+            used += cost
+    return chosen
+
+
+def ranked_items(path: str, documents: dict) -> dict:
+    """Per question, the ranked documents with their text as Wax stored it."""
+    result = {}
+    for entry in locomo.load_jsonl(path):
+        texts = {}
+        for hit in entry.get("hits", []):
+            texts.setdefault(hit["id"], hit.get("text"))
+        items, seen = [], set()
+        for doc in entry["ranked"]:
+            if doc in seen:
+                continue
+            seen.add(doc)
+            source = documents[(int(entry["qid"].split("_")[0][4:]), doc)]
+            items.append({**source, "text": " ".join(locomo.stored_text(source["text"], texts.get(doc)).split())})
+        result[entry["qid"]] = items
+    return result
+
+
+FACTS_HEADING = "Facts from the conversation:\n"
+TEXT_HEADING = "\nOriginal messages:\n"
+
+
+def in_split(conv: int, split: str) -> bool:
+    return split == "all" or (conv in DEV_CONVERSATIONS) == (split == "dev")
+
+
+def reader(args: argparse.Namespace) -> None:
+    with open(args.data) as handle:
+        samples = json.load(handle)
+    turns, turn_order = {}, {}
+    for conv, sample in enumerate(samples):
+        for order, turn in enumerate(locomo.conversation_turns(sample)):
+            turn_order[(conv, turn["id"])] = order
+            turns[(conv, turn["id"])] = {
+                "order": order, "turn": turn["id"], "date": turn["date"], "text": f"{turn['speaker']}: {turn['text']}"
+            }
+    turn_hits = ranked_items(args.ranked, turns)
+    fact_hits = {}
+    if args.arm != "text":
+        facts = {
+            (f["conv"], f["id"]): {
+                "order": turn_order[(f["conv"], f["turn"])], "turn": f["turn"], "date": f["date"], "text": f["fact"]
+            }
+            for f in locomo.load_jsonl(args.facts)
+        }
+        fact_hits = ranked_items(args.fact_ranked, facts)
+    budget = args.budget * 4
+    sizes = []
+    with open(args.out, "w") as out:
+        for entry in locomo.load_jsonl(args.gold):
+            if not in_split(entry["conv"], args.split):
+                continue
+            text_ranked, fact_ranked = turn_hits[entry["qid"]], fact_hits.get(entry["qid"], [])
+            if args.arm == "text":
+                context = layout(pack(text_ranked, budget))
+            elif args.arm == "facts":
+                context = layout(pack(fact_ranked, budget))
+            else:
+                room = budget - len(FACTS_HEADING) - len(TEXT_HEADING)
+                facts_text = layout(pack(fact_ranked, int(room * args.fact_share)))
+                context = FACTS_HEADING + facts_text + TEXT_HEADING + layout(pack(text_ranked, room - len(facts_text)))
+            if len(context) > budget:
+                raise SystemExit(f"{entry['qid']}: context is {len(context)} characters, over {budget}")
+            sizes.append(len(context) / 4)
+            prompt = locomo.READER_PROMPT.format(question=entry["question"], context=context)
+            out.write(json.dumps({"id": entry["qid"], "system": locomo.READER_SYSTEM, "prompt": prompt}) + "\n")
+    sizes.sort()
+    print(f"{len(sizes)} questions, context tokens median {sizes[len(sizes) // 2]:.0f}, max {sizes[-1]:.0f}")
+
+
+def compare(args: argparse.Namespace) -> None:
+    gold = {g["qid"]: g for g in locomo.load_jsonl(args.gold)}
+
+    def labels(paths):
+        """Mean label per question over one or more runs."""
+        runs = defaultdict(list)
+        for path in paths:
+            for entry in locomo.load_jsonl(path):
+                if not entry.get("error"):
+                    runs[entry["id"]].append(locomo.judge_label(entry["response"]))
+        return {qid: sum(values) / len(values) for qid, values in runs.items()}
+
+    base, test = labels(args.base), labels(args.test)
+    rng = random.Random(1)
+    for split in ("all", "dev", "heldout"):
+        ids = [q for q in gold if q in base and q in test and in_split(gold[q]["conv"], split)]
+        if not ids:
+            continue
+        differences = [test[q] - base[q] for q in ids]
+        means = sorted(sum(rng.choices(differences, k=len(ids))) / len(ids) for _ in range(2000))
+        print(json.dumps({
+            "split": split, "questions": len(ids),
+            "base": round(100 * sum(base[q] for q in ids) / len(ids), 2),
+            "test": round(100 * sum(test[q] for q in ids) / len(ids), 2),
+            "difference": round(100 * sum(differences) / len(ids), 2),
+            "ci95": [round(100 * means[50], 2), round(100 * means[1949], 2)],
+            "by_category": {
+                locomo.CATEGORY_NAMES[c]: round(100 * sum(d) / len(d), 1)
+                for c in sorted(locomo.CATEGORY_NAMES)
+                if (d := [test[q] - base[q] for q in ids if gold[q]["category"] == c])
+            },
+        }))
+
+
+def sample(args: argparse.Namespace) -> None:
+    by_id = {w["id"]: w for w in locomo.load_jsonl(args.windows)}
+    facts = locomo.load_jsonl(args.facts)
+    random.Random(args.seed).shuffle(facts)
+    with open(args.out, "w") as out:
+        for fact in facts[:args.count]:
+            window = by_id[fact["window"]]
+            source = [f"{t['speaker']}: {t['text']}" for t in window["before"] + window["turns"]]
+            out.write(json.dumps({**fact, "source": source}) + "\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, function, **options):
+        p = sub.add_parser(name)
+        p.set_defaults(function=function)
+        for option, settings in options.items():
+            p.add_argument("--" + option.replace("_", "-"), **settings)
+
+    need = {"required": True}
+    command("windows", windows, data=need, out=need, json_reply={"action": "store_true"})
+    command("ground", ground, windows=need, raw=need, out=need, dropped=need)
+    command("jobs", jobs, data=need, facts=need, jobs=need)
+    command(
+        "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
+        arm={"choices": ["text", "facts", "facts+text"], "required": True},
+        budget={"type": int, "default": 1000}, fact_share={"type": float, "default": 0.5},
+        split={"choices": ["all", "dev", "heldout"], "default": "all"},
+    )
+    command("compare", compare, gold=need, base={"nargs": "+", **need}, test={"nargs": "+", **need})
+    command("sample", sample, windows=need, facts=need, out=need, count={"type": int, "default": 200}, seed={"type": int, "default": 1})
+    args = parser.parse_args()
+    args.function(args)
+
+
+if __name__ == "__main__":
+    main()
