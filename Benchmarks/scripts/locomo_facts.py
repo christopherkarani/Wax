@@ -23,6 +23,10 @@ Steps:
            one request per person: write related facts as one line per topic, for llm_run.py
   merged   --facts facts.jsonl --raw merge.responses.jsonl --out merged.jsonl
            those lines as facts with several source turns, without the ones that add names or numbers
+  similar  --facts facts.jsonl --jobs similar.jobs.jsonl
+           wax-bench retrieve input: every fact as a question to the facts of its conversation
+  joined   --facts facts.jsonl --ranked similar.ranked.jsonl --out joined.jsonl
+           merges similar facts about one person into lines without a model: their words, side by side
   jobs     --data locomo10.json --facts facts.jsonl --jobs facts.jobs.jsonl
            wax-bench retrieve input: the facts of each conversation as documents
   reader   --data ... --gold gold.jsonl --arm text|facts|facts+text --budget 1000
@@ -375,6 +379,69 @@ def merged(args: argparse.Namespace) -> None:
     print(json.dumps({"lines": kept, "dropped": dropped, "failed": failed, "facts_used": len(used), "facts": total}))
 
 
+def similar(args: argparse.Namespace) -> None:
+    facts = defaultdict(list)
+    for fact in locomo.load_jsonl(args.facts):
+        facts[fact["conv"]].append(fact)
+    with open(args.jobs, "w") as out:
+        for group in facts.values():
+            out.write(json.dumps({
+                "queries": [{"qid": f["id"], "query": f["fact"]} for f in group],
+                "docs": [
+                    {"id": f["id"], "text": f["fact"], "observed_at": locomo.observed_date(f["date"])} for f in group
+                ],
+            }) + "\n")
+
+
+def join(facts: list, name: str) -> str:
+    """The facts as one line: the name once, and the day once for facts said on the same day."""
+    parts, shown = [], None
+    for fact in reversed(facts):
+        text = re.sub(rf"^{name}(?=\s)", "", fact["fact"].strip().rstrip("."), flags=re.I).strip()
+        parts.insert(0, text if day(fact["date"]) == shown else f"{text} ({day(fact['date'])})")
+        shown = day(fact["date"])
+    return f"{name.capitalize()}: " + "; ".join(parts)
+
+
+def joined(args: argparse.Namespace) -> None:
+    owner, order, by_id = {}, {}, {}
+    for (_, name), facts in merge_groups(args.facts).items():
+        owner.update({f["id"]: name for f in facts})
+        by_id.update({f["id"]: f for f in facts})
+    for index, fact in enumerate(locomo.load_jsonl(args.facts)):
+        order[fact["id"]] = index
+    ranks = {}
+    for entry in locomo.load_jsonl(args.ranked):
+        near = [d for d in dict.fromkeys(entry["ranked"]) if d != entry["qid"]][:args.neighbors]
+        ranks.update({(entry["qid"], other): rank for rank, other in enumerate(near)})
+    # Closest pairs first; only facts that are near each other both ways, so that one general
+    # fact does not pull everything into its line.
+    pairs = sorted(
+        (rank + ranks[(b, a)], order[a], order[b], a, b)
+        for (a, b), rank in ranks.items() if (b, a) in ranks and order[a] < order[b] and owner[a] == owner[b]
+    )
+    line = {i: [i] for i in by_id}
+    for *_, a, b in pairs:
+        if line[a] is line[b]:
+            continue
+        both = sorted(line[a] + line[b], key=order.get)
+        if len(both) <= args.size and len(join([by_id[i] for i in both], owner[a])) <= args.characters:
+            for i in both:
+                line[i] = both
+    sizes = []
+    with open(args.out, "w") as out:
+        for ids in sorted({id(ids): ids for ids in line.values()}.values(), key=lambda ids: order[ids[0]]):
+            facts = [by_id[i] for i in ids]
+            sizes.append(len(facts))
+            merged_line = {"turns": [f["turn"] for f in facts], "sources": ids, "fact": join(facts, owner[ids[0]])}
+            last = facts[-1]
+            out.write(json.dumps(
+                last if len(facts) == 1
+                else {"id": f"{ids[0]}_j", "conv": last["conv"], "turn": last["turn"], "date": last["date"], **merged_line}
+            ) + "\n")
+    print(json.dumps({"facts": len(by_id), "lines": len(sizes), "alone": sizes.count(1), "mean": round(len(by_id) / len(sizes), 2)}))
+
+
 def jobs(args: argparse.Namespace) -> None:
     with open(args.data) as handle:
         samples = json.load(handle)
@@ -693,6 +760,11 @@ def main() -> None:
     command("ground", ground, windows=need, raw=need, out=need, dropped=need, strict={"action": "store_true"})
     command("merge", merge, facts=need, out=need)
     command("merged", merged, facts=need, raw=need, out=need)
+    command("similar", similar, facts=need, jobs=need)
+    command(
+        "joined", joined, facts=need, ranked=need, out=need, neighbors={"type": int, "default": 8},
+        size={"type": int, "default": 8}, characters={"type": int, "default": 300},
+    )
     command("jobs", jobs, data=need, facts=need, jobs=need)
     command(
         "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
