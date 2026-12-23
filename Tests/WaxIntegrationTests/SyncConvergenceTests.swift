@@ -103,6 +103,32 @@ import WaxCore
         try await memory.close()
     }
 
+
+    /// Another device's correction is here and the close it came with is not. The person corrects
+    /// the old version, which this device still lists.
+    @Test func correctingAnOldVersionWhoseCloseHasNotArrivedLeavesOneVersion() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wax-sync-\(UUID().uuidString).wax")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let memory = try await MemoryOrchestrator(at: url, config: config)
+        let old = SyncEntry(id: UUID(), savedAtMs: 1, text: "Lives in Lisbon")
+        let new = SyncEntry(
+            id: UUID(),
+            savedAtMs: 1,
+            text: "Lives in Porto",
+            metadata: [EntryMetadata.replaces: SyncFormat.text(old.id)]
+        )
+        try await memory.mergeSyncRecords([.entry(old), .entry(new)])
+        try await memory.perform(
+            .correct(MemoryID(uuid: old.id), text: "Lives in Utrecht", user: nil, resolvesRelativeDates: false)
+        )
+        #expect(try await memory.currentSyncEntries().map(\.text) == ["Lives in Utrecht"])
+        try await memory.mergeSyncRecords([.close(SyncClose(id: UUID(), target: old.id, closedAtMs: 2))])
+        #expect(try await memory.currentSyncEntries().map(\.text) == ["Lives in Utrecht"])
+        try await memory.close()
+    }
+
     private func run(_ kind: SyncSimulation.Edits) async throws {
         let workers = max(1, ProcessInfo.processInfo.activeProcessorCount)
         let totals = try await withThrowingTaskGroup(of: SyncSimulation.Tally.self) { group in
@@ -404,6 +430,10 @@ struct SyncSimulation {
             guard let frame = await device.frame(of: id.uuid),
                   let corrected = frame.entry(EntryMetadata.replaces).flatMap(MemoryID.init),
                   versions.contains(corrected),
+                  // Nothing else on this device replaces it already, or it was not the newest.
+                  await device.memory.entryVersions(of: corrected).allSatisfy({
+                      $0.id == frame.id || $0.entry(EntryMetadata.replaces) != corrected.description
+                  }),
                   corrected.uuid == old.id || model.closed.contains(old.id)
             else { throw Mismatch("a correction does not replace the memory it corrects") }
             model.texts[id.uuid] = text

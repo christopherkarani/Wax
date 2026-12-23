@@ -346,6 +346,7 @@ extension MemoryOrchestrator {
         guard let current = newest.first(where: { MemoryID(document: $0) == id }) ?? newest.last else {
             throw Memory.EntryError.notFound(id)
         }
+        await closeCorrectedVersions(before: current, among: versions, into: &plan)
         return current.kind == EntryMetadata.factKind
             ? try await planFactCorrection(of: MemoryID(document: current), text: text, into: &plan)
             : try await planMemoryCorrection(
@@ -354,6 +355,32 @@ extension MemoryOrchestrator {
                 resolvesRelativeDates: resolvesRelativeDates,
                 into: &plan
             )
+    }
+
+    /// Closes the versions that led to `current` and are still live. A correction from another
+    /// device can sync before the close that came with it, and the person must not see the old
+    /// text beside the new one until that close arrives.
+    private func closeCorrectedVersions(
+        before current: FrameMeta,
+        among versions: [FrameMeta],
+        into plan: inout EntryPlan
+    ) async {
+        let byID = Dictionary(versions.map { (MemoryID(document: $0), $0) }, uniquingKeysWith: { _, last in last })
+        var seen: Set<MemoryID> = [MemoryID(document: current)]
+        var next = current
+        while let id = next.entry(EntryMetadata.replaces).flatMap(MemoryID.init),
+              seen.insert(id).inserted, let older = byID[id] {
+            if older.isLive {
+                plan.close(
+                    id,
+                    frameIds: await frames(of: older.id, in: plan),
+                    deviceOnly: older.isDeviceOnly,
+                    endMs: older.kind == EntryMetadata.factKind ? next.milliseconds(EntryMetadata.validFrom) : nil,
+                    replacement: nil
+                )
+            }
+            next = older
+        }
     }
 
     private func planFactCorrection(
