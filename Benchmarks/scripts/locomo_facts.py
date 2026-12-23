@@ -441,7 +441,9 @@ def ranked_items(path: str, documents: dict) -> dict:
                 continue
             seen.add(doc)
             source = documents[(int(entry["qid"].split("_")[0][4:]), doc)]
-            items.append({**source, "text": " ".join(locomo.stored_text(source["text"], texts.get(doc)).split())})
+            # Wax resolves "yesterday" by one date, and a merged line has facts from several.
+            text = source["text"] if len(source.get("turns", [])) > 1 else locomo.stored_text(source["text"], texts.get(doc))
+            items.append({**source, "text": " ".join(text.split())})
         result[entry["qid"]] = items
     return result
 
