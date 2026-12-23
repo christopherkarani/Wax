@@ -2,7 +2,6 @@
 #if canImport(FoundationModels) && compiler(>=6.4)
 import Foundation
 import FoundationModels
-import WaxCore
 
 @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
 @available(tvOS, unavailable)
