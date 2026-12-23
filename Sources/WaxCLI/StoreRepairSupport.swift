@@ -299,15 +299,10 @@ enum StoreRepairSupport {
                 throw CLIError("verified repair output refuses a destination symlink")
             }
             let backupName = ".\(canonicalDestination.lastPathComponent)-previous-\(UUID().uuidString)"
-            _ = try FileManager.default.replaceItemAt(
-                destinationPath,
-                withItemAt: stagingPath,
-                backupItemName: backupName,
-                // Keep the prior output until finalizePromotion has verified
-                // the published inode. Rollback needs this copy if a later
-                // validation step fails.
-                options: [.withoutDeletingBackupItem]
-            )
+            // Keep the prior output until finalizePromotion has verified
+            // the published inode. Rollback needs this copy if a later
+            // validation step fails.
+            try FileReplacement.replaceItem(at: destinationPath, with: stagingPath, backupName: backupName)
             let backupURL = destinationPath.deletingLastPathComponent()
                 .appendingPathComponent(backupName)
             return Promotion(

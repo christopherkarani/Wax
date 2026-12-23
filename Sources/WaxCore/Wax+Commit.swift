@@ -126,6 +126,27 @@ extension Wax {
             }
         }
 
+        func apply(_ supersede: SupersedeFrame) throws {
+            guard supersede.supersededId != supersede.supersedingId else {
+                throw WaxError.invalidToc(reason: "supersedeFrame requires distinct ids")
+            }
+            try withFrame(supersede.supersededId) { frame in
+                // A poisoned WAL can record several replacements for one
+                // predecessor. Keep the first supersededBy; later links
+                // still set supersedes on the newer frames.
+                if frame.supersededBy == nil {
+                    frame.supersededBy = supersede.supersedingId
+                }
+            }
+            try withFrame(supersede.supersedingId) { frame in
+                // One replacement can retire many live twins. Keep the first
+                // predecessor pointer; additional twins still set supersededBy.
+                if frame.supersedes == nil {
+                    frame.supersedes = supersede.supersededId
+                }
+            }
+        }
+
         for mutation in ordered {
             guard mutation.sequence > committedSeq else {
                 throw WaxError.invalidToc(reason: "mutation sequence \(mutation.sequence) not > committed \(committedSeq)")
@@ -145,24 +166,7 @@ extension Wax {
                     frame.status = .deleted
                 }
             case .supersedeFrame(let supersede):
-                guard supersede.supersededId != supersede.supersedingId else {
-                    throw WaxError.invalidToc(reason: "supersedeFrame requires distinct ids")
-                }
-                try withFrame(supersede.supersededId) { frame in
-                    // A poisoned WAL can record several replacements for one
-                    // predecessor. Keep the first supersededBy; later links
-                    // still set supersedes on the newer frames.
-                    if frame.supersededBy == nil {
-                        frame.supersededBy = supersede.supersedingId
-                    }
-                }
-                try withFrame(supersede.supersedingId) { frame in
-                    // One replacement can retire many live twins. Keep the first
-                    // predecessor pointer; additional twins still set supersededBy.
-                    if frame.supersedes == nil {
-                        frame.supersedes = supersede.supersededId
-                    }
-                }
+                try apply(supersede)
             case .putEmbedding(let embedding):
                 let maxKnownFrameIdExclusive = UInt64(toc.frames.count + newFrames.count)
                 guard embedding.frameId < maxKnownFrameIdExclusive else {
@@ -190,6 +194,13 @@ extension Wax {
             }
             newFrames += frameImport.frames
             vectorChanges += frameImport.embeddings.map(PendingVectorChange.put)
+            for supersede in frameImport.supersedes {
+                try apply(supersede)
+            }
+            for frameId in frameImport.deletedFrameIds {
+                try withFrame(frameId) { $0.status = .deleted }
+                vectorChanges.append(.remove(frameId))
+            }
         }
 
         if !newFrames.isEmpty {

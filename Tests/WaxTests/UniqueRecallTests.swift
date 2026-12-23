@@ -877,7 +877,7 @@ private func uniqueHit(
     timestampMs: Int64 = 0,
     explanations: [String] = []
 ) -> LayeredRecall.Hit {
-    let id: MemoryID
+    let id: BrokerMemoryID
     switch horizon {
     case .durable:
         id = .durable(frameID: frameID)

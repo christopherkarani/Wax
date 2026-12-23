@@ -326,7 +326,7 @@ struct ContentView: View {
 
 </details>
 
-Experimental Darwin facades: `PhotoMemory` / `VideoMemory` (OCR, keyframes, host-supplied transcripts; video does not store media bytes). Structured entities and facts are MCP/broker tools today (`entity_upsert`, `fact_assert`, `facts_query`). The Swift CRUD API for that graph is package-internal.
+Experimental Darwin facades: `PhotoMemory` / `VideoMemory` (OCR, keyframes, host-supplied transcripts; video does not store media bytes). The entity and fact graph behind the MCP tools `entity_upsert`, `fact_assert` and `facts_query` has no Swift API; Swift apps keep facts with `memory.learn`.
 
 Public surface: [public-api.md](Resources/skills/public/wax/references/public-api.md). iOS docs: [christopherkarani.github.io/Wax](https://christopherkarani.github.io/Wax/).
 

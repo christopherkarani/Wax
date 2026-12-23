@@ -157,7 +157,7 @@ package enum LayeredRecall {
     }
 
     package struct Hit: Sendable, Equatable {
-        package var id: MemoryID
+        package var id: BrokerMemoryID
         package var agentID: String?
         package var runID: String?
         package var conversationID: String?
@@ -178,7 +178,7 @@ package enum LayeredRecall {
         package var frameID: UInt64 { id.frameID }
 
         package init(
-            id: MemoryID,
+            id: BrokerMemoryID,
             agentID: String? = nil,
             runID: String? = nil,
             conversationID: String? = nil,
@@ -210,7 +210,7 @@ package enum LayeredRecall {
         }
     }
 
-    package typealias MemoryReference = MemoryID
+    package typealias MemoryReference = BrokerMemoryID
 
     package struct WorkingLane: Sendable {
         package var sessionID: UUID

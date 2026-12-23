@@ -268,8 +268,17 @@ package actor MetalANNSVectorEngine: VectorSearchEngine {
             scheduleGraphBuildIfNeeded()
             return flatHits(for: prepared, topK: topK)
         }
-        let results = try await index.search(query: prepared, topK: topK)
-        return hits(from: results)
+        do {
+            return hits(from: try await index.search(query: prepared, topK: topK))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // iOS refuses GPU work from an app in the background. The vectors are in memory,
+            // so an exact CPU scan still answers.
+            let reason = String(describing: error)
+            Self.logger.error("MetalANNS search failed; exact search instead: \(reason, privacy: .public)")
+            return flatHits(for: prepared, topK: topK)
+        }
     }
 
     package struct SearchTiming: Sendable {

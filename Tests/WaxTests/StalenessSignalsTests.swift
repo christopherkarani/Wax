@@ -19,7 +19,7 @@ private func stalenessHit(
     if let durability {
         metadata[MemoryMetadataKeys.durability] = durability.rawValue
     }
-    let id: MemoryID
+    let id: BrokerMemoryID
     switch horizon {
     case .durable:
         id = .durable(frameID: frameID)

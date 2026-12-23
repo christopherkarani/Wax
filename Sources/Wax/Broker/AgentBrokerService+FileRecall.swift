@@ -53,7 +53,7 @@ extension AgentBrokerService {
                 object["horizon"] = .string(hit.horizon.rawValue)
             }
             if case .durable(let frameID) = id, let newer = supersededBy[frameID] {
-                object["superseded_by"] = .string(MemoryID.durable(frameID: newer).wire)
+                object["superseded_by"] = .string(BrokerMemoryID.durable(frameID: newer).wire)
             }
             results.append(.object(object))
         }
@@ -78,7 +78,7 @@ extension AgentBrokerService {
 
     /// Reads only the requested durable documents, not the whole corpus. Forgotten
     /// frames, chunks and empty payloads are left out; superseded ones are kept.
-    func durableDocumentsForFetch(_ ids: [MemoryID]) async throws -> [UInt64: FetchedDurableDocument] {
+    func durableDocumentsForFetch(_ ids: [BrokerMemoryID]) async throws -> [UInt64: FetchedDurableDocument] {
         let frameIDs = ids.compactMap { id -> UInt64? in
             if case .durable(let frameID) = id { return frameID }
             return nil

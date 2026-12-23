@@ -130,7 +130,7 @@ extension AgentBrokerService {
                 let document = try await requireDocument(frameID: frameID, memory: state.memory)
                 await state.memory.recordAccess(frameId: document.frameId)
                 return LayeredMemoryHit(
-                    id: MemoryID.make(horizon: reference.horizon, sessionID: sessionID, frameID: frameID),
+                    id: BrokerMemoryID.make(horizon: reference.horizon, sessionID: sessionID, frameID: frameID),
                     agentID: state.manifest.agentID,
                     runID: state.manifest.runID,
                     score: 0,
@@ -145,7 +145,7 @@ extension AgentBrokerService {
                 EndedSessionDocumentQuery(sessionID: sessionID, frameID: frameID)
             )
             return LayeredMemoryHit(
-                id: MemoryID.make(horizon: reference.horizon, sessionID: sessionID, frameID: frameID),
+                id: BrokerMemoryID.make(horizon: reference.horizon, sessionID: sessionID, frameID: frameID),
                 agentID: document.agentID,
                 runID: document.runID,
                 score: 0,

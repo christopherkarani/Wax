@@ -49,11 +49,16 @@ extension Memory {
         }
     }
 
-    /// The text and metadata a save stores: annotated when relative dates resolve.
+    /// The text and metadata a save stores: annotated when relative dates resolve,
+    /// and marked with the user this memory is for.
     func prepareForSave(
         _ text: String,
         metadata: [String: String]
     ) throws -> (text: String, metadata: [String: String]) {
+        var metadata = metadata
+        if let user = try checkedUserID() {
+            metadata[EntryMetadata.user] = user
+        }
         guard resolvesRelativeDates else { return (text, metadata) }
         return try RelativeDateMetadata.prepare(text, metadata: metadata)
     }

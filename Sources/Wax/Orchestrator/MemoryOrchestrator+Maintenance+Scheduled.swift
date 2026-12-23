@@ -192,7 +192,10 @@ package extension MemoryOrchestrator {
         }
 
         do {
-            let rewritten = try await Wax.open(at: candidateURL)
+            let rewritten = try await Wax.open(
+                at: candidateURL,
+                options: WaxOptions(fileProtection: wax.fileProtection)
+            )
             let rewrittenStats = await rewritten.stats()
             if rewrittenStats.frameCount != UInt64(rewriteReport.frameCount) {
                 validationFailed = true

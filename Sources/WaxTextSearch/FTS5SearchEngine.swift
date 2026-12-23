@@ -121,11 +121,12 @@ package actor FTS5SearchEngine {
 
     package static func deserialize(
         from data: Data,
+        protection: StoreFileProtection = .complete,
         searchFanOut: SearchFanOut = .default
     ) throws -> FTS5SearchEngine {
         let io = BlockingIOExecutor(label: "com.wax.fts", qos: .userInitiated)
         let config = makeConfiguration()
-        let storeDirectory = try FTS5BackingDirectory.make()
+        let storeDirectory = try FTS5BackingDirectory.make(protection: protection)
         do {
             let dbURL = storeDirectory.appendingPathComponent("fts.sqlite")
             // The copy holds the full text of every memory, so it is owner-only from the start.
@@ -136,6 +137,8 @@ package actor FTS5SearchEngine {
             ) else {
                 throw WaxError.io("failed to create text index file")
             }
+            // The copy must not be readable when the store it came from is sealed.
+            try protection.apply(to: dbURL)
             let handle = try FileHandle(forWritingTo: dbURL)
             try handle.write(contentsOf: data)
             try handle.close()
@@ -170,7 +173,10 @@ package actor FTS5SearchEngine {
         if let bytes = try await wax.readCommittedLexIndexBytes() {
             // Writing the image to disk and opening SQLite block for tens of milliseconds
             // at 100k documents, so they run off the cooperative pool.
-            return try await BlockingWork.run { try FTS5SearchEngine.deserialize(from: bytes) }
+            let protection = wax.fileProtection
+            return try await BlockingWork.run {
+                try FTS5SearchEngine.deserialize(from: bytes, protection: protection)
+            }
         }
         return try FTS5SearchEngine.inMemory()
     }

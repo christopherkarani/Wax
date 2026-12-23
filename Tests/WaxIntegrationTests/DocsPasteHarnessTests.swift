@@ -208,6 +208,29 @@ func docsPasteCustomEmbedderRuns() async throws {
     }
 }
 
+/// Mirrors `openSealedDocsMemory` from DocC `GettingStarted.md`, plus the locking option.
+func docsPaste_protectionAndLocking(storeURL: URL) async throws -> Int {
+    let memory = try await Memory(at: storeURL) { config in
+        config.enableVectorSearch = false
+        config.fileProtection = .complete
+        config.fileLocking = .whileInUse(idle: .seconds(2))
+    }
+    try await memory.save("The spare key is under the blue pot.")
+    let results = try await memory.search("spare key", options: .init(mode: .textOnly))
+    try await memory.close()
+    return results.items.count
+}
+
+@Test
+func docsPasteProtectionAndLockingRuns() async throws {
+    #expect(Memory.Config.default.fileProtection == StoreFileProtection.completeUntilFirstUserAuthentication)
+    #expect(Memory.Config.default.fileLocking == Memory.FileLocking.automatic)
+    try await TempFiles.withTempFile { url in
+        let hits = try await docsPaste_protectionAndLocking(storeURL: url)
+        #expect(hits >= 1)
+    }
+}
+
 // MARK: - Markdown paste-contract checks
 
 @Test
@@ -420,3 +443,33 @@ func docsPastePhotoVideoFacadesConstruct() async throws {
     }
 }
 #endif
+
+/// Mirrors the memories, facts and users sample in `public-api.md` and the wax skill.
+func docsPaste_factsAndUsers(storeURL: URL) async throws -> (facts: Int, entries: Int, remaining: [String]) {
+    let memory = try await Memory(at: storeURL) { $0.enableVectorSearch = false }
+    let said = try await memory.remember("We finally moved. I live in Utrecht now.")
+    let home = try await memory.learn(
+        "Lives in Utrecht",
+        key: "home city",
+        from: [.init(said, quote: "I live in Utrecht now")]
+    )
+    let facts = try await memory.facts()
+    let entries = try await memory.entries(limit: 50)
+    try await memory.correct(home, to: "Lives in Utrecht, near the station")
+    try await memory.forget(home)
+
+    let ana = memory.user("ana")
+    try await ana.remember("I'm allergic to nuts.")
+    let remaining = try await memory.entries().map(\.text)
+    try await memory.close()
+    return (facts.count, entries.count, remaining)
+}
+
+@Test func docsPasteFactsAndUsersRuns() async throws {
+    try await TempFiles.withTempFile { url in
+        let result = try await docsPaste_factsAndUsers(storeURL: url)
+        #expect(result.facts == 1)
+        #expect(result.entries == 1)
+        #expect(result.remaining == ["We finally moved. ."])
+    }
+}

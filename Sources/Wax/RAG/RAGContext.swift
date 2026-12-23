@@ -18,6 +18,9 @@ public struct RAGContext: Sendable, Equatable {
         public var text: String
         public var metadata: [String: String]
         public var explanations: [String]
+        /// The memory or fact this result is, or is part of. Pass it to
+        /// ``Memory/correct(_:to:)`` or ``Memory/forget(_:)``. `Memory.search` always sets it.
+        public var memoryID: MemoryID?
 
         public init(
             kind: ItemKind,
@@ -26,7 +29,8 @@ public struct RAGContext: Sendable, Equatable {
             sources: [Source],
             text: String,
             metadata: [String: String] = [:],
-            explanations: [String] = []
+            explanations: [String] = [],
+            memoryID: MemoryID? = nil
         ) {
             self.kind = kind
             self.frameId = frameId
@@ -35,6 +39,7 @@ public struct RAGContext: Sendable, Equatable {
             self.text = text
             self.metadata = metadata
             self.explanations = explanations
+            self.memoryID = memoryID
         }
     }
 
