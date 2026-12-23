@@ -1,5 +1,6 @@
 import Foundation
 import WaxCore
+import WaxTextSearch
 
 package extension MemoryOrchestrator {
     /// Rewrite the current committed store into a new `.wax` file.
@@ -91,7 +92,11 @@ package extension MemoryOrchestrator {
             )
         }
         let committedLexManifest = await wax.committedLexIndexManifest()
-        let committedLexBytes = try await wax.readCommittedLexIndexBytes()
+        var committedLexBytes = try await wax.readCommittedLexIndexBytes()
+        if options.dropNonLivePayloads, committedLexBytes != nil,
+           sourceFrames.contains(where: { $0.status == .deleted }) {
+            committedLexBytes = try await FTS5SearchEngine.load(from: wax).serializeWithoutRemovedText()
+        }
         let committedVectors = try await wax.readCommittedVectors()
         let sourceMemoryBinding = await wax.memoryBinding()
 
@@ -124,10 +129,10 @@ package extension MemoryOrchestrator {
                     }
                 }
 
-                let isLiveFrame = frame.status == .active && frame.supersededBy == nil
+                let needsPayload = frame.needsPayload
                 let content: Data
                 let compression: CanonicalEncoding
-                if options.dropNonLivePayloads && !isLiveFrame {
+                if options.dropNonLivePayloads && !needsPayload {
                     content = Data()
                     compression = .plain
                     droppedPayloadFrames += 1
@@ -135,7 +140,7 @@ package extension MemoryOrchestrator {
                     content = try await wax.frameContent(frameId: frame.id)
                     compression = frame.canonicalEncoding
                 }
-                let subset = Self.subsetForRewrite(from: frame)
+                let subset = Self.subsetForRewrite(from: frame, dropsDeletedText: options.dropNonLivePayloads)
                 let rewrittenId = try await rewritten.put(
                     content,
                     options: subset,
@@ -229,7 +234,8 @@ package extension MemoryOrchestrator {
         )
     }
 
-    private static func subsetForRewrite(from frame: FrameMeta) -> FrameMetaSubset {
+    /// `searchText` repeats the content, so dropping a deleted frame's content drops it too.
+    private static func subsetForRewrite(from frame: FrameMeta, dropsDeletedText: Bool) -> FrameMetaSubset {
         FrameMetaSubset(
             uri: frame.uri,
             title: frame.title,
@@ -246,7 +252,7 @@ package extension MemoryOrchestrator {
             status: frame.status,
             supersedes: frame.supersedes,
             supersededBy: frame.supersededBy,
-            searchText: frame.searchText,
+            searchText: dropsDeletedText && frame.status == .deleted ? nil : frame.searchText,
             metadata: frame.metadata
         )
     }
@@ -287,18 +293,18 @@ package extension MemoryOrchestrator {
         payloadSizes.reserveCapacity(frames.count)
 
         for frame in frames {
-            let isLiveFrame = frame.status == .active && frame.supersededBy == nil
-            let payloadLength = dropNonLivePayloads && !isLiveFrame ? 0 : frame.payloadLength
-            let canonicalEncoding = dropNonLivePayloads && !isLiveFrame
+            let needsPayload = frame.needsPayload
+            let payloadLength = dropNonLivePayloads && !needsPayload ? 0 : frame.payloadLength
+            let canonicalEncoding = dropNonLivePayloads && !needsPayload
                 ? CanonicalEncoding.plain
                 : frame.canonicalEncoding
-            let canonicalLength = dropNonLivePayloads && !isLiveFrame
+            let canonicalLength = dropNonLivePayloads && !needsPayload
                 ? 0
                 : (frame.canonicalLength ?? frame.payloadLength)
             let put = PutFrame(
                 frameId: frame.id,
                 timestampMs: frame.timestamp,
-                options: subsetForRewrite(from: frame),
+                options: subsetForRewrite(from: frame, dropsDeletedText: dropNonLivePayloads),
                 payloadOffset: 0,
                 payloadLength: payloadLength,
                 canonicalEncoding: canonicalEncoding,

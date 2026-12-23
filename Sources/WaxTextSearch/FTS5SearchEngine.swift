@@ -337,6 +337,23 @@ package actor FTS5SearchEngine {
         }
     }
 
+    /// The index without a trace of the documents removed from it. FTS5 keeps their terms in
+    /// old segments, and SQLite their text in free pages, until this merges and rewrites both.
+    package func serializeWithoutRemovedText() async throws -> Data {
+        try await flushPendingOpsIfNeeded()
+        // VACUUM rewrites the file the fan-out readers have open.
+        await beginWrite()
+        defer { endWrite() }
+        let dbQueue = self.dbQueue
+        return try await io.run {
+            try dbQueue.writeWithoutTransaction { db in
+                try db.execute(sql: "INSERT INTO frames_fts(frames_fts) VALUES('optimize')")
+                try db.execute(sql: "VACUUM")
+                return try FTS5Serializer.serialize(connection: try Self.requireConnection(db))
+            }
+        }
+    }
+
     package func stageForCommit(into wax: Wax, compact: Bool = false) async throws {
         // Both steps below read only inactive frames and frames at or above the watermark,
         // which only `recordCoverage` moves, and only up.

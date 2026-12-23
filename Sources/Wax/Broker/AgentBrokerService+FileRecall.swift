@@ -86,13 +86,18 @@ extension AgentBrokerService {
         guard !frameIDs.isEmpty else { return [:] }
         let metas = await longTermMemory.wax.frameMetasIncludingPending(frameIds: frameIDs)
         let readable = metas.values.filter { meta in
-            meta.status == .active && meta.role == .document && meta.payloadLength > 0
+            meta.status == .active && meta.role == .document
+                && (meta.payloadLength > 0 || meta.supersededBy != nil)
         }
         let contents = try await longTermMemory.wax.frameContents(frameIds: readable.map(\.id))
         var documents: [UInt64: FetchedDurableDocument] = [:]
         for meta in readable {
-            guard let data = contents[meta.id],
-                  let text = String(data: data, encoding: .utf8),
+            // Compaction in 0.1.54 and earlier emptied superseded memories. A short one still
+            // has its text here.
+            let text = meta.payloadLength > 0
+                ? contents[meta.id].flatMap { String(data: $0, encoding: .utf8) }
+                : meta.searchText
+            guard let text,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 continue
             }

@@ -4,7 +4,8 @@ package struct LiveSetRewriteOptions: Sendable, Equatable {
     /// Allow replacing an existing destination file.
     package var overwriteDestination: Bool
 
-    /// Replace payload bytes for non-live frames (deleted/superseded) with empty payloads.
+    /// Drop the content of deleted frames and of replaced system frames. Replaced memories
+    /// keep theirs: see `FrameMeta.needsPayload`.
     package var dropNonLivePayloads: Bool
 
     /// Run `Wax.verify(deep:)` on the rewritten file before returning.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed closing a store emptying memories that had been replaced. When a store closes, Wax rewrites the file if a quarter of its text is dead, and it counted replaced memories as dead. A small store reaches that at once. In the MCP server, a memory corrected with `supersedes` could then no longer be read by its id or with `include_superseded`, in 0.1.54 and earlier. In Swift, the old versions of facts and corrected memories lost their text. Replaced memories now keep it, also in `wax-cli compact-store`. Text that is already gone can't be restored, except that `recall` by id finds short memories (up to one search chunk) again.
+- Compaction now really removes forgotten text. A forgotten memory's words could stay in the file's frame list and text index after it.
+
 ## 0.1.55 (2026-12-23)
 
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.
