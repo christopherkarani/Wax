@@ -40,7 +40,9 @@ extension MemoryOrchestrator {
         let nowMs = nowProvider()
         var entry = ShareableEntry(state: .outdated, versionIDs: versionIDs)
         entry.isKeptOnDevice = versions.contains(where: \.isDeviceOnly)
-        entry.repeatsClaim = versions.contains { $0.entry(SharedClaim.sourceKey) != nil }
+        entry.repeatsClaim = versions.contains {
+            if case .repeats = SharedClaim.Mark(metadata: $0.metadata?.entries ?? [:]) { true } else { false }
+        }
         let stored = Dictionary(
             try await storedFacts().filter { versionIDs.contains($0.id) }.map { ($0.id, $0) },
             uniquingKeysWith: { _, last in last }

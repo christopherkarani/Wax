@@ -506,10 +506,8 @@ public enum WaxMemoryToolExecutor: Sendable {
                 message: "content exceeds maxContentCharacters (\(config.maxContentCharacters))."
             )
         }
-        try await memory.save(
-            content,
-            metadata: await memory.metadataForModelText(content, config.rememberMetadata)
-        )
+        let marked = await memory.modelText(content, config.rememberMetadata)
+        try await memory.save(marked.text, metadata: marked.metadata)
         return .ok(
             action: .remember,
             message: WaxMemoryToolRenderer.renderRemember(contentLength: content.count)

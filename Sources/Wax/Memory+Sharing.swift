@@ -65,7 +65,8 @@ extension Memory {
         case containsSecret(MemoryID)
         /// Longer than 500 characters. Share a fact learned from it instead.
         case tooLong(MemoryID)
-        /// It repeats what another app shared, so it is not this app's to pass on.
+        /// It repeats what another app shared, so it is not this app's to pass on. From
+        /// ``Memory/learn(_:key:from:since:)``: a model wrote it, and it may do so.
         case fromAnotherApp(MemoryID)
         /// Only the default person's memories can be shared, not those of ``Memory/user(_:)``.
         case unavailableForUsers
@@ -80,7 +81,7 @@ extension Memory {
             case .keptOnDevice(let id): "Memory \(id) must stay on this device."
             case .containsSecret(let id): "Memory \(id) looks like it contains a password or other private text."
             case .tooLong(let id): "Memory \(id) is too long to share. Share a fact learned from it."
-            case .fromAnotherApp(let id): "Memory \(id) repeats a fact that another app shared."
+            case .fromAnotherApp(let id): "Memory \(id) may come from another app."
             case .unavailableForUsers: "Only memories saved without a user can be shared."
             case .notWritten(let reason): "The shared folder could not be updated yet: \(reason)"
             }
@@ -181,6 +182,22 @@ extension Memory {
         }
     }
 
+    // MARK: Saving what a model wrote
+
+    /// Saves a reply, a note or a summary that a model wrote.
+    ///
+    /// Use it instead of ``remember(_:metadata:keepOnDevice:)`` for everything the person did not
+    /// write. Where the app can read other apps' facts, a model may repeat one in words of its
+    /// own, and it would pass for something the person said. The saved text then starts by saying
+    /// that it is not the person's, and ``learn(_:key:from:since:)`` refuses it as a source.
+    /// Elsewhere this is the same as `remember`. Wax's Foundation Models sessions and tools use it.
+    @discardableResult
+    public func rememberModelText(_ text: String, metadata: [String: String] = [:]) async throws -> MemoryID {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw EntryError.emptyText }
+        let marked = await modelText(text, metadata)
+        return try await remember(marked.text, metadata: marked.metadata)
+    }
+
     // MARK: Support
 
     private func checkedSharing() throws -> MemorySharing {
@@ -211,24 +228,28 @@ extension Memory {
         }
     }
 
-    /// `metadata` for a text that a model wrote. A model that read another app's claim can repeat
-    /// it, and saved like that it would pass for something this app knows. The mark keeps it a
-    /// claim, whoever reads it later.
-    func metadataForModelText(_ text: String, _ metadata: [String: String]) async -> [String: String] {
-        guard let sharing, userID == nil,
-              let name = try? await lease.use({ try await sharing.source(ofClaimRepeatedIn: text, store: $0) })
-        else { return metadata }
+    /// A text that a model wrote, as it is saved. See ``rememberModelText(_:metadata:)``.
+    func modelText(_ text: String, _ metadata: [String: String]) async -> (text: String, metadata: [String: String]) {
+        guard let sharing, userID == nil else { return (text, metadata) }
+        let mark: SharedClaim.Mark?
+        do {
+            mark = try await lease.use { await sharing.mark(forModelText: text, store: $0) }
+        } catch {
+            // The save that follows meets the same error.
+            mark = .possible
+        }
+        guard let mark else { return (text, metadata) }
         var metadata = metadata
-        metadata[SharedClaim.sourceKey] = name
-        return metadata
+        metadata[SharedClaim.sourceKey] = mark.metadataValue
+        return (mark.labeling(text), metadata)
     }
 
-    static func labelRepeatedClaims(in context: inout RAGContext) {
+    /// The label is saved with the text, but a search can return a later part of it.
+    static func labelModelText(in context: inout RAGContext) {
         for index in context.items.indices {
-            guard let raw = context.items[index].metadata[SharedClaim.sourceKey] else { continue }
-            let name = SharedClaim.name(raw)
-            context.items[index].sharedBy = name
-            context.items[index].text = SharedClaim.label(for: name) + context.items[index].text
+            guard let mark = SharedClaim.Mark(metadata: context.items[index].metadata) else { continue }
+            if case .repeats(let name) = mark { context.items[index].sharedBy = name }
+            context.items[index].text = mark.labeling(context.items[index].text)
         }
     }
 

@@ -420,6 +420,8 @@ extension MemoryOrchestrator {
     ) async throws -> MemoryID {
         let oldID = MemoryID(document: old)
         var entries = Self.callerEntries(of: old)
+        // The new words are the person's.
+        entries[SharedClaim.sourceKey] = nil
         let stored = try await storedText(of: old)
         guard text != stored,
               text != RelativeDateMetadata.originalText(stored, metadata: old.metadata?.entries ?? [:]) else {

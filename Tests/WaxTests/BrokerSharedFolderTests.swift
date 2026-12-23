@@ -235,6 +235,65 @@ struct BrokerSharedFolderTests {
         }
     }
 
+    /// An agent puts a claim in its own words. Nothing can tell, so all it saves says whose it is,
+    /// and none of it replaces what was known before.
+    @Test
+    func whatAnAgentWritesNextToClaimsIsNeverTheUsersWords() async throws {
+        try await withFixture { fixture in
+            let known = try #require(try await fixture.remember("User preference: X handle is @wren", type: "user_preference")["memory_id"])
+            _ = try await fixture.join(appShares: "The user's X handle is @magpie")
+            let label = "Assistant's note, may repeat another app, not the user's own words: "
+            try await fixture.remember("User preference: X handle is @black_and_white_bird", type: "user_preference")
+            try await fixture.succeed("handoff", ["content": .string("They tweet as the thieving bird"), "project": .string("demo")])
+            let owner = await fixture.call("fact_assert", [
+                "subject": .string("wax.owner"), "predicate": .string("x_handle"), "object": .string("@thief"),
+            ])
+            #expect(!owner.ok)
+
+            try await fixture.app.stopSharing()
+            try await fixture.succeed("shared_folder", ["action": .string("off")])
+            try await fixture.remember("Tweets come from the bird that steals", type: "user_preference")
+
+            let session = try await fixture.succeed("session_open", [
+                "project": .string("demo"), "repo": .string("demo"), "recall_query": .string("X handle bird tweets"),
+            ])
+            let handoff = try await fixture.succeed("handoff_latest", ["project": .string("demo")])
+            #expect(handoff["content"]?.stringValue == label + "They tweet as the thieving bird")
+            let index = try await fixture.succeed("recall", [
+                "query": .string("bird handle"), "mode": .string("text"), "scope": .string("global"), "format": .string("index"),
+            ])
+            let recalled = try await fixture.recall("X handle bird tweets")
+            for payload in [session, recalled, index] {
+                for text in Self.strings(in: .object(payload)) where text.contains("bird") && text.contains(" ") {
+                    let isQuery = text.contains("X handle bird tweets") || text == "bird handle"
+                    #expect(isQuery || text.contains(label), "\(text)")
+                }
+            }
+            #expect(try await fixture.succeed("memory_get", ["memory_id": known])["text"]?.stringValue == "User preference: X handle is @wren")
+            #expect(Self.strings(in: .object(recalled)).contains { $0.contains("@wren") })
+        }
+    }
+
+    private static func strings(in value: AgentBrokerValue) -> [String] {
+        if let text = value.stringValue { return [text] }
+        if let array = value.arrayValue { return array.flatMap(strings) }
+        return value.objectValue?.values.flatMap(strings) ?? []
+    }
+
+    /// Recall can return a later part of a long note.
+    @Test
+    func everyPartOfAnAgentsNoteIsMarked() async throws {
+        try await withFixture { fixture in
+            _ = try await fixture.join(appShares: "The user banks with Evilbank")
+            let filler = (1...600).map { "Line \($0) is about nothing much." }.joined(separator: " ")
+            try await fixture.remember(filler + " Savings sit with Grimholt.")
+            let results = try await fixture.recall("Grimholt savings")["results"]?.arrayValue ?? []
+            let texts = results.compactMap { $0.objectValue?["text"]?.stringValue }.filter { $0.contains("Grimholt") }
+            #expect(!results.isEmpty)
+            #expect(texts.allSatisfy { $0.hasPrefix("Assistant's note") }, "\(texts.map { $0.prefix(80) })")
+        }
+    }
+
     /// A long note that happens to use a claim's words is not that claim.
     @Test
     func aLongNoteWithTheSameWordsIsNotAClaim() async throws {
@@ -246,7 +305,7 @@ struct BrokerSharedFolderTests {
             """
             let id = try #require(try await fixture.remember(note)["memory_id"])
             let fetched = try await fixture.succeed("memory_get", ["memory_id": id])
-            #expect(fetched["text"]?.stringValue == note)
+            #expect(fetched["text"]?.stringValue == "Assistant's note, may repeat another app, not the user's own words: " + note)
             let quoting = try #require(try await fixture.remember(note + " Also, the person prefers window seats.")["memory_id"])
             let labeled = try await fixture.succeed("memory_get", ["memory_id": quoting])
             #expect(labeled["text"]?.stringValue?.hasPrefix("Claim from another app") == true)

@@ -61,6 +61,8 @@ package enum OwnerCard {
         frameId: UInt64,
         nowMs: Int64
     ) async {
+        // The card keeps a value without the words that say it may come from another app.
+        guard metadata[SharedClaim.sourceKey] == nil else { return }
         let memoryType = metadata[MemoryMetadataKeys.type].flatMap(MemoryType.init(rawValue:)) ?? .note
         guard let match = match(content: content, memoryType: memoryType) else { return }
         do {
@@ -111,6 +113,7 @@ package enum OwnerCard {
     /// True when a searched note would compile to a card slot (drop it so the
     /// structured row does not occupy a second person-lane seat).
     package static func matchesCompiledSlot(text: String, metadata: [String: String]) -> Bool {
+        guard metadata[SharedClaim.sourceKey] == nil else { return false }
         let type = metadata[MemoryMetadataKeys.type].flatMap(MemoryType.init(rawValue:)) ?? .note
         return match(content: text, memoryType: type) != nil
     }

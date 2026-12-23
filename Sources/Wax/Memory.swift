@@ -461,7 +461,7 @@ public actor Memory {
             for index in context.items.indices {
                 context.items[index].memoryID = ids[context.items[index].frameId]
             }
-            Self.labelRepeatedClaims(in: &context)
+            Self.labelModelText(in: &context)
             context.items += claims.items
             context.totalTokens += claims.tokens
             return context

@@ -27,16 +27,46 @@ package struct SharedClaim: Sendable, Equatable {
     /// What the broker puts before ``id``, as it puts `durable:` before a frame.
     package static let brokerIDPrefix = "shared:"
 
-    /// Metadata of a text in this store that repeats another app's claim: the app's name.
+    /// Metadata of a text that a model wrote where it could read other apps' claims. Nothing may
+    /// be learned from such a text: see ``Mark``.
     package static let sourceKey = "wax.shared_from"
+
+    /// What a text that a model wrote owes to other apps. A model can put a claim in words that no
+    /// comparison finds, so where claims can be read every such text carries one of these.
+    package enum Mark: Equatable, Sendable {
+        /// It says again, in the same words, what this app claims.
+        case repeats(appName: String)
+        case possible
+
+        private static let possibleValue = "*"
+
+        package init?(metadata: [String: String]) {
+            guard let value = metadata[sourceKey] else { return nil }
+            self = value == Self.possibleValue ? .possible : .repeats(appName: name(value))
+        }
+
+        package var metadataValue: String {
+            switch self {
+            case .repeats(let appName): appName
+            case .possible: Self.possibleValue
+            }
+        }
+
+        package var label: String {
+            switch self {
+            case .repeats(let appName): SharedClaim.label(for: appName)
+            case .possible: "Assistant's note, may repeat another app, not the user's own words: "
+            }
+        }
+
+        /// `text` with the label in front, once.
+        package func labeling(_ text: String) -> String {
+            Wax.dehighlightedPreviewText(text).hasPrefix(label) ? text : label + text
+        }
+    }
 
     package static func label(for appName: String) -> String {
         "Claim from another app (“\(appName)”), not said by the user here: "
-    }
-
-    /// `text` with ``label(for:)`` in front, once.
-    package static func labeling(_ text: String, from appName: String) -> String {
-        text.contains(label(for: appName)) ? text : label(for: appName) + text
     }
 
     /// `text` as one line, without characters that hide, reorder or end it.

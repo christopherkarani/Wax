@@ -55,6 +55,10 @@ struct SampleApp {
             try await memory.stopSharing()
         case "remember":
             return try await memory.remember(try text()).description
+        case "remember-model-text":
+            return try await memory.rememberModelText(try text()).description
+        case "learn-from":
+            return try await memory.learn(try text(), from: [.init(try id())]).description
         case "learn":
             return try await memory.learn(try text(), key: command.key).description
         case "correct":

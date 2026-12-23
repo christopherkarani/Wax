@@ -53,54 +53,57 @@ extension AgentBrokerService {
 
     // MARK: Writing
 
-    /// `command` with its text marked when it says again what another app claims. An agent that
-    /// recalled a claim can save it, and it would pass for something the user said.
-    func labelingRepeatedClaims(in command: BrokerCommand) async -> BrokerCommand {
-        func source(_ text: String) async -> String? {
-            do {
-                return try await sharing.source(ofClaimRepeatedIn: text, bySentence: true, store: longTermMemory)
-            } catch {
-                WaxDiagnostics.logSwallowed(
-                    error,
-                    context: "comparing a new memory with facts from other apps",
-                    fallback: "it is saved without a source"
-                )
-                return nil
-            }
+    /// `command` with its text marked where the agent may have it from another app
+    /// (``SharedClaim/Mark``). It would come back as something the user said.
+    func markingAgentText(in command: BrokerCommand) async throws -> BrokerCommand {
+        func marked(_ text: String) async -> (text: String, mark: SharedClaim.Mark)? {
+            await sharing.mark(forModelText: text, bySentence: true, store: longTermMemory)
+                .map { ($0.labeling(text), $0) }
         }
-        switch command {
-        case .remember(var write):
-            guard let name = await source(write.content) else { return command }
-            write.content = SharedClaim.labeling(write.content, from: name)
-            write.metadata[SharedClaim.sourceKey] = name
-            return .remember(write)
-        case .knowledgeCapture(var write):
-            guard let name = await source(write.content) else { return command }
-            write.content = SharedClaim.labeling(write.content, from: name)
-            write.metadata[SharedClaim.sourceKey] = name
-            return .knowledgeCapture(write)
-        case .handoff(var write):
-            guard let name = await source(write.content) else { return command }
-            write.content = SharedClaim.labeling(write.content, from: name)
-            return .handoff(write)
-        case .sessionClose(var write):
-            guard let name = await source(write.content) else { return command }
-            write.content = SharedClaim.labeling(write.content, from: name)
-            return .sessionClose(write)
-        case .memoryPromote(let write):
-            return .memoryPromote(await labeled(write))
-        case .promote(let write):
-            return .promote(await labeled(write))
-        default:
-            return command
+        func marked(_ write: BrokerCommand.MemoryPromote) async -> BrokerCommand.MemoryPromote {
+            guard let content = write.content, let (text, mark) = await marked(content) else { return write }
+            var write = write
+            write.content = text
+            write.metadata[SharedClaim.sourceKey] = mark.metadataValue
+            return write
+        }
+        func refuseOwnerFact(_ subject: EntityKey) async throws {
+            // Recall shows these as what is known about the user, without the words around them.
+            guard subject == OwnerCard.ownerKey, await marked(subject.rawValue) != nil else { return }
+            throw BrokerValidationError.invalid(
+                "facts about \(subject.rawValue) are off while other apps share facts with this store; use remember"
+            )
         }
 
-        func labeled(_ write: BrokerCommand.MemoryPromote) async -> BrokerCommand.MemoryPromote {
-            guard let content = write.content, let name = await source(content) else { return write }
-            var write = write
-            write.content = SharedClaim.labeling(content, from: name)
-            write.metadata[SharedClaim.sourceKey] = name
-            return write
+        switch command {
+        case .remember(var write):
+            guard let (text, mark) = await marked(write.content) else { return command }
+            write.content = text
+            write.metadata[SharedClaim.sourceKey] = mark.metadataValue
+            return .remember(write)
+        case .knowledgeCapture(var write):
+            if case .fact(let subject, _, _, _, _) = write.graphWrite { try await refuseOwnerFact(subject) }
+            guard let (text, mark) = await marked(write.content) else { return command }
+            write.content = text
+            write.metadata[SharedClaim.sourceKey] = mark.metadataValue
+            return .knowledgeCapture(write)
+        case .factAssert(let write):
+            try await refuseOwnerFact(write.subject)
+            return command
+        case .handoff(var write):
+            guard let (text, _) = await marked(write.content) else { return command }
+            write.content = text
+            return .handoff(write)
+        case .sessionClose(var write):
+            guard write.recordHandoff, let (text, _) = await marked(write.content) else { return command }
+            write.content = text
+            return .sessionClose(write)
+        case .memoryPromote(let write):
+            return .memoryPromote(await marked(write))
+        case .promote(let write):
+            return .promote(await marked(write))
+        default:
+            return command
         }
     }
 

@@ -129,13 +129,15 @@ for fact in try await memory.sharedFacts() {
 - `sharingOverview() async throws -> Memory.SharingOverview?` is for a settings screen: `folder`, `appName`, `sharedIDs`, `problem`, and `apps: [Memory.SharingApp]` with a `state` each (`current`, `incomplete`, `untrusted`, `unreadable`, `ignored`). `nil` when sharing is off.
 - `setIgnored(_ isIgnored: Bool, app id: SharingApp.ID) async throws` leaves an app out.
 
-What another app shared is that app's claim, not the person's words. `search` adds up to three matching claims after this app's own memories. Each has `sharedBy` set to the app's name and a text that starts with `Claim from another app (“Travel”), not said by the user here: `. Claims never appear in `facts()` or `entries()`, and none is added on a subject (`key`) this app has a current fact about. When a model repeats a claim through Wax's Foundation Models tools or sessions, the saved text stays marked. An app chooses its own name, so show it as a name and not as proof of who wrote it.
+What another app shared is that app's claim, not the person's words. `search` adds up to three matching claims after this app's own memories. Each has `sharedBy` set to the app's name and a text that starts with `Claim from another app (“Travel”), not said by the user here: `. Claims never appear in `facts()` or `entries()`, and none is added on a subject (`key`) this app has a current fact about. An app chooses its own name, so show it as a name and not as proof of who wrote it.
+
+Save replies, notes and summaries that a model wrote with `rememberModelText(_ text: String, metadata: [String: String] = [:]) async throws -> MemoryID`, not with `remember`. A model that reads a claim can repeat it in words of its own, which nothing can detect. So while other apps share facts here, and for 30 days after, the saved text starts with `Assistant's note, may repeat another app, not the user's own words: `, or with the claim's own label when it repeats one word for word. `learn(_:from:)` refuses such a note as a source. Wax's Foundation Models sessions and tools save this way by themselves. Where no app shares anything, the text is saved as it is.
 
 `forget(_:)` with the ID of a shared memory or a `SharedFact` forgets it in every app: readers leave it out at once, and the app it came from deletes it from its store with its next call.
 
 Each app writes one file of its own, a signed [Portable Memory](https://github.com/MacPaw/portable-memory) bundle, and never edits another's. A damaged file, an older copy, or one signed with another key than before is not used. The folder is not encrypted: anyone who can read it can read what is shared.
 
-On a Mac, coding agents join with `wax-cli shared-folder on <folder>`. `wax-cli shared-folder share durable:42` shares one memory; `status`, `unshare`, `ignore`, `forget` and `off` do the rest. Recall then returns what the apps share in a separate `shared_claims` list.
+On a Mac, coding agents join with `wax-cli shared-folder on <folder>`. `wax-cli shared-folder share durable:42` shares one memory; `status`, `unshare`, `ignore`, `forget` and `off` do the rest. Recall then returns what the apps share in a separate `shared_claims` list, and what agents save from then on starts with the same note.
 
 ### Memory.EmbeddingSource
 

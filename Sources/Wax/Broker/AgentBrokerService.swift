@@ -355,7 +355,7 @@ package actor AgentBrokerService {
             if BrokerAdmission.admission(for: command) != .unlocked {
                 await sharing.catchUp(longTermMemory)
             }
-            switch await labelingRepeatedClaims(in: command) {
+            switch try await markingAgentText(in: command) {
             case .remember(let command):
                 payload = try await remember(command)
                 shouldExit = false

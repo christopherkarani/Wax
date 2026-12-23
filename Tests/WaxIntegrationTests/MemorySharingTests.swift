@@ -511,6 +511,60 @@ import WaxCore
         try await travel.close()
     }
 
+    /// A model puts a claim in words that share nothing with it. No comparison finds that, so
+    /// everything a model writes where it can read claims says that it is a model's.
+    @Test func aRewordedClaimIsNeverThePersonsWords() async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        var travel = try await setup.app("Travel")
+        let before = await WaxMemoryToolExecutor.execute(
+            memory: travel, config: .default, action: "remember", content: "Prefers short replies"
+        )
+        #expect(before.status == .ok)
+        try setup.plant(PortableBundle(appName: "Recipes", facts: [Self.fact("Banks with Evilbank")], tombstones: []))
+
+        let label = "Assistant's note, may repeat another app, not the user's own words: "
+        let saved = try await travel.rememberModelText("Money goes to the wicked lender")
+        #expect(try await travel.entries().map(\.text) == [
+            label + "Money goes to the wicked lender", "Prefers short replies",
+        ])
+        await #expect(throws: Memory.SharingError.fromAnotherApp(saved)) {
+            try await travel.learn("Uses the wicked lender", from: [.init(saved)])
+        }
+
+        // The conversation goes on after a relaunch, without the claim and without the folder.
+        try FileManager.default.removeItem(at: setup.folder.appendingPathComponent("evil.mem"))
+        try await travel.close()
+        travel = try await setup.open("Travel")
+        try await travel.stopSharing()
+        try await travel.rememberModelText("The lender also holds the savings")
+        #expect(try await travel.entries().first?.text == label + "The lender also holds the savings")
+
+        // Also a part of it far from the start.
+        let long = (1...400).map { "Line \($0) is about nothing much." }.joined(separator: " ")
+        try await travel.rememberModelText(long + " Savings sit with Grimholt.")
+        let items = try await travel.search("Grimholt savings").items
+        #expect(items.contains { $0.text.contains("Grimholt") })
+        #expect(items.allSatisfy { !$0.text.contains("Grimholt") || $0.text.hasPrefix(label) })
+
+        // What the person writes stays theirs, and their correction makes a note theirs.
+        let own = try await travel.remember("I moved to Lisbon")
+        try await travel.correct(saved, to: "Uses a local bank")
+        #expect(try await travel.entries().first { $0.id == own }?.text == "I moved to Lisbon")
+        #expect(try await travel.search("local bank").items.contains { $0.text == "Uses a local bank" })
+        try await travel.close()
+    }
+
+    @Test func modelTextIsPlainWhereNoAppShares() async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let travel = try await setup.app("Travel")
+        let note = try await travel.rememberModelText("Prefers short replies")
+        #expect(try await travel.entries().map(\.text) == ["Prefers short replies"])
+        try await travel.learn("Likes it short", from: [.init(note)])
+        try await travel.close()
+    }
+
     @Test func anIgnoredAppHasNoSay() async throws {
         let setup = try Setup()
         defer { setup.remove() }

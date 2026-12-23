@@ -142,7 +142,7 @@ extension Memory {
             user: try checkedUserID(),
             writer: EntryMetadata.appWriter
         )
-        return try await performReturningID(.learn(draft))
+        return try await performReturningID(.learn(draft), checking: sources.map(\.id))
     }
 
     /// Replaces the text of a memory or fact.
@@ -255,8 +255,15 @@ extension Memory {
 
     // MARK: Support
 
-    private func performReturningID(_ operation: EntryOperation) async throws -> MemoryID {
+    /// - Parameter sources: Entries that must not come from another app, in part or in whole.
+    private func performReturningID(
+        _ operation: EntryOperation,
+        checking sources: [MemoryID] = []
+    ) async throws -> MemoryID {
         try await updatingSharedFolder { orchestrator in
+            for id in sources where await orchestrator.entryFrame(id)?.entry(SharedClaim.sourceKey) != nil {
+                throw SharingError.fromAnotherApp(id)
+            }
             guard let id = try await orchestrator.perform(operation).first?.id else {
                 throw WaxError.io("the store returned no ID for a saved entry")
             }

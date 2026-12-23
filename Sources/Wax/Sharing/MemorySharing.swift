@@ -231,12 +231,38 @@ package actor MemorySharing {
             .prefix(limit).map { candidates[$0.index] }
     }
 
+    /// How long a conversation that has read a claim can go on after the last claim is gone.
+    private static let conversationLifetime: TimeInterval = 30 * 24 * 60 * 60
+
+    /// The mark for a text that a model wrote, or `nil` where it cannot have read another app's
+    /// claim. Nothing here tells one conversation from another, so it does not try.
+    package func mark(
+        forModelText text: String,
+        bySentence: Bool = false,
+        store: MemoryOrchestrator
+    ) async -> SharedClaim.Mark? {
+        do {
+            if let name = try await source(ofClaimRepeatedIn: text, bySentence: bySentence, store: store) {
+                return .repeats(appName: name)
+            }
+            guard let lastClaimAt = try loadState()?.lastClaimAt else { return nil }
+            return !claims.isEmpty || Date().timeIntervalSince(lastClaimAt) < Self.conversationLifetime ? .possible : nil
+        } catch {
+            WaxDiagnostics.logSwallowed(
+                error,
+                context: "comparing a new memory with facts from other apps",
+                fallback: "it is saved as one that may repeat them"
+            )
+            return .possible
+        }
+    }
+
     /// The app whose claim `text` says again, going by its words.
     ///
     /// - Parameter bySentence: For notes about many things, which can use a claim's words here and
     ///   there without saying it. A text much longer than a claim repeats it only when one of
     ///   its sentences does.
-    package func source(
+    private func source(
         ofClaimRepeatedIn text: String,
         bySentence: Bool = false,
         store: MemoryOrchestrator
@@ -328,9 +354,15 @@ package actor MemorySharing {
             return
         }
         let before = state
+        if !claims.isEmpty, Date().timeIntervalSince(state.lastClaimAt ?? .distantPast) > 24 * 60 * 60 {
+            state.lastClaimAt = Date()
+        }
         let didRead = readChanges(in: folder, names: names, state: &state)
         let ownFileChanged = folder.fingerprint(of: state.fileName) != ownFingerprint
-        guard force || didRead || needsPublishing || ownFileChanged || problem != nil else { return }
+        guard force || didRead || needsPublishing || ownFileChanged || problem != nil else {
+            if state != before { try save(state) }
+            return
+        }
 
         // First on disk, so that a forget seen once is carried out even if this stops here.
         if state != before { try save(state) }
@@ -345,6 +377,16 @@ package actor MemorySharing {
             problem = Self.describe(error)
         }
         await collectClaims(state: state, store: store)
+        if !claims.isEmpty {
+            // Before anyone gets to read them.
+            state.lastClaimAt = Date()
+            do {
+                try save(state)
+            } catch {
+                claims = []
+                throw error
+            }
+        }
     }
 
     /// - Returns: Whether any app's file is new, changed or gone.

@@ -498,10 +498,8 @@ public actor WaxFoundationModelSession {
         if configuration.persistencePolicy.shouldPersistAssistant {
             let trimmedResponse = assistantResponse.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedResponse.isEmpty {
-                try await memory.save(
-                    trimmedResponse,
-                    metadata: await memory.metadataForModelText(trimmedResponse, configuration.assistantMetadata)
-                )
+                let marked = await memory.modelText(trimmedResponse, configuration.assistantMetadata)
+                try await memory.save(marked.text, metadata: marked.metadata)
                 didPersistAssistant = true
             }
         }

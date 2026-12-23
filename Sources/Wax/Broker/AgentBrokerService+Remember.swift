@@ -60,7 +60,7 @@ extension AgentBrokerService {
             inferredScope: inferredScope
         )
         guard let supersedeTarget else { return payload }
-        guard metadata[SharedClaim.sourceKey] == nil else {
+        if case .repeats = SharedClaim.Mark(metadata: metadata) {
             // What another app says does not overrule what this store knows.
             var object = payload.objectValue ?? [:]
             object["supersede_error"] = .string(
@@ -146,22 +146,20 @@ extension AgentBrokerService {
             )
         }
         try await memory.flush()
-        if metadata[SharedClaim.sourceKey] == nil {
-            await autoSupersedeSimilarDurableFrames(
-                memory: memory,
-                newFrameId: rememberResult.frameId,
-                content: content,
-                metadata: metadata,
-                sessionID: sessionID
-            )
-            await OwnerCard.compileIfNeeded(
-                memory: memory,
-                content: content,
-                metadata: metadata,
-                frameId: rememberResult.frameId,
-                nowMs: BrokerClock.nowMs()
-            )
-        }
+        await autoSupersedeSimilarDurableFrames(
+            memory: memory,
+            newFrameId: rememberResult.frameId,
+            content: content,
+            metadata: metadata,
+            sessionID: sessionID
+        )
+        await OwnerCard.compileIfNeeded(
+            memory: memory,
+            content: content,
+            metadata: metadata,
+            frameId: rememberResult.frameId,
+            nowMs: BrokerClock.nowMs()
+        )
         let after = await memory.runtimeStats()
         return RememberAssembly.payload(
             frameId: rememberResult.frameId,
@@ -205,13 +203,15 @@ extension AgentBrokerService {
             // Narrow on metadata before reading payloads: only same-type,
             // same-project durable rows can ever be superseded.
             documents = try await memory.corpusSourceDocuments(matchingMetadata: { candidate in
-                RememberAssembly.isSupersedeCandidate(
-                    metadata: candidate,
-                    supersededBy: nil,
-                    type: info.type,
-                    project: project,
-                    nowMs: nowMs
-                )
+                // A note that may come from another app does not take the place of one that cannot.
+                (metadata[SharedClaim.sourceKey] == nil || candidate[SharedClaim.sourceKey] != nil)
+                    && RememberAssembly.isSupersedeCandidate(
+                        metadata: candidate,
+                        supersededBy: nil,
+                        type: info.type,
+                        project: project,
+                        nowMs: nowMs
+                    )
             })
         } catch {
             WaxDiagnostics.logSwallowed(

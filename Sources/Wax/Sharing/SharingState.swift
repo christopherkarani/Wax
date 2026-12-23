@@ -36,6 +36,8 @@ struct SharingState: Codable, Equatable, Sendable {
     /// What any app has said was forgotten. It never comes back, whatever a file says later.
     var forgottenElsewhere: Set<String> = []
     var apps: [String: KnownApp] = [:]
+    /// When this store last had a claim of another app to show.
+    var lastClaimAt: Date?
 
     static func load(from url: URL) throws -> SharingState? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
