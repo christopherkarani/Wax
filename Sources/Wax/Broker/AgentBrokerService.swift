@@ -510,7 +510,7 @@ extension AgentBrokerService {
 
     typealias MemoryHorizon = LayeredRecall.Horizon
     typealias LayeredMemoryHit = LayeredRecall.Hit
-    typealias MemoryReference = MemoryID
+    typealias MemoryReference = BrokerMemoryID
 
     struct MarkdownProjectionReport {
         var memoryMarkdownPath: String

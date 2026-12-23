@@ -2,16 +2,16 @@ import Foundation
 import WaxCore
 
 extension LayeredRecall {
-    package static func makeMemoryReference(_ id: MemoryID) -> String {
+    package static func makeMemoryReference(_ id: BrokerMemoryID) -> String {
         id.wire
     }
 
     package static func makeMemoryReference(frameID: UInt64) -> String {
-        MemoryID.durable(frameID: frameID).wire
+        BrokerMemoryID.durable(frameID: frameID).wire
     }
 
     package static func makeMemoryReference(_ horizon: Horizon, sessionID: UUID, frameID: UInt64) -> String {
-        MemoryID.make(horizon: horizon, sessionID: sessionID, frameID: frameID).wire
+        BrokerMemoryID.make(horizon: horizon, sessionID: sessionID, frameID: frameID).wire
     }
 
     package static func normalize(_ value: String?) -> String? {

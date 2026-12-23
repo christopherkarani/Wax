@@ -95,7 +95,7 @@ extension AgentBrokerService {
         let locked = metadata[MemoryMetadataKeys.durability] == MemoryDurability.locked.rawValue
 
         var object: [String: AgentBrokerValue] = [
-            "memory_id": .string(MemoryID.durable(frameID: document.frameId).wire),
+            "memory_id": .string(BrokerMemoryID.durable(frameID: document.frameId).wire),
             "frame_id": .from(document.frameId),
             "text": .string(text),
             "text_truncated": .bool(truncated),

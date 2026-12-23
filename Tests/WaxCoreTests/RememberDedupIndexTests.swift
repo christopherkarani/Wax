@@ -153,6 +153,21 @@ private enum DedupFixture {
     try await wax.close()
 }
 
+@Test func rememberDedupProbeMatchesMetadataIgnoringMemoryID() async throws {
+    let url = TempFiles.uniqueURL()
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    let wax = try await Wax.create(at: url)
+    let first = try await DedupFixture.putDocument(
+        wax, "shared", metadata: [MemoryID.metadataKey: MemoryID().description]
+    )
+    let again = await DedupFixture.probe(
+        wax, "shared", metadata: [MemoryID.metadataKey: MemoryID().description]
+    )
+    #expect(again?.documentId == first.document)
+    try await wax.close()
+}
+
 @Test func rememberDedupProbeCountsOnlyLiveChunks() async throws {
     let url = TempFiles.uniqueURL()
     defer { try? FileManager.default.removeItem(at: url) }

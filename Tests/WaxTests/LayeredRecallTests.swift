@@ -1177,7 +1177,7 @@ private func layeredHit(
     timestampMs: Int64 = 0,
     sources: [RAGContext.Source] = []
 ) -> LayeredRecall.Hit {
-    let id: MemoryID
+    let id: BrokerMemoryID
     switch horizon {
     case .durable:
         id = .durable(frameID: frameID)

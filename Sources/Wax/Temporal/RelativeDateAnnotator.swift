@@ -625,6 +625,20 @@ package enum RelativeDateMetadata {
         return String(bytes: kept, encoding: .utf8)
     }
 
+    /// Where a range of the original text is in the annotated text. Insertions inside
+    /// the range, or right after it, are part of the result.
+    package static func storedRange(ofOriginal range: Range<Int>, metadata: [String: String]) -> Range<Int> {
+        guard let encoded = metadata[insertionsKey], let (_, spans) = decodeInsertions(encoded) else { return range }
+        var lower = range.lowerBound
+        var upper = range.upperBound
+        for span in spans {
+            // Span offsets count the insertions before them, as `lower` and `upper` do here.
+            if span.offset <= lower { lower += span.length }
+            if span.offset <= upper { upper += span.length }
+        }
+        return lower..<max(lower, upper)
+    }
+
     private static func decodeInsertions(_ encoded: String) -> (Int, [(offset: Int, length: Int)])? {
         let parts = encoded.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let originalLength = Int(parts[0]), originalLength >= 0 else { return nil }

@@ -160,7 +160,7 @@ private func compactHit(
     horizon: LayeredRecall.Horizon,
     score: Float = 1
 ) -> LayeredRecall.Hit {
-    let id: MemoryID
+    let id: BrokerMemoryID
     switch horizon {
     case .durable:
         id = .durable(frameID: frameID)

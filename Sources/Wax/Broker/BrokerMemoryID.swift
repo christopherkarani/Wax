@@ -1,7 +1,7 @@
 import Foundation
 
 /// Closed identity of a recall/get hit: durable frame, or working/episodic frame in a session.
-package enum MemoryID: Hashable, Sendable {
+package enum BrokerMemoryID: Hashable, Sendable {
     case durable(frameID: UInt64)
     case working(sessionID: UUID, frameID: UInt64)
     case episodic(sessionID: UUID, frameID: UInt64)
@@ -44,7 +44,7 @@ package enum MemoryID: Hashable, Sendable {
         }
     }
 
-    package func replacingFrameID(_ frameID: UInt64) -> MemoryID {
+    package func replacingFrameID(_ frameID: UInt64) -> BrokerMemoryID {
         switch self {
         case .durable:
             return .durable(frameID: frameID)
@@ -59,7 +59,7 @@ package enum MemoryID: Hashable, Sendable {
         horizon: LayeredRecall.Horizon,
         sessionID: UUID,
         frameID: UInt64
-    ) -> MemoryID {
+    ) -> BrokerMemoryID {
         switch horizon {
         case .durable:
             return .durable(frameID: frameID)
@@ -70,7 +70,7 @@ package enum MemoryID: Hashable, Sendable {
         }
     }
 
-    package static func parse(_ raw: String) throws -> MemoryID {
+    package static func parse(_ raw: String) throws -> BrokerMemoryID {
         let parts = raw.split(separator: ":").map(String.init)
         guard parts.count >= 2 else {
             throw BrokerValidationError.invalid(

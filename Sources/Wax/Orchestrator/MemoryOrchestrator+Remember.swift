@@ -540,6 +540,7 @@ extension MemoryOrchestrator {
     /// Internal only because of the file split.
     static func persistEnrichmentResult(
         _ result: EnrichmentResult,
+        of source: FrameMeta?,
         in session: WaxSession
     ) async throws {
         guard !result.keywords.isEmpty || !result.entities.isEmpty else {
@@ -548,6 +549,10 @@ extension MemoryOrchestrator {
 
         var metadata = Metadata()
         metadata.entries["wax.enrichment.source_frame_id"] = String(result.frameId)
+        // Extracted words are as private as the text they came from.
+        for key in [EntryMetadata.user, EntryMetadata.deviceOnly] {
+            metadata.entries[key] = source?.entry(key)
+        }
         if !result.keywords.isEmpty {
             metadata.entries["wax.enrichment.keywords"] = result.keywords.joined(separator: ",")
         }
