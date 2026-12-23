@@ -45,6 +45,7 @@ struct MemoryView: View {
                 .contextMenu { forgetButton(fact.id) }
             }
             TextField("Something to remember", text: $draft)
+                .accessibilityIdentifier("draft")
                 .onSubmit {
                     let text = draft
                     draft = ""
@@ -68,6 +69,7 @@ struct MemoryView: View {
     private var search: some View {
         Section("Search") {
             TextField("Question", text: $query)
+                .accessibilityIdentifier("question")
                 .onSubmit { Task { await model.search(query) } }
             ForEach(model.found) { item in
                 Label(item.text, systemImage: item.isClaim ? "quote.bubble" : "brain")

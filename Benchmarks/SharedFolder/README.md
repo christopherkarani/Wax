@@ -12,3 +12,5 @@ A run takes about 20 seconds and writes every call and answer to its `--out` fil
 
 `Apps/SharedMemory.xcodeproj` holds two apps for iPhone and Mac, Travel and Recipes, for the same checks by hand:
 both have a sandbox and a store of their own, and share through the folder picked with "Share with other apps…".
+
+The `UITests` scheme does that on an iPhone or simulator, folder picker included. It leaves its folder behind.

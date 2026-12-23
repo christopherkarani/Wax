@@ -11,16 +11,39 @@
 		B10000000000000000000041 /* Wax in Frameworks */ = {isa = PBXBuildFile; productRef = B10000000000000000000042 /* Wax */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		B10000000000000000000071 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B10000000000000000000004 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B10000000000000000000020;
+			remoteInfo = Travel;
+		};
+		B10000000000000000000072 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B10000000000000000000004 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B10000000000000000000040;
+			remoteInfo = Recipes;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		B10000000000000000000023 /* Travel.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Travel.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000043 /* Recipes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Recipes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000006 /* Mac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Mac.entitlements; sourceTree = "<group>"; };
+		B10000000000000000000063 /* UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		B10000000000000000000001 /* SharedMemory */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = SharedMemory;
+			sourceTree = "<group>";
+		};
+		B10000000000000000000061 /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -42,12 +65,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B10000000000000000000064 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		B10000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
+				B10000000000000000000061 /* UITests */,
 				B10000000000000000000001 /* SharedMemory */,
 				B10000000000000000000006 /* Mac.entitlements */,
 				B10000000000000000000003 /* Products */,
@@ -59,6 +90,7 @@
 			children = (
 				B10000000000000000000023 /* Travel.app */,
 				B10000000000000000000043 /* Recipes.app */,
+				B10000000000000000000063 /* UITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -112,6 +144,28 @@
 			productReference = B10000000000000000000043 /* Recipes.app */;
 			productType = "com.apple.product-type.application";
 		};
+		B10000000000000000000060 /* UITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000067 /* Build configuration list for PBXNativeTarget "UITests" */;
+			buildPhases = (
+				B10000000000000000000065 /* Sources */,
+				B10000000000000000000064 /* Frameworks */,
+				B10000000000000000000066 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B10000000000000000000073 /* PBXTargetDependency */,
+				B10000000000000000000074 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				B10000000000000000000061 /* UITests */,
+			);
+			name = UITests;
+			productName = UITests;
+			productReference = B10000000000000000000063 /* UITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -121,6 +175,11 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2600;
 				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					B10000000000000000000060 = {
+						TestTargetID = B10000000000000000000020;
+					};
+				};
 			};
 			buildConfigurationList = B10000000000000000000005 /* Build configuration list for PBXProject "SharedMemory" */;
 			developmentRegion = en;
@@ -141,6 +200,7 @@
 			targets = (
 				B10000000000000000000020 /* Travel */,
 				B10000000000000000000040 /* Recipes */,
+				B10000000000000000000060 /* UITests */,
 			);
 		};
 /* End PBXProject section */
@@ -154,6 +214,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B10000000000000000000046 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000000000000000000066 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -177,7 +244,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B10000000000000000000065 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B10000000000000000000073 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B10000000000000000000020 /* Travel */;
+			targetProxy = B10000000000000000000071 /* PBXContainerItemProxy */;
+		};
+		B10000000000000000000074 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B10000000000000000000040 /* Recipes */;
+			targetProxy = B10000000000000000000072 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		B10000000000000000000008 /* Debug */ = {
@@ -298,6 +385,36 @@
 			};
 			name = Release;
 		};
+		B10000000000000000000068 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.wax.sharing.UITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Travel;
+			};
+			name = Debug;
+		};
+		B10000000000000000000069 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.wax.sharing.UITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Travel;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -324,6 +441,15 @@
 			buildConfigurations = (
 				B10000000000000000000048 /* Debug */,
 				B10000000000000000000049 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B10000000000000000000067 /* Build configuration list for PBXNativeTarget "UITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000068 /* Debug */,
+				B10000000000000000000069 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
