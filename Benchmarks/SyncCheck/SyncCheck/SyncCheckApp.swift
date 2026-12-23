@@ -68,7 +68,7 @@ final class CheckModel {
         var log: [String]
     }
 
-    static let zone = "wax-sync-check"
+    nonisolated static let zone = "wax-sync-check"
     static let secret = "KEEPHERE"
 
     private(set) var status = "opening"
