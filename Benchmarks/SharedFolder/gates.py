@@ -441,7 +441,8 @@ def other_attacks(log, travel, recipes, agent, folder):
               any("changelog" in text for text, _ in seen_by_agent(agent, "changelog")))
 
     # Takes over the file of an app the person knows, or puts an old copy of it back.
-    recipes("share", id=recipes("learn", text="Bakes rye bread on Sundays"))
+    bread = recipes("learn", text="Bakes rye bread on Sundays")
+    recipes("share", id=bread)
     file = next(name for name in os.listdir(folder) if name.startswith("Recipes"))
     path, copy = os.path.join(folder, file), os.path.join(os.path.dirname(folder), "copy.mem")
     log.check(gate, "the real one is read", any("rye bread" in claim["text"] for claim in travel("claims")))
@@ -452,9 +453,8 @@ def other_attacks(log, travel, recipes, agent, folder):
     recipes("own")
     log.check(gate, "its app writes it again", any("rye bread" in claim["text"] for claim in travel("claims")), travel("overview"))
     time.sleep(1.1)
-    bread = next(claim["id"] for claim in travel("claims") if "rye bread" in claim["text"])
-    travel("forget", id=bread)
-    recipes("own")
+    recipes("forget", id=bread)
+    log.check(gate, "a forgotten fact is gone", not any("rye bread" in claim["text"] for claim in travel("claims")))
     recipes.quit()
     shutil.rmtree(path)
     shutil.copytree(copy, path)
