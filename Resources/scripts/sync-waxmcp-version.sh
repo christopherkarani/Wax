@@ -54,4 +54,12 @@ CLAUDE_PLUGIN="$ROOT/Resources/claude-plugin/wax"
 perl -0pi -e 's/"version": "[^"]+"/"version": "'"$RELEASE_VERSION"'"/' "$CLAUDE_PLUGIN/.claude-plugin/plugin.json"
 perl -pi -e 's/^WAX_PLUGIN_VERSION="[^"]+"$/WAX_PLUGIN_VERSION="'"$RELEASE_VERSION"'"/' "$CLAUDE_PLUGIN/scripts/wax-plugin"
 
+# Swift package install snippets. SwiftPM resolves the plain `<version>` tag that
+# release-waxmcp.yml creates next to `waxmcp-v<version>`.
+for doc in "$ROOT/README.md" "$ROOT"/Resources/locales/README.*.md \
+  "$ROOT/Sources/Wax/Wax.docc/Articles/GettingStarted.md" \
+  "$ROOT/Resources/website/docs/ios/getting-started.md"; do
+  perl -pi -e 's|(christopherkarani/Wax\.git", from: ")[^"]+"|${1}'"$RELEASE_VERSION"'"|' "$doc"
+done
+
 echo "$RELEASE_VERSION"

@@ -6,22 +6,18 @@ sidebar_label: "Get started"
 
 Add Wax to an iOS or iPadOS app, open a `.wax` store in Documents, then save and search text.
 
-:::info Dependency pin
-These samples match the **current `main` API** (`Memory.Config.embedding`, `stats()`, search `diagnostics`, public Foundation Models adapters). In Xcode, add the package from **branch `main`** until the next tagged release that includes that surface. Tag `0.1.24` still has Foundation Models types as `package`-only, so app targets cannot use those samples against that release.
-:::
-
 ## 1. Add the package in Xcode
 
 1. **File → Add Package Dependencies…**
 2. Enter `https://github.com/christopherkarani/Wax.git`
-3. Dependency rule: **Branch** → `main` (or a release newer than `0.1.25` once published with the public adapters)
+3. Keep the default dependency rule, **Up to Next Major Version**
 4. Add the **Wax** product to your app target
 
 Or in a Swift package:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", branch: "main"),
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54"),
 ],
 ```
 
@@ -32,7 +28,7 @@ dependencies: [
 )
 ```
 
-Wax targets iOS 17+. On `main`, the default `MiniLMEmbeddings` trait loads a built-in embedder on iOS 18+ so semantic search works without extra setup. On iOS 17, `Memory` still runs; search falls back to full-text unless you supply a custom `EmbeddingProvider`.
+Wax targets iOS 17+. The default `E5Embeddings` and `MiniLMEmbeddings` traits load a built-in embedder on iOS 18+ so semantic search works without extra setup. On iOS 17, `Memory` still runs; search falls back to full-text unless you supply a custom `EmbeddingProvider`.
 
 ## 2. Open a store and try it
 
