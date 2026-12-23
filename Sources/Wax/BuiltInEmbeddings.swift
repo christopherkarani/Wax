@@ -121,7 +121,7 @@ public enum BuiltInEmbeddingProviderError: LocalizedError, Sendable, Equatable {
         case .unavailable(let provider):
             let requirement: String = switch provider {
             case .miniLM:
-                "requires iOS 18/macOS 15 or later and the default `MiniLMEmbeddings` package trait"
+                "requires iOS 18/macOS 15 or later and the `MiniLMEmbeddings` package trait"
             case .arctic:
                 "requires iOS 18/macOS 15 or later and the `ArcticEmbeddings` package trait"
             case .e5:

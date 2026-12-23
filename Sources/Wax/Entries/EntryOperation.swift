@@ -101,7 +101,8 @@ package enum FactOutcome: Sendable, Equatable {
     /// Not written: a person edited the current fact with this key, and a background writer
     /// must not overrule them.
     case keptPersonsFact(MemoryID)
-    /// Not written: every memory it came from was forgotten.
+    /// Not written: every memory it came from was forgotten or, for a background writer,
+    /// corrected since it was read.
     case sourcesForgotten
 
     package var id: MemoryID? {

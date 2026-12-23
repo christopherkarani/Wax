@@ -50,7 +50,7 @@ private func usage() -> String {
     Modes:
       memory      Durable save → search → close → reopen → search (content assertions)
       framestore  FrameStore create/put/read/delete round-trip
-      embeddings  BuiltInEmbeddings MiniLM + hybrid/vector search
+      embeddings  BuiltInEmbeddings e5 + hybrid/vector search
       fm          Foundation Models memory-grounded multi-turn (or honest unavailability)
       errors      WaxError / validation failure paths
       all         Run every mode (default)
@@ -259,11 +259,11 @@ private func runEmbeddings(storeURL: URL) async throws {
     print("=== MODE embeddings ===")
     print("STORE \(storeURL.path)")
 
-    let fact = "Vector fact: the constellation project uses CoreML MiniLM embeddings for hybrid search."
+    let fact = "Vector fact: the constellation project uses CoreML e5 embeddings for hybrid search."
     let memory = try await Memory(
         at: storeURL,
         config: Memory.Config(enableVectorSearch: true, requireOnDeviceProviders: true),
-        builtInEmbedding: .miniLM
+        builtInEmbedding: .e5
     )
 
     try await memory.save(fact, metadata: ["surface": "embeddings"])
@@ -271,7 +271,7 @@ private func runEmbeddings(storeURL: URL) async throws {
 
     let text = try await memory.search("constellation CoreML", options: .init(topK: 5, mode: .textOnly))
     try require(
-        text.items.contains(where: { containsFact($0.text, "MiniLM") || containsFact($0.text, "constellation") }),
+        text.items.contains(where: { containsFact($0.text, "e5") || containsFact($0.text, "constellation") }),
         "text search missed embedding fact"
     )
     print("TEXT_HIT_OK")
@@ -284,14 +284,14 @@ private func runEmbeddings(storeURL: URL) async throws {
     let hybridJoined = hybrid.items.map(\.text).joined(separator: "\n")
     try require(
         containsFact(hybridJoined, "constellation")
-            || containsFact(hybridJoined, "MiniLM")
+            || containsFact(hybridJoined, "e5")
             || containsFact(hybridJoined, "CoreML"),
         "hybrid search content miss: \(hybridJoined)"
     )
     print("HYBRID_HIT \(hybrid.items.first?.text.prefix(100) ?? "")")
     print("HYBRID_SOURCES \(hybrid.items.first?.sources.map(\.rawValue).joined(separator: ",") ?? "")")
 
-    let embedder = try await BuiltInEmbeddings.make(.miniLM)
+    let embedder = try await BuiltInEmbeddings.make(.e5)
     print("EMBEDDER_DIMS \(embedder.dimensions) normalize=\(embedder.normalize)")
     let vector = try await embedder.embed("constellation hybrid")
     try require(vector.count == embedder.dimensions, "embedding dim mismatch \(vector.count) vs \(embedder.dimensions)")

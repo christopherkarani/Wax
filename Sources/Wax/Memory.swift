@@ -321,7 +321,7 @@ public actor Memory {
     ///
     /// The same embedder selection as ``init(at:config:)`` applies; set
     /// ``Config/embedding`` inside the closure to use a built-in or custom provider.
-    public init(at url: URL, configure: (inout Config) -> Void) async throws {
+    public init(at url: URL, configure: sending (inout Config) -> Void) async throws {
         var config = Config.default
         configure(&config)
         try await self.init(at: url, config: config)
@@ -480,7 +480,7 @@ public actor Memory {
     }
 
     /// Search with inline option customization.
-    public func search(_ query: String, configure: (inout SearchOptions) -> Void) async throws -> Results {
+    public func search(_ query: String, configure: sending (inout SearchOptions) -> Void) async throws -> Results {
         var options = SearchOptions.default
         configure(&options)
         return try await search(query, options: options)
@@ -568,7 +568,8 @@ public actor Memory {
         public var embeddingStatus: EmbeddingStatus
         /// Live searchable frames that currently have no pending or committed vector.
         /// `0` when vector coverage cannot be read; ``embeddingStatus`` is then
-        /// `.degraded` with a "vector coverage unknown" reason.
+        /// `.degraded` with a "vector coverage unknown" reason. Vectors that are being replaced
+        /// after a model change still count as vectors: follow ``embeddingStatus`` for that.
         public var framesWithoutVectors: UInt64
         /// 1 when this open dropped a torn tail of uncommitted writes left by a crash, otherwise 0.
         /// Committed data is never dropped.

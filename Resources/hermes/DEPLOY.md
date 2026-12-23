@@ -139,7 +139,7 @@ dist/darwin-arm64/
 └── …                    ← GRDB, MetalANNS, swift-crypto and swift-nio bundles
 ```
 
-> **Vector search:** `Resources/scripts/build-waxmcp-binaries.sh` builds the release binaries with the default traits (`MiniLMEmbeddings`, `E5Embeddings`, `MiniLMReranker`) plus `ArcticEmbeddings`, so they include the MiniLM, e5 and Arctic embedders and the recall reranker.
+> **Vector search:** `Resources/scripts/build-waxmcp-binaries.sh` builds the release binaries with the default traits (`E5Embeddings`, `MiniLMReranker`) plus `MiniLMEmbeddings` and `ArcticEmbeddings`, so they include the MiniLM, e5 and Arctic embedders and the recall reranker.
 
 ### Building the Binaries Yourself
 

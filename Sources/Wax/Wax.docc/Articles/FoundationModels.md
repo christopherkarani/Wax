@@ -235,7 +235,7 @@ func structuredPreferenceSummary(session: WaxFoundationModelSession) async throw
 ```swift
 let session = try await Memory.openFoundationModelsSession(
     at: storeURL,
-    builtInEmbedding: .miniLM,
+    builtInEmbedding: .e5,
     instructions: "You have durable memory."
 )
 ```

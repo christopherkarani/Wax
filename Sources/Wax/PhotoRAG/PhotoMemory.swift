@@ -12,7 +12,7 @@ import Foundation
 /// underlying orchestrator remains package-scoped.
 ///
 /// ```swift
-/// let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+/// let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
 /// let photos = try await PhotoMemory(
 ///     at: storeURL,
 ///     embedder: embedder,

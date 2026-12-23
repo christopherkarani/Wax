@@ -31,13 +31,22 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [.library(name: "Consumer", targets: ["Consumer"])],
     dependencies: [.package(url: "file://$WORK/Wax", exact: "$VERSION")],
-    targets: [.target(name: "Consumer", dependencies: [.product(name: "Wax", package: "Wax")])]
+    targets: [.target(name: "Consumer", dependencies: [
+        .product(name: "Wax", package: "Wax"), .product(name: "WaxUI", package: "Wax"),
+    ])]
 )
 SWIFT
 
 cat > "$WORK/Consumer/Sources/Consumer/Consumer.swift" <<'SWIFT'
 import Foundation
+import SwiftUI
 import Wax
+import WaxUI
+
+@MainActor
+public func screen(for memory: Memory) -> some View {
+    MemoryScreen(memory)
+}
 
 public func firstMatch(at url: URL) async throws -> String? {
     let memory = try await Memory(at: url)

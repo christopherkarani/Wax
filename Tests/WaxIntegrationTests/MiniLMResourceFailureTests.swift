@@ -1,4 +1,4 @@
-#if canImport(WaxVectorSearchMiniLM)
+#if MiniLMEmbeddings && canImport(WaxVectorSearchMiniLM)
 import Testing
 @testable import Wax
 @testable import WaxVectorSearchMiniLM

@@ -165,6 +165,9 @@ extension MemoryOrchestrator {
             guard let frame = await entryFrame(source.id, user: draft.user) else {
                 throw Memory.EntryError.notFound(source.id)
             }
+            // A person can correct a memory while a background writer reads it. A fact from
+            // the old wording would outlive the correction.
+            if !mayReplacePersonsFacts, frame.supersededBy != nil { continue }
             guard let reference = try await reference(to: source, in: frame) else { continue }
             if !fact.sources.contains(reference) { fact.sources.append(reference) }
             fact.deviceOnly = fact.deviceOnly || frame.isDeviceOnly
