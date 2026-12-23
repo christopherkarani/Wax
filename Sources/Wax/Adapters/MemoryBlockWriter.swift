@@ -19,31 +19,30 @@ package struct MemoryBlockWriter: Sendable {
     }
 
     /// How many memories to recall for a budget: more than fit, so the budget is what decides.
-    package static let candidateCount = 30
+    package static let candidateCount = 60
 
-    /// Packs `items`, best first. Returns `nil` when there are none or nothing fits.
+    /// Packs `passages`, best first. Returns `nil` when there are none or nothing fits.
     ///
     /// - Parameters:
-    ///   - timestamps: When each frame was saved, in milliseconds, by frame ID.
+    ///   - scores: How much each sentence is worth showing, by passage; `nil` packs whole passages.
     ///   - countTokens: Counts text as the model will.
     package func write(
-        _ items: [RAGContext.Item],
-        timestamps: [UInt64: Int64],
+        _ passages: [RecalledPassage],
+        scores: [[Float]]? = nil,
         timeZone: TimeZone = .current,
         countTokens: (String) async throws -> Int
     ) async rethrows -> Block? {
-        let candidates = items.map { item in
-            let observed = item.metadata[Memory.RelativeDates.observedAtKey].flatMap(ObservedDay.init(iso8601:))
-            let day = observed ?? timestamps[item.frameId].map {
-                ObservedDay.today(timeZone: timeZone, now: Date(timeIntervalSince1970: Double($0) / 1_000))
-            }
+        let candidates = passages.enumerated().map { position, passage in
+            let day = passage.metadata[Memory.RelativeDates.observedAtKey].flatMap(ObservedDay.init(iso8601:))
+                ?? .today(timeZone: timeZone, now: Date(timeIntervalSince1970: Double(passage.savedAtMs) / 1_000))
             return ContextPacker.Candidate(
-                id: item.frameId,
-                sentences: SentenceSplitter.sentences(in: item.text).map(protect),
+                id: passage.frameId,
+                sentences: passage.sentences.map(protect),
+                scores: scores?[position],
                 // By day, then in the order saved: imported history keeps its own days.
-                timestampMs: day.map { Int64($0.year * 10_000 + $0.month * 100 + $0.day) } ?? 0,
-                day: day?.iso8601,
-                speaker: Self.speaker(role: item.metadata["wax.role"])
+                timestampMs: Int64(day.year * 10_000 + day.month * 100 + day.day),
+                day: day.iso8601,
+                speaker: Self.speaker(role: passage.metadata["wax.role"])
             )
         }
         let packed = try await ContextPacker(budget: limit).pack(candidates) { try await countTokens(wrap($0)) }
@@ -91,12 +90,13 @@ extension MemoryBlockWriter {
             embeddingPolicy: configuration.embeddingPolicy
         ) { options in
             options.topK = candidateCount
-            // Recall has its own limit and tokenizer; leave it room so this budget decides.
-            options.maxContextTokens = limit * 2
+            // Only the order of the results is used, so recall must not trim them.
+            options.maxContextTokens = Memory.SearchOptions.maxContextTokensRange.upperBound
         }
+        let passages = try await memory.passages(for: context.items)
         let block = try await MemoryBlockWriter(limit: limit, style: configuration.injectionStyle).write(
-            context.items,
-            timestamps: try await memory.timestamps(ofFrames: context.items.map(\.frameId)),
+            passages,
+            scores: try await memory.sentenceScores(question: query, passages: passages),
             countTokens: countTokens
         )
         return (block, context.items.count)

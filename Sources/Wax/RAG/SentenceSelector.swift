@@ -10,14 +10,15 @@ import Foundation
 /// Trained by `Benchmarks/scripts/sentence_selector.py`; the features here must match that file.
 package struct SentenceSelector: Sendable {
     package struct Memory: Sendable {
-        package var speaker: String
         package var sentences: [String]
+        /// Whether the question is about whoever wrote the memory.
+        package var isByPersonAskedAbout: Bool
         /// The reranker's score (a logit) for the memory, read after the message before it.
         package var score: Double
 
-        package init(speaker: String, sentences: [String], score: Double) {
-            self.speaker = speaker
+        package init(sentences: [String], isByPersonAskedAbout: Bool, score: Double) {
             self.sentences = sentences
+            self.isByPersonAskedAbout = isByPersonAskedAbout
             self.score = score
         }
     }
@@ -29,6 +30,23 @@ package struct SentenceSelector: Sendable {
         precondition(weights.count == Self.featureCount, "one weight per feature")
         self.bias = bias
         self.weights = weights
+    }
+
+    /// Trained on LoCoMo conversations 0 to 2 with the bundled MiniLM reranker.
+    package static let miniLM = SentenceSelector(bias: -4.433681, weights: [
+        0.398325, 0.382324, 0.105234, -0.572521, -0.404876, 0.085130, -2.086858, 0.372469,
+        1.267434, 0.581741, 0.180634, 0.886848, 1.529115, 0.026243, -0.884200, 0.193181,
+    ])
+
+    /// Whether a question is about the person who wrote a memory with this `wax.role`: "Where do
+    /// I live?" is about the user.
+    package static func asks(_ question: String, aboutRole role: String?) -> Bool {
+        let words = tokens(question).map { $0.lowercased() }
+        return switch role {
+        case "user": words.contains(where: firstPerson.contains)
+        case "assistant": words.contains(where: secondPerson.contains)
+        default: false
+        }
     }
 
     /// Scores from 0 to 1 for every sentence of `memories`, which are in retrieval order.
@@ -96,7 +114,7 @@ package struct SentenceSelector: Sendable {
                     share(words.contains { times.contains($0) }),
                     share(words.contains(where: isPast)),
                     Double(questionWords.intersection(content).count) / Double(max(1, questionWords.count)),
-                    share(questionWords.contains(memory.speaker.lowercased())),
+                    share(memory.isByPersonAskedAbout),
                     share(index == 0),
                     log(Double(rank + 1)),
                     bounded(memory.score),

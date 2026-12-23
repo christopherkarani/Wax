@@ -9,26 +9,22 @@ import Testing
     private static let question = "What did Maria do with her friends from the gym on Tuesday?"
     private static let memories: [SentenceSelector.Memory] = [
         .init(
-            speaker: "Maria",
             sentences: ["I'm off to have dinner with some friends from the gym.", "Talk soon!"],
-            score: logit(0.68)
+            isByPersonAskedAbout: true, score: logit(0.68)
         ),
         .init(
-            speaker: "John",
             sentences: ["Wow, that's great!", "Did you see Dr. Alvarez on Tuesday?"],
-            score: logit(0.46)
+            isByPersonAskedAbout: false, score: logit(0.46)
         ),
         .init(
-            speaker: "Maria",
             sentences: [
                 "We’ve moved to 14 Elm Street last week, and Tofu wandered off.", "My sister's flight was cancelled…",
             ],
-            score: logit(0.28)
+            isByPersonAskedAbout: true, score: logit(0.28)
         ),
         .init(
-            speaker: "John",
             sentences: ["You should've asked Priya for 2 tickets."],
-            score: logit(0.69)
+            isByPersonAskedAbout: false, score: logit(0.69)
         ),
     ]
 
@@ -61,6 +57,15 @@ import Testing
         #expect(scores.flatMap { $0 }.allSatisfy { (0...1).contains($0) })
         #expect(scores[0][0] > 0.99)
         #expect(scores[0][1] < 0.01)
+    }
+
+    @Test func prefersFactsToReactions() {
+        let scores = SentenceSelector.miniLM.scores(question: Self.question, memories: Self.memories)
+        #expect(scores[0][0] > scores[0][1])
+        #expect(scores[0][0] > scores[1][0])
+        #expect(SentenceSelector.asks("Where do I live?", aboutRole: "user"))
+        #expect(!SentenceSelector.asks("Where do I live?", aboutRole: "assistant"))
+        #expect(!SentenceSelector.asks("Where do I live?", aboutRole: nil))
     }
 
     @Test func knowsEnglishFromOtherLanguages() {

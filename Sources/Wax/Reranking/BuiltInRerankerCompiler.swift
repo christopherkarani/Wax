@@ -49,13 +49,14 @@ package enum BuiltInRerankerCompiler {
                 provider: provider,
                 options: .default,
                 scope: .hybridOnly,
-                keepsRetrievalOrderOnFailure: true
+                keepsRetrievalOrderOnFailure: true,
+                builtIn: .msMarcoMiniLM
             )
         case .disabled:
             return nil
         case .builtIn(let reranker, let options):
             let provider = try await BuiltInRerankers.make(reranker)
-            return RerankStage(provider: provider, options: options)
+            return RerankStage(provider: provider, options: options, builtIn: reranker)
         case .custom(let provider, let options):
             return RerankStage(provider: provider, options: options)
         }

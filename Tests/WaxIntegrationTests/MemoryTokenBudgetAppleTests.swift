@@ -27,21 +27,18 @@ import Testing
             #expect(estimate >= real, "\(text.prefix(40))")
             print("tokens: apple \(real) estimate \(estimate) text \(text.prefix(40))")
         }
-        let items = (0..<30).map { (index: Int) -> RAGContext.Item in
-            RAGContext.Item(
-                kind: .snippet, frameId: UInt64(index), score: 1, sources: [.text],
-                text: "Note \(index). \(texts[index % texts.count])"
-            )
+        let passages = (0..<30).map { (index: Int) -> RecalledPassage in
+            RecalledPassage(frameId: UInt64(index), text: "Note \(index). \(texts[index % texts.count])", savedAtMs: 0)
         }
         for limit in [60, 120, 250, 750, 1_024, 2_000] {
             let block = try await MemoryBlockWriter(limit: limit, style: .xmlTags).write(
-                items, timestamps: [:], countTokens: tokenizer.count
+                passages, countTokens: tokenizer.count
             )
             let text = try #require(block?.text)
             let real = try await model.tokenCount(for: Prompt(text))
             #expect(real <= limit)
             let estimated = try await MemoryBlockWriter(limit: limit, style: .xmlTags).write(
-                items, timestamps: [:], countTokens: MemoryTokenEstimate.count
+                passages, countTokens: MemoryTokenEstimate.count
             )
             if let estimated {
                 let realEstimated = try await model.tokenCount(for: Prompt(estimated.text))

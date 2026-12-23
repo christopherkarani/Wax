@@ -25,16 +25,15 @@ import Testing
         let counter = try await TokenCounter.shared()
         for limit in [0, 1, 20, 40, 60, 100, 250, 750, 2_000] {
             for start in texts.indices {
-                let items = (0..<12).map { (index: Int) -> RAGContext.Item in
+                let passages = (0..<12).map { (index: Int) -> RecalledPassage in
                     let text: String = texts[(start + index) % texts.count]
                     let metadata: [String: String] = index.isMultiple(of: 2) ? ["wax.role": "user"] : [:]
-                    return RAGContext.Item(
-                        kind: .snippet, frameId: UInt64(index), score: 1, sources: [.text],
-                        text: "\(index) \(text)", metadata: metadata
+                    return RecalledPassage(
+                        frameId: UInt64(index), text: "\(index) \(text)", savedAtMs: 0, metadata: metadata
                     )
                 }
                 let block = try await MemoryBlockWriter(limit: limit, style: style).write(
-                    items, timestamps: [:], countTokens: { await counter.count($0) }
+                    passages, countTokens: { await counter.count($0) }
                 )
                 guard let block else {
                     #expect(limit < 100, "a budget of \(limit) tokens has room for something")
@@ -47,16 +46,15 @@ import Testing
     }
 
     @Test func namesDaysAndSpeakersOnce() async throws {
-        let items = [
-            RAGContext.Item(
-                kind: .snippet, frameId: 9, score: 2, sources: [.text], text: "I moved to Utrecht.",
+        let passages = [
+            RecalledPassage(
+                frameId: 9, text: "I moved to Utrecht.", savedAtMs: 0,
                 metadata: ["wax.role": "user", "wax.observed_at": "2026-05-08"]
             ),
-            RAGContext.Item(kind: .snippet, frameId: 3, score: 1, sources: [.text], text: "I live in <Delft>."),
+            RecalledPassage(frameId: 3, text: "I live in <Delft>.", savedAtMs: 1_767_225_600_000),
         ]
         let block = try await MemoryBlockWriter(limit: 500, style: .xmlTags).write(
-            items,
-            timestamps: [3: 1_767_225_600_000, 9: 0],
+            passages,
             timeZone: try #require(TimeZone(identifier: "UTC")),
             countTokens: { $0.count }
         )
@@ -110,6 +108,52 @@ import Testing
     ])
     func estimateIsNotLow(text: String, appleCount: Int) async throws {
         #expect(try await MemoryTokenEstimate.count(text) >= appleCount)
+    }
+
+    /// Gives a score to each document that mentions tomatoes, and remembers what it was asked.
+    private actor StubReranker: RerankingProvider {
+        private(set) var documents: [String] = []
+
+        func scores(query: String, documents: [String]) async throws -> [Float] {
+            self.documents = documents
+            return documents.map { $0.contains("tomatoes") ? 6 : -9 }
+        }
+    }
+
+    @Test func dropsFillerWhenTheStoreHasItsReranker() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("budget-\(UUID().uuidString).wax")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reranker = StubReranker()
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        config.reranking = RerankStage(provider: reranker, options: .default, scope: .hybridOnly, builtIn: .msMarcoMiniLM)
+        let memory = Memory(orchestrator: try await MemoryOrchestrator(at: url, config: config))
+        let user = ["wax.role": "user"]
+        try await memory.save("When should I water the garden this summer?", metadata: ["wax.role": "assistant"])
+        try await memory.save(
+            "Oh wow, that is really such a great and lovely question about the garden! "
+                + "I water my tomatoes at 7 on Tuesday evenings.",
+            metadata: user
+        )
+        for index in 0..<12 {
+            try await memory.save("Wow, the garden sounds so lovely, take care and talk soon, number \(index)!", metadata: user)
+        }
+        try await memory.flush()
+
+        let recalled = try await MemoryBlockWriter.recall(
+            "When do I water the tomatoes in the garden?",
+            from: memory,
+            configuration: FoundationModelsMemorySessionConfig(embeddingPolicy: .never),
+            limit: 70,
+            countTokens: MemoryTokenEstimate.count
+        )
+        let block = try #require(recalled.block)
+        #expect(block.text.contains("I water my tomatoes at 7 on Tuesday evenings."))
+        #expect(!block.text.contains("lovely question"))
+        #expect(block.tokens <= 70)
+        let scored = await reranker.documents.first { $0.contains("I water my tomatoes") }
+        #expect(scored?.hasPrefix("When should I water the garden this summer?\n") == true, "read after what came before")
+        try await memory.close()
     }
 
     @Test func promptKeepsTheUserTextNextToTheBlock() {

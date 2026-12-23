@@ -18,17 +18,21 @@ package struct RerankStage: Sendable {
     package let scope: Scope
     /// When `true`, a reranker error leaves the retrieval order instead of failing the search.
     package let keepsRetrievalOrderOnFailure: Bool
+    /// The built-in model behind `provider`, or `nil` for a caller's own.
+    package let builtIn: BuiltInReranker?
 
     package init(
         provider: any RerankingProvider,
         options: RerankingOptions,
         scope: Scope = .allModes,
-        keepsRetrievalOrderOnFailure: Bool = false
+        keepsRetrievalOrderOnFailure: Bool = false,
+        builtIn: BuiltInReranker? = nil
     ) {
         self.provider = provider
         self.options = options
         self.scope = scope
         self.keepsRetrievalOrderOnFailure = keepsRetrievalOrderOnFailure
+        self.builtIn = builtIn
     }
 
     /// Starts loading a lazily loaded built-in model now, so the first reranked search does
