@@ -509,7 +509,8 @@ public actor Memory {
         public var embeddingStatus: EmbeddingStatus
         /// Live searchable frames that currently have no pending or committed vector.
         /// `0` when vector coverage cannot be read; ``embeddingStatus`` is then
-        /// `.degraded` with a "vector coverage unknown" reason.
+        /// `.degraded` with a "vector coverage unknown" reason. Vectors that are being replaced
+        /// after a model change still count as vectors: follow ``embeddingStatus`` for that.
         public var framesWithoutVectors: UInt64
         /// 1 when this open dropped a torn tail of uncommitted writes left by a crash, otherwise 0.
         /// Committed data is never dropped.
