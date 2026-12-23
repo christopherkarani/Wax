@@ -230,6 +230,27 @@ func aMiniLMStoreMovesToE5InABuildWithoutMiniLM(model: String) async throws {
     }
 }
 
+@Test func statusTurnsActiveInTheSameStepAsTheLastVector() async throws {
+    try await TempFiles.withTempFile { url in
+        try await Fixture.writeLegacyStore(at: url)
+        let memory = try await MemoryOrchestrator(at: url, config: Fixture.config(), embedder: Fixture.current())
+        let seen = StatsLog()
+        await memory.setCoverageScanHookForTesting { await seen.add(await memory.runtimeStats()) }
+        try await memory.backfillUnembedded()
+        await memory.setCoverageScanHookForTesting(nil)
+
+        let finished = await seen.stats.filter { !$0.vectorsNeedReembed }
+        #expect(!finished.isEmpty)
+        #expect(finished.allSatisfy { $0.embeddingStatus == .active(Fixture.current().identity) })
+        try await memory.close()
+    }
+}
+
+private actor StatsLog {
+    private(set) var stats: [MemoryOrchestrator.RuntimeStats] = []
+    func add(_ next: MemoryOrchestrator.RuntimeStats) { stats.append(next) }
+}
+
 @Test func interruptedReembedResumesFromCommittedMarker() async throws {
     try await TempFiles.withTempFile { url in
         let documents = Fixture.documents + ["apple cider", "banana split", "cherry jam"]

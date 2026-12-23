@@ -622,11 +622,16 @@ package actor MemoryOrchestrator {
                 try await wax.delete(frameId: markerFrameId)
             }
             try await flush()
-            await markSupersededVectorsReplaced()
+            await markSupersededVectorsReplaced(remainingReason: await vectorCoverageDegradedReason())
         }
     }
 
-    private func markSupersededVectorsReplaced() {
+    /// Clears the re-embed flag and the status that names it together, so no caller sees a
+    /// finished store still reported as degraded.
+    private func markSupersededVectorsReplaced(remainingReason: String?) {
+        if case .ready(let attached, let reason?) = embedderLifecycle, reason == supersededVectorsReason {
+            embedderLifecycle = .ready(attached: attached, degradedReason: remainingReason)
+        }
         uncheckpointedSupersededReembed = nil
         supersededVectorsReason = nil
         supersededReembedProgress = 1
