@@ -18,6 +18,7 @@ ABSTAIN = re.compile(
     r"|haven't (told|mentioned|shared)|(isn't|is not|not|wasn't) (mentioned|provided|specified|known|available|listed|recorded)"
     r"|do(es)?(n't| not) (say|mention|specify|include|list|recall)"
     r"|(can't|cannot|couldn't|could not) (find|recall|tell|provide|determine|access|confirm)"
+    r"|\bno (memory items|memories|items) (directly )?(mention|indicate|say|show)"
     r"|unable to|need more|could you (tell|provide|share)|please (tell|provide|share)"
 )
 # "My dog is called Biscuit": the model speaks of the user's facts as its own.
