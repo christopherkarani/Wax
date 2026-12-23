@@ -319,6 +319,46 @@ private func makeConfiguredSessionForDocs(memory: Memory) -> WaxFoundationModelS
         configuration: configuration
     )
 }
+
+#if compiler(>=6.4)
+/// Mirrors the "Any model on iOS 27 / macOS 27" samples.
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+private func rememberingSession(memory: Memory, model: some LanguageModel) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant.")
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+private func rememberingSessionWithTools(
+    memory: Memory,
+    model: some LanguageModel
+) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant. Save lasting facts with waxRemember.")
+            memory.foundationModelsTools(kit: .compact)
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+@Test
+func docsPasteAnyModelSessionsConstruct() async throws {
+    try await TempFiles.withTempFile { url in
+        let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
+        _ = rememberingSession(memory: memory, model: SystemLanguageModel.default)
+        _ = rememberingSessionWithTools(memory: memory, model: SystemLanguageModel.default)
+        try await memory.close()
+    }
+}
+#endif
 #endif
 
 // MARK: - Photo / video public facade paste contract
