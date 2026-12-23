@@ -16,8 +16,9 @@ Tune on `--split dev` (conversations 0-2). `--split heldout` is conversations 3-
 Steps:
   windows  --data locomo10.json --out windows.jsonl [--turns 10 | --per-message] [--json-reply]
            one request per window of a session, for wax-fact-bench or llm_run.py
-  ground   --windows windows.jsonl --raw facts.raw.jsonl --out facts.jsonl --dropped dropped.jsonl
-           keeps only facts whose quote is in a turn and whose names and numbers are in the source
+  ground   --windows windows.jsonl --raw facts.raw.jsonl --out facts.jsonl --dropped dropped.jsonl [--strict]
+           keeps only facts whose quote is in a turn and whose names and numbers are in the source;
+           --strict also drops those that may be about the wrong person
   jobs     --data locomo10.json --facts facts.jsonl --jobs facts.jobs.jsonl
            wax-bench retrieve input: the facts of each conversation as documents
   reader   --data ... --gold gold.jsonl --arm text|facts|facts+text --budget 1000
@@ -184,6 +185,44 @@ def ground_fact(fact: dict, window: dict):
     return turn, None
 
 
+PRONOUN_ENDINGS = r"(?:'(?:m|re|ve|ll|d|s))?"
+FIRST_PERSON = re.compile(rf"\b(?:i{PRONOUN_ENDINGS}|me|my|mine|myself)\b")
+SECOND_PERSON = re.compile(rf"\b(?:you{PRONOUN_ENDINGS}|your|yours|yourself|yourselves|u|ur)\b")
+FIRST_PLURAL = re.compile(rf"\b(?:we{PRONOUN_ENDINGS}|us|our|ours|ourselves)\b")
+FILLER = set(
+    "about after also always been before being could does doing from going gonna have having into just like more much "
+    "really says said some that their them then there these they this those very want what when where which while will "
+    "with would your you're it's i'm i've".split()
+)
+
+
+def content_stems(text: str) -> set:
+    return {word[:4] for word in re.findall(r"[a-z0-9']{4,}", normalized(text)) if word not in FILLER}
+
+
+def misattributed(statement: str, quote: str, turn: dict, window: dict):
+    """Why a fact with a real quote may still be about the wrong person or say something else.
+
+    Models mostly go wrong on "you" and "we", so a quote that leans on those alone is not used.
+    """
+    text, quote = normalized(statement), normalized(quote)
+    author = turn["speaker"].lower()
+    others = {t["speaker"].lower() for t in window["before"] + window["turns"]} - {author}
+    named = sorted((text.find(name), name) for name in others | {author} if name in text)
+    speaks_of_self = FIRST_PERSON.search(quote)
+    if SECOND_PERSON.search(quote) and not speaks_of_self:
+        return "about you"
+    if re.search(r"\bourselves\b", quote) and not speaks_of_self:
+        return "about people in general"
+    if FIRST_PLURAL.search(quote) and any(name in text for name in others):
+        return "we may not mean the two of them"
+    if speaks_of_self and named and named[0][1] != author:
+        return "wrong person"
+    if not content_stems(quote) & content_stems(statement):
+        return "quote says something else"
+    return None
+
+
 def parse_facts(entry: dict) -> list:
     if entry.get("facts") is not None:
         return entry["facts"]
@@ -213,6 +252,8 @@ def ground(args: argparse.Namespace) -> None:
                 unreadable += 1
             for index, fact in enumerate(written):
                 turn, reason = ground_fact(fact, window)
+                if turn is not None and args.strict:
+                    reason = misattributed(fact["fact"], fact["quote"], turn, window)
                 key = (window["conv"], normalized(str(fact.get("fact", ""))))
                 if turn is not None and key in seen:
                     reason = "repeat"
@@ -525,7 +566,7 @@ def main() -> None:
 
     need = {"required": True}
     command("windows", windows, data=need, out=need, json_reply={"action": "store_true"}, turns={"type": int, "default": 10}, per_message={"action": "store_true"})
-    command("ground", ground, windows=need, raw=need, out=need, dropped=need)
+    command("ground", ground, windows=need, raw=need, out=need, dropped=need, strict={"action": "store_true"})
     command("jobs", jobs, data=need, facts=need, jobs=need)
     command(
         "reader", reader, data=need, gold=need, ranked=need, out=need, facts={}, fact_ranked={},
