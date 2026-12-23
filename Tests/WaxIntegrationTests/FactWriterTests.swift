@@ -1,16 +1,27 @@
 import Foundation
-import Synchronization
 import Testing
 @testable import Wax
 import WaxCore
 import WaxTestSupport
+
+/// `Mutex` needs macOS 15, and Wax supports 14.
+private final class Locked<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) { self.value = value }
+
+    func withLock<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+        try lock.withLock { try body(&value) }
+    }
+}
 
 /// Answers each prompt with what `answer` makes of its new messages.
 private final class ScriptedModel: FactModel {
     let name = "scripted"
     private let answer: @Sendable (_ messages: [String], _ call: Int) throws -> String
     private let revision: @Sendable (_ prompt: String) async -> String
-    private let calls = Mutex<[String]>([])
+    private let calls = Locked<[String]>([])
 
     init(
         revision: @escaping @Sendable (_ prompt: String) async -> String = { _ in "KEEP" },
@@ -181,7 +192,7 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
         let store = try await openStore(url)
         let memory = Memory(orchestrator: store)
         for index in 0..<7 { try await memory.remember("Message number \(index)") }
-        let copies = Mutex<[URL]>([])
+        let copies = Locked<[URL]>([])
         let copy: @Sendable () -> Void = {
             let next = copies.withLock { copies in
                 copies.append(url.deletingPathExtension().appendingPathExtension("kill\(copies.count).wax"))
