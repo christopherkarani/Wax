@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WAX_URL = "https://github.com/christopherkarani/Wax"
-BUNDLE_ID = "dev.wax.trials.ChatApp"
+BUNDLE_ID = "com.example.ChatApp"
 CLAUDE_TOOLS = "Read,Edit,Write,Glob,Grep,Skill,WebFetch,WebSearch"
 STEPS = [
     "remembers in the same launch",
