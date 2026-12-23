@@ -147,9 +147,16 @@ def run_agent(args, prompt: str, workspace: Path, trial: Path, home: Path) -> di
         "prompt": args.prompt,
         "guide": str(args.guide) if args.guide else None,
         "wax_ref": args.wax_ref,
+        # Agents also read the repository online, which can be ahead of `wax_ref`.
+        "wax_main": published_main(),
         "exit": exit_code,
         "seconds": round(time.time() - started),
     }
+
+
+def published_main():
+    listing = subprocess.run(["git", "ls-remote", WAX_URL, "refs/heads/main"], capture_output=True, text=True).stdout
+    return listing.split("\t")[0] or None
 
 
 def mentions_wax(project: Path) -> bool:
