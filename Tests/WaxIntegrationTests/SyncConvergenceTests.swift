@@ -51,6 +51,34 @@ import WaxCore
         try await memory.close()
     }
 
+    /// An older Wax says that a memory was replaced only with a link on its frame. That frame goes
+    /// when another device's copy with words cut takes its place, and the memory must stay closed.
+    @Test func cutCopyFromAnotherDeviceKeepsAnOlderStoresCorrection() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wax-sync-\(UUID().uuidString).wax")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let memory = try await MemoryOrchestrator(at: url, config: config)
+        // Which copy counts depends on their digests, so several cover both cases.
+        let entries = (0..<12).map { SyncEntry(id: UUID(), savedAtMs: Int64($0), text: "memory \($0) secret") }
+        try await memory.mergeSyncRecords(entries.map { .entry($0) })
+        let replacement = try await memory.remember("replacement").frameId
+        for frame in await memory.wax.frameMetasIncludingPending() where frame.id < replacement {
+            try await memory.wax.supersede(supersededId: frame.id, supersedingId: replacement)
+        }
+        try await memory.flush()
+        #expect(try await memory.currentSyncEntries().map(\.text) == ["replacement"])
+
+        try await memory.mergeSyncRecords(entries.flatMap { entry -> [SyncRecord] in
+            let cut = SyncRedaction(target: entry.id, range: 0..<6)
+            var copy = entry
+            copy.text = SyncRedaction.applying([cut.range], to: entry.text)
+            return [.redact(cut), .entry(copy)]
+        })
+        #expect(try await memory.currentSyncEntries().map(\.text) == ["replacement"])
+        try await memory.close()
+    }
+
     private func run(_ kind: SyncSimulation.Edits) async throws {
         let workers = max(1, ProcessInfo.processInfo.activeProcessorCount)
         let totals = try await withThrowingTaskGroup(of: SyncSimulation.Tally.self) { group in
@@ -315,6 +343,13 @@ struct SyncSimulation {
         if device.isOld {
             guard let frame = await device.frame(of: entry.id) else { return }
             try await device.memory.delete(frameId: frame.id)
+        } else if edits == .everything, entry.kind != SyncFormat.factKind, Bool.random(using: &random) {
+            // As apps do it: every version of the memory that is on this device goes.
+            let id = MemoryID(uuid: entry.id)
+            let versions = await device.memory.entryVersions(of: id).map { SyncFormat.id(of: $0) }
+            guard versions.contains(entry.id) else { throw Mismatch("a current memory is not among its versions") }
+            try await device.memory.perform(.forget(id, user: nil))
+            model.forgotten.formUnion(versions)
         } else {
             try await device.memory.mergeSyncRecords([.forget(entry.id)])
         }
@@ -330,6 +365,18 @@ struct SyncSimulation {
             guard let newFrame = await device.frame(of: new) else { throw Mismatch("a saved correction has no frame") }
             try await device.memory.wax.supersede(supersededId: oldFrame.id, supersedingId: newFrame.id)
             try await device.memory.flush()
+        } else if Bool.random(using: &random) {
+            // As apps do it, with the new version linked to the old one.
+            saveCount += 1
+            let text = "Memory number\(saveCount)z of order \(seed)"
+            let outcomes = try await device.memory.perform(
+                .correct(MemoryID(uuid: old.id), text: text, user: nil, resolvesRelativeDates: false)
+            )
+            guard case .written(let id)? = outcomes.first else { throw Mismatch("a correction was not written") }
+            model.texts[id.uuid] = text
+            model.sources[id.uuid] = model.sources[old.id]
+            model.deviceOnly[id.uuid] = model.deviceOnly[old.id]
+            numbers[id.uuid] = saveCount
         } else {
             try await save(on: device)
             try await device.memory.mergeSyncRecords([
@@ -347,15 +394,26 @@ struct SyncSimulation {
         guard !sources.isEmpty else { return }
         tally.facts += 1
         clock += 1
-        let id = nextID()
         let text = "Fact \(tally.facts) of order \(seed)"
-        try await device.memory.mergeSyncRecords([.entry(SyncEntry(
-            id: id,
-            savedAtMs: clock,
-            kind: SyncFormat.factKind,
-            text: text,
-            metadata: [SyncEntry.sourcesKey: sources.map { "\($0.uuidString):0-5" }.joined(separator: "\n")]
-        ))])
+        let id: UUID
+        if Bool.random(using: &random) {
+            let outcomes = try await device.memory.perform(.learn(FactDraft(
+                statement: text,
+                sources: sources.map { .init(id: MemoryID(uuid: $0)) },
+                writer: EntryMetadata.appWriter
+            )))
+            guard case .written(let written)? = outcomes.first else { throw Mismatch("a fact was not written") }
+            id = written.uuid
+        } else {
+            id = nextID()
+            try await device.memory.mergeSyncRecords([.entry(SyncEntry(
+                id: id,
+                savedAtMs: clock,
+                kind: SyncFormat.factKind,
+                text: text,
+                metadata: [SyncEntry.sourcesKey: sources.map { "\($0.uuidString):0-5" }.joined(separator: "\n")]
+            ))])
+        }
         model.texts[id] = text
         model.sources[id] = sources
         // A fact read from a memory that stays on this device stays here too.

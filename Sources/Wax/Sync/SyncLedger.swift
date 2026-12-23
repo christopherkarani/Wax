@@ -138,9 +138,13 @@ struct SyncLedger {
         }
     }
 
-    /// Closes of `entry` that exist only as a supersede link on its frame.
-    func closesWithoutFrame(of entry: UUID) -> [SyncClose] {
-        state.closes.values.filter { $0.target == entry && closeFrames[$0.id] == nil }
+    /// Closes that exist only as a supersede link on a frame about to be deleted, while another
+    /// copy of the entry stays. Without a record of its own that copy would become current.
+    var closesToRecord: [(record: SyncClose, isDeviceOnly: Bool)] {
+        state.closes.values.filter { close in
+            closeFrames[close.id] == nil && state.entries[close.target] != nil
+                && liveFrames[close.target]?.contains { !isKept($0, of: close.target) } == true
+        }.map { ($0, isDeviceOnly($0)) }
     }
 
     /// Current frames whose entry has a close on record, with the frame of its first close.

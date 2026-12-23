@@ -51,6 +51,13 @@ extension MemoryOrchestrator {
             _ = try await importDocumentsAdmitted(recut)
             ledger = try await syncLedger()
         }
+        let closes = ledger.closesToRecord
+        if !closes.isEmpty {
+            _ = try await importDocumentsAdmitted(closes.map {
+                SyncFormat.document(for: $0.record, isDeviceOnly: $0.isDeviceOnly)
+            })
+            ledger = try await syncLedger()
+        }
         let superseded = ledger.framesToSupersede
         for (target, close) in superseded {
             try await wax.supersede(supersededId: target, supersedingId: close)
@@ -98,7 +105,7 @@ extension MemoryOrchestrator {
     }
 
     /// New copies of the stored entries that have cuts to make. The old copies are deleted once
-    /// these are committed, and with them any close they recorded only as a supersede link.
+    /// these are committed.
     private func recutDocuments(in ledger: SyncLedger) async throws -> [ImportDocument] {
         var documents: [ImportDocument] = []
         for id in ledger.entriesToCut {
@@ -106,7 +113,6 @@ extension MemoryOrchestrator {
             let cuts = ledger.state.cuts(in: id)
             entry.text = SyncRedaction.applying(cuts, to: entry.text)
             documents.append(SyncFormat.document(for: entry, cuts: cuts))
-            documents += ledger.closesWithoutFrame(of: id).map { SyncFormat.document(for: $0) }
         }
         return documents
     }

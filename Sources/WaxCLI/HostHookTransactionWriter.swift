@@ -98,12 +98,7 @@ struct HostHookTransactionWriter: Sendable {
         }
 
         if FileManager.default.fileExists(atPath: destination.path) {
-            _ = try FileManager.default.replaceItemAt(
-                destination,
-                withItemAt: temp,
-                backupItemName: nil,
-                options: []
-            )
+            try FileReplacement.replaceItem(at: destination, with: temp, backupName: nil)
         } else {
             try FileManager.default.moveItem(at: temp, to: destination)
         }

@@ -8,20 +8,20 @@ import WaxCore
 /// these frames and ignores what it does not know.
 package enum SyncFormat {
     package static let idKey = MemoryID.metadataKey
-    package static let deviceOnlyKey = "wax.device_only"
+    package static let deviceOnlyKey = EntryMetadata.deviceOnly
     /// The entry a close, redaction or forget is about.
-    package static let targetKey = "wax.target"
-    package static let validToKey = "wax.fact.valid_to_ms"
+    package static let targetKey = EntryMetadata.target
+    package static let validToKey = EntryMetadata.validTo
     /// A redaction's bytes, as `start-end`.
-    package static let redactRangeKey = "wax.redact.range"
+    package static let redactRangeKey = EntryMetadata.redactedRange
     /// The cuts already applied to an entry's frame, as `start-end,start-end`.
-    static let appliedCutsKey = "wax.redact.applied"
+    static let appliedCutsKey = EntryMetadata.redactionsApplied
     static let contentHashKey = "wax.content.hash"
 
-    package static let factKind = "fact"
-    package static let closeKind = "wax.close"
-    package static let redactKind = "wax.redact"
-    package static let forgetKind = "wax.forget"
+    package static let factKind = EntryMetadata.factKind
+    package static let closeKind = EntryMetadata.closeKind
+    package static let redactKind = EntryMetadata.redactKind
+    package static let forgetKind = EntryMetadata.forgetKind
 
     /// Metadata that belongs to a frame and not to its entry: each device writes its own.
     private static let frameOnlyKeys: Set<String> = [idKey, contentHashKey, appliedCutsKey]
@@ -90,9 +90,10 @@ package enum SyncFormat {
         }
     }
 
-    static func document(for close: SyncClose) -> MemoryOrchestrator.ImportDocument {
+    static func document(for close: SyncClose, isDeviceOnly: Bool = false) -> MemoryOrchestrator.ImportDocument {
         var metadata = [idKey: text(close.id), targetKey: text(close.target)]
         metadata[validToKey] = close.validToMs.map { String($0) }
+        if isDeviceOnly { metadata[deviceOnlyKey] = "true" }
         return systemDocument(kind: closeKind, metadata: metadata, atMs: close.closedAtMs)
     }
 

@@ -31,4 +31,9 @@ extension MemoryOrchestrator {
     package func isWaitingForWritesToDrainForTesting() -> Bool {
         isWaitingForInFlightWrites
     }
+
+    /// Awaited right before each frame import commits. See ``WaxSession/setFrameImportCommitHookForTesting(_:)``.
+    package func setFrameImportCommitHookForTesting(_ hook: (@Sendable () async -> Void)?) async {
+        await session.setFrameImportCommitHookForTesting(hook)
+    }
 }

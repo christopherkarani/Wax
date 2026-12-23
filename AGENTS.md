@@ -55,7 +55,7 @@ Edit one path.
 
 - `import Wax` apps use `Memory`, experimental `PhotoMemory` / `VideoMemory`, and the aliases in `PublicAliases.swift`.
 - Embedder selection is `Memory.Config.embedding` (`.automatic` / `.builtIn` / `.custom`). Hybrid search degrades to text; `vectorOnly` throws. Check `RAGContext.diagnostics` / `stats()`.
-- Structured memory (entities/facts) stays MCP/broker-facing, not a public Swift CRUD API.
+- Facts, corrections, users and forgetting are public on `Memory` (`Sources/Wax/Memory+Entries.swift`). Their frames and records are a format other devices read (`EntryMetadata`): add keys, never change one. The MCP entity/fact graph stays MCP/broker-facing, not a public Swift API.
 - New public names need a `public-api.md` entry plus the docs/paste tests (`WaxPublicDocsTests`, `DocsPasteHarnessTests`, `VectorSearchDocsTests`).
 
 ## Toolchain and Verification

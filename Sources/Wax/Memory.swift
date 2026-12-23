@@ -36,6 +36,10 @@ public actor Memory {
         public var fileProtection: StoreFileProtection
         /// How long the store holds its file lock. See ``Memory/FileLocking``.
         public var fileLocking: FileLocking
+        /// Where the store's memories are kept in sync, off by default. Turn it on in the app
+        /// and not in its widgets or extensions, so one process syncs each store. Memories saved
+        /// with `keepOnDevice` never leave the device. See ``Memory/SyncDestination``.
+        public var sync: SyncDestination
 
         public init(
             enableTextSearch: Bool = true,
@@ -50,7 +54,8 @@ public actor Memory {
             reranking: RerankingSource = .automatic,
             resolvesRelativeDates: Bool = true,
             fileProtection: StoreFileProtection = .completeUntilFirstUserAuthentication,
-            fileLocking: FileLocking = .automatic
+            fileLocking: FileLocking = .automatic,
+            sync: SyncDestination = .off
         ) {
             self.enableTextSearch = enableTextSearch
             self.enableVectorSearch = enableVectorSearch
@@ -65,6 +70,7 @@ public actor Memory {
             self.resolvesRelativeDates = resolvesRelativeDates
             self.fileProtection = fileProtection
             self.fileLocking = fileLocking
+            self.sync = sync
         }
 
         public static let `default` = Config()
@@ -202,15 +208,35 @@ public actor Memory {
     public typealias Results = RAGContext
     public typealias Error = WaxError
 
-    private let lease: StoreLease
+    /// Internal only because of the file split.
+    let lease: StoreLease
+    #if canImport(CloudKit)
+    /// `nil` when sync is off.
+    let sync: CloudKitSync?
+    #endif
     /// ``Config/resolvesRelativeDates``.
     let resolvesRelativeDates: Bool
+    /// The person this memory is for, as passed to ``user(_:)``; `nil` for the default person.
+    let userID: String?
+
+    init(sharing other: Memory, userID: String) {
+        self.lease = other.lease
+        #if canImport(CloudKit)
+        self.sync = other.sync
+        #endif
+        self.resolvesRelativeDates = other.resolvesRelativeDates
+        self.userID = userID
+    }
 
     /// Package-visible wrap of an existing orchestrator for in-module adapters. Saves keep
     /// their text as given.
     package init(orchestrator: MemoryOrchestrator) {
         self.lease = StoreLease(pinned: orchestrator)
+        #if canImport(CloudKit)
+        self.sync = nil
+        #endif
         self.resolvesRelativeDates = false
+        self.userID = nil
     }
 
     /// Create or open a memory store at the given URL.
@@ -241,11 +267,14 @@ public actor Memory {
     ) async throws {
         let reranking = try await BuiltInRerankerCompiler.stage(for: config.reranking)
         self.resolvesRelativeDates = config.resolvesRelativeDates
+        self.userID = nil
         let orchestratorConfig = Self.makeOrchestratorConfig(config, reranking: reranking)
         let request = Self.openRequest(for: config)
         let waxOptions = WaxOptions(fileProtection: config.fileProtection)
+        let syncs = config.sync != .off
+        let (writes, didWrite) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         let open: StoreLease.Opener = {
-            try await EmbeddingReadinessBinding.openOrchestrator(
+            let orchestrator = try await EmbeddingReadinessBinding.openOrchestrator(
                 at: url,
                 config: orchestratorConfig,
                 request: request,
@@ -253,6 +282,8 @@ public actor Memory {
                 readiness: readiness,
                 factoryOverride: readinessFactory
             )
+            if syncs { await orchestrator.setDidWrite { didWrite.yield() } }
+            return orchestrator
         }
         if let idle = config.fileLocking.idleRelease(for: url) {
             let lease = StoreLease(idle: idle, open: open)
@@ -262,6 +293,23 @@ public actor Memory {
         } else {
             self.lease = StoreLease(pinned: try await open())
         }
+        #if canImport(CloudKit)
+        if case .iCloud(let container, let name) = config.sync {
+            let sync = CloudKitSync(
+                containerIdentifier: container,
+                zoneName: name,
+                remote: RemoteSync(
+                    lease: lease,
+                    progressURL: url.appendingPathExtension("sync"),
+                    fileProtection: config.fileProtection
+                )
+            )
+            self.sync = sync
+            sync.start(writes: writes)
+        } else {
+            self.sync = nil
+        }
+        #endif
     }
 
     /// Create or open a memory store at the given URL with inline configuration.
@@ -367,30 +415,37 @@ public actor Memory {
     public func save<each S: StringProtocol>(_ texts: repeat each S) async throws {
         var copies: [String] = []
         repeat copies.append(String(each texts))
-        let ordered = copies
+        let ordered = try prepareForSave(copies.map { (text: $0, metadata: [:]) })
         try await lease.use { orchestrator in
-            for text in ordered { _ = try await orchestrator.remember(text) }
+            for document in ordered {
+                _ = try await orchestrator.remember(document.text, metadata: document.metadata)
+            }
         }
     }
 
     /// Search memory and return ranked context.
     public func search(_ query: String, options: SearchOptions = .default) async throws -> Results {
-        let frameFilter = FrameFilter(includeSurrogates: options.includeSurrogates)
+        let user = try checkedUserID()
         let mappedTimeRange = options.timeRange.map { SearchTimeRange(after: $0.afterMs, before: $0.beforeMs) }
         let tokenRange = SearchOptions.maxContextTokensRange
         let maxContextTokens = options.maxContextTokens.map {
             min(max($0, tokenRange.lowerBound), tokenRange.upperBound)
         }
         let context = try await lease.use { orchestrator in
-            try await orchestrator.recallExecution(
+            var context = try await orchestrator.recallExecution(
                 query: query,
                 mode: options.modeRequest,
-                frameFilter: frameFilter,
+                frameFilter: await orchestrator.userFilter(user, includeSurrogates: options.includeSurrogates),
                 timeRange: mappedTimeRange,
                 topK: options.topK,
                 maxContextTokens: maxContextTokens,
                 inferTimeRange: options.inferTimeRange
             ).context
+            let ids = await orchestrator.memoryIDs(ofFrames: context.items.map(\.frameId))
+            for index in context.items.indices {
+                context.items[index].memoryID = ids[context.items[index].frameId]
+            }
+            return context
         }
         return Self.removingHighlightMarkers(from: context)
     }
@@ -438,13 +493,19 @@ public actor Memory {
     /// Used by forget tooling and callers that need to retract a specific frame ID
     /// returned from ``search(_:options:)``.
     public func delete(frameID: UInt64) async throws {
-        try await lease.use { try await $0.delete(frameId: frameID) }
+        try await delete(frameIDs: [frameID])
     }
 
     /// Deletes several frames (and their chunk frames) in one commit. An
     /// unknown ID throws before anything is deleted.
     package func delete(frameIDs: [UInt64]) async throws {
-        try await lease.use { try await $0.delete(frameIds: frameIDs) }
+        let user = try checkedUserID()
+        try await lease.use { orchestrator in
+            if let user, let other = await orchestrator.firstFrame(in: frameIDs, notOf: user) {
+                throw WaxError.frameNotFound(frameId: other)
+            }
+            try await orchestrator.delete(frameIds: frameIDs)
+        }
     }
 
     /// Force pending writes to durable storage.
@@ -464,6 +525,9 @@ public actor Memory {
 
     /// Close the memory handle and release resources.
     public func close() async throws {
+        #if canImport(CloudKit)
+        await sync?.stop()
+        #endif
         try await lease.close()
     }
 

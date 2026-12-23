@@ -14,7 +14,9 @@ actor CloudKitSync: CKSyncEngineDelegate {
     private static let assetField = "asset"
     /// CloudKit refuses a record above 1 MB, assets excluded.
     private static let maxInlineBytes = 700_000
-    private static let recordsPerBatch = 200
+    /// CloudKit takes 250 records and about 2 MB in one request.
+    private static let maxBatchRecords = 200
+    private static let maxBatchBytes = 1_500_000
 
     private let container: CKContainer
     private let zoneID: CKRecordZone.ID
@@ -28,7 +30,7 @@ actor CloudKitSync: CKSyncEngineDelegate {
     /// What the batch being sent holds, to know which version CloudKit confirms.
     private var inFlight: [CKRecord.ID: RemoteSync.Payload] = [:]
     private var assetFiles: [CKRecord.ID: URL] = [:]
-    private var scheduledCheck: Task<Void, Never>?
+    private var watcher: Task<Void, Never>?
     private var isStopped = false
 
     init(containerIdentifier: String?, zoneName: String, remote: RemoteSync) {
@@ -39,7 +41,25 @@ actor CloudKitSync: CKSyncEngineDelegate {
 
     // MARK: - Control
 
-    func start() async {
+    /// Connects, then compares the store with the server after each element of `writes`.
+    nonisolated func start(writes: AsyncStream<Void>) {
+        Task { await watch(writes) }
+    }
+
+    private func watch(_ writes: AsyncStream<Void>) {
+        guard !isStopped, watcher == nil else { return }
+        watcher = Task { [weak self] in
+            await self?.open()
+            for await _ in writes {
+                // A run of saves is compared once.
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                await self.storeDidChange()
+            }
+        }
+    }
+
+    private func open() async {
         do {
             try await remote.load()
             try await connect(adoptingAccount: false)
@@ -50,8 +70,8 @@ actor CloudKitSync: CKSyncEngineDelegate {
 
     func stop() {
         isStopped = true
-        scheduledCheck?.cancel()
-        scheduledCheck = nil
+        watcher?.cancel()
+        watcher = nil
         engine = nil
         removeAssetFiles(for: Array(assetFiles.keys))
         for observer in statusObservers.values { observer.finish() }
@@ -75,11 +95,6 @@ actor CloudKitSync: CKSyncEngineDelegate {
         try await connect(adoptingAccount: true)
     }
 
-    /// The store changed. Waits a moment, so a run of saves is compared once.
-    nonisolated func storeDidChange() {
-        Task { await scheduleCheck() }
-    }
-
     func statusUpdates() -> AsyncStream<Memory.SyncStatus> {
         AsyncStream { continuation in
             let id = UUID()
@@ -96,23 +111,16 @@ actor CloudKitSync: CKSyncEngineDelegate {
         statusObservers[id] = nil
     }
 
-    private func scheduleCheck() {
-        guard !isStopped, scheduledCheck == nil else { return }
-        // Reconnects after a passing failure, but not to an account nobody has confirmed.
-        guard engine != nil || status.isTemporary else { return }
-        scheduledCheck = Task {
-            try? await Task.sleep(for: .seconds(1))
-            scheduledCheck = nil
-            guard !Task.isCancelled else { return }
-            do {
-                if engine == nil {
-                    try await connect(adoptingAccount: false)
-                } else {
-                    try await queueChanges()
-                }
-            } catch {
-                set(Self.status(for: error))
+    private func storeDidChange() async {
+        do {
+            if engine != nil {
+                try await queueChanges()
+            } else if status.isTemporary {
+                // Not after a sign-out or an account change: nobody has confirmed the account.
+                try await connect(adoptingAccount: false)
             }
+        } catch {
+            set(Self.status(for: error))
         }
     }
 
@@ -216,17 +224,26 @@ actor CloudKitSync: CKSyncEngineDelegate {
         guard syncEngine === engine else { return nil }
         let scope = context.options.scope
         let pending = Array(
-            syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }.prefix(Self.recordsPerBatch)
+            syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }.prefix(Self.maxBatchRecords)
         )
         guard !pending.isEmpty else { return nil }
         var records: [CKRecord.ID: CKRecord] = [:]
+        var tooMany: Set<CKRecord.ID> = []
         do {
             let names = pending.compactMap { change -> SyncRecordName? in
                 guard case .saveRecord(let id) = change else { return nil }
                 return SyncRecordName(rawValue: id.recordName)
             }
+            var byteCount = 0
             for payload in try await remote.payloads(for: names) {
                 let id = recordID(payload.name)
+                // Assets are uploaded apart from the request.
+                let size = payload.bytes.count > Self.maxInlineBytes ? 0 : payload.bytes.count
+                guard byteCount + size <= Self.maxBatchBytes else {
+                    tooMany.insert(id)
+                    continue
+                }
+                byteCount += size
                 records[id] = try record(for: payload, id: id)
                 inFlight[id] = payload
             }
@@ -240,7 +257,11 @@ actor CloudKitSync: CKSyncEngineDelegate {
             return nil
         }
         let ready = records
-        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
+        let batch = pending.filter { change in
+            guard case .saveRecord(let id) = change else { return true }
+            return !tooMany.contains(id)
+        }
+        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: batch) { id in
             if let record = ready[id] { return record }
             // Forgotten since it was queued.
             syncEngine.state.remove(pendingRecordZoneChanges: [.saveRecord(id)])

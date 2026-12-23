@@ -84,6 +84,18 @@ public struct MemoryID: Hashable, Sendable {
     /// Frame metadata key of an ID assigned when the memory was saved.
     package static let metadataKey = "wax.id"
 
+    /// The ID right after this one, for writers that need several in order within one instant.
+    package var successor: MemoryID {
+        var bytes = withUnsafeBytes(of: uuid.uuid, Array.init)
+        // The random field after the variant bits. It starts at random, so in practice this
+        // never carries past it.
+        for index in (9..<16).reversed() {
+            bytes[index] &+= 1
+            if bytes[index] != 0 { break }
+        }
+        return MemoryID(uuid: bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) })
+    }
+
     private init(high: UInt64, low: UInt64, version: UInt64) {
         let high = high & ~0xF000 | version << 12
         let low = low & ~(0b11 << 62) | 0b10 << 62

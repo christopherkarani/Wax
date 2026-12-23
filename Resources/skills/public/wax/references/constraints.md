@@ -7,7 +7,7 @@
 
 ## Public API Surface
 - The public Swift API is `Memory` plus experimental `PhotoMemory` / `VideoMemory` (`import Wax`). Use `BuiltInMultimodalEmbeddings.make` for the photo/video embedder. `MemoryOrchestrator`, `PhotoRAGOrchestrator`, `VideoRAGOrchestrator`, `WaxSession`, and the `Wax` actor are package-only internals. Source: `Resources/skills/public/wax/references/public-api.md`.
-- Structured memory (entities/facts) stays MCP/broker-facing, not a public Swift CRUD API. Source: `README.md`.
+- Swift apps keep facts with `Memory.learn`. The MCP entity/fact graph is separate and has no Swift API. Source: `README.md`.
 
 ## Vector Search and Embeddings
 - Built-in embedders (MiniLM, Arctic, e5) require iOS 18/macOS 15+ and their package traits (`MiniLMEmbeddings` and `E5Embeddings` on by default, `ArcticEmbeddings` opt-in; `.automatic` gives new stores e5 and keeps existing stores on the built-in that wrote them). Source: `Sources/Wax/BuiltInEmbeddings.swift`.

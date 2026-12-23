@@ -394,7 +394,7 @@ package extension MemoryOrchestrator {
             let backupName = ".\(destinationURL.lastPathComponent)-previous-\(UUID().uuidString)"
             // Retain the prior live set until finalization has verified
             // the published inode; rollback relies on this copy.
-            try replaceItem(at: destinationURL, with: stagingURL, keepingBackupNamed: backupName)
+            try FileReplacement.replaceItem(at: destinationURL, with: stagingURL, backupName: backupName)
             // Persist the rename itself; fsync of the store file does not cover its name.
             // Best effort: the rename already happened, so throwing here would send the
             // caller down the not-promoted path with the files already swapped.
@@ -606,33 +606,6 @@ package extension MemoryOrchestrator {
         return leftDevice == rightDevice
     }
 
-    /// Puts `newItem` at `destination` and keeps the file it replaces beside it as `backupName`.
-    private static func replaceItem(
-        at destination: URL,
-        with newItem: URL,
-        keepingBackupNamed backupName: String
-    ) throws {
-        #if os(Linux)
-        // Given a backup name, Linux Foundation's `replaceItemAt` moves the destination to the
-        // backup and then fails because the destination is missing, leaving no store at its
-        // path. A hard link and a rename keep a store there at every step.
-        let backup = destination.deletingLastPathComponent().appendingPathComponent(backupName)
-        try FileManager.default.linkItem(at: destination, to: backup)
-        guard rename(newItem.path, destination.path) == 0 else {
-            let reason = String(cString: strerror(errno))
-            try? FileManager.default.removeItem(at: backup)
-            throw WaxError.io("replacing \(destination.path) failed: \(reason)")
-        }
-        #else
-        _ = try FileManager.default.replaceItemAt(
-            destination,
-            withItemAt: newItem,
-            backupItemName: backupName,
-            options: [.withoutDeletingBackupItem]
-        )
-        #endif
-    }
-
     static func promoteValidatedLiveSetCandidateIfNeeded(
         _ report: ScheduledLiveSetMaintenanceReport,
         sourceURL: URL,
@@ -677,7 +650,7 @@ package extension MemoryOrchestrator {
         let backupName = "\(sourceURL.lastPathComponent).pre-liveset-\(UUID().uuidString)"
         // Keep the prior live store until finalization verifies the
         // published candidate; rollback relies on this copy.
-        try replaceItem(at: sourceURL, with: candidateURL, keepingBackupNamed: backupName)
+        try FileReplacement.replaceItem(at: sourceURL, with: candidateURL, backupName: backupName)
 
         let backupURL = sourceURL.deletingLastPathComponent().appendingPathComponent(backupName)
         let promotion = RewritePromotion(
