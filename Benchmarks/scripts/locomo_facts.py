@@ -14,7 +14,7 @@ come out of llm_run.py.
 Tune on `--split dev` (conversations 0-2). `--split heldout` is conversations 3-9.
 
 Steps:
-  windows  --data locomo10.json --out windows.jsonl
+  windows  --data locomo10.json --out windows.jsonl [--turns 10] [--json-reply]
            one request per window of a session, for wax-fact-bench or llm_run.py
   ground   --windows windows.jsonl --raw facts.raw.jsonl --out facts.jsonl --dropped dropped.jsonl
            keeps only facts whose quote is in a turn and whose names and numbers are in the source
@@ -39,7 +39,6 @@ from pathlib import Path
 
 locomo = SourceFileLoader("locomo", str(Path(__file__).with_name("locomo.py"))).load_module()
 
-WINDOW_TURNS = 10
 CONTEXT_TURNS = 4
 DEV_CONVERSATIONS = {0, 1, 2}
 
@@ -81,9 +80,9 @@ def windows(args: argparse.Namespace) -> None:
     with open(args.out, "w") as out:
         for conv, sample in enumerate(samples):
             for session, turns in sessions(sample):
-                for start in range(0, len(turns), WINDOW_TURNS):
+                for start in range(0, len(turns), args.turns):
                     before = turns[max(0, start - CONTEXT_TURNS):start]
-                    current = turns[start:start + WINDOW_TURNS]
+                    current = turns[start:start + args.turns]
                     lines = []
                     if before:
                         lines.append("Earlier messages, only to understand the new ones:")
@@ -92,7 +91,7 @@ def windows(args: argparse.Namespace) -> None:
                     lines.append("New messages:")
                     lines += [f"[{i}] {t['speaker']}: {t['text']}" for i, t in enumerate(current, 1)]
                     out.write(json.dumps({
-                        "id": f"conv{conv}_s{session}_w{start // WINDOW_TURNS}",
+                        "id": f"conv{conv}_s{session}_w{start // args.turns}",
                         "conv": conv,
                         "date": turns[0]["date"],
                         "system": SYSTEM + (JSON_FORMAT if args.json_reply else ""),
@@ -142,9 +141,13 @@ def ground_fact(fact: dict, window: dict):
 
 
 def parse_facts(entry: dict) -> list:
-    if "facts" in entry:
+    if entry.get("facts") is not None:
         return entry["facts"]
-    match = re.search(r"\[.*\]", entry.get("response", ""), re.S)
+    response = entry.get("response", "")
+    lines = re.findall(r"^\W*(\d+)\W*\|(.+)\|(.+?)\|?\s*$", response, re.M)
+    if lines:
+        return [{"message": int(m), "quote": q.strip(), "fact": f.strip()} for m, q, f in lines]
+    match = re.search(r"\[.*\]", response, re.S)
     try:
         facts = json.loads(match.group(0)) if match else []
     except json.JSONDecodeError:
@@ -351,7 +354,7 @@ def main() -> None:
             p.add_argument("--" + option.replace("_", "-"), **settings)
 
     need = {"required": True}
-    command("windows", windows, data=need, out=need, json_reply={"action": "store_true"})
+    command("windows", windows, data=need, out=need, json_reply={"action": "store_true"}, turns={"type": int, "default": 10})
     command("ground", ground, windows=need, raw=need, out=need, dropped=need)
     command("jobs", jobs, data=need, facts=need, jobs=need)
     command(
