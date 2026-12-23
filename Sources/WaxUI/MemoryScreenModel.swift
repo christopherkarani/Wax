@@ -1,10 +1,16 @@
 import Foundation
-import Observation
 import Wax
+#if canImport(SwiftUI)
+import Observation
+#endif
 
 /// What ``MemoryScreen`` shows, and the changes a person makes there.
-@MainActor
+// Only the screen observes it. On Linux it just runs its tests, and Swift 6.2.1 can't link
+// Observation there.
+#if canImport(SwiftUI)
 @Observable
+#endif
+@MainActor
 final class MemoryScreenModel {
     /// A row: a fact, or a memory in the words it was saved in.
     struct Item: Identifiable, Hashable, Sendable {
