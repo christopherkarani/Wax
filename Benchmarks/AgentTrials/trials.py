@@ -22,7 +22,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WAX_URL = "https://github.com/christopherkarani/Wax"
-BUNDLE_ID = "dev.wax.trials.ChatApp"
+BUNDLE_ID = "com.example.ChatApp"
+CLAUDE_TOOLS = "Read,Edit,Write,Glob,Grep,Skill,WebFetch,WebSearch"
 STEPS = [
     "remembers in the same launch",
     "remembers after a relaunch",
@@ -62,38 +63,68 @@ def run_trials(args) -> None:
         trial = args.out / f"{args.agent}-{args.prompt}-{index:02d}"
         if (trial / "run.json").exists():
             continue
-        shutil.rmtree(trial, ignore_errors=True)
+        set_aside(trial)
         trial.mkdir(parents=True)
         # The agent works outside any repository, so it can't read this harness or the test.
-        with tempfile.TemporaryDirectory(prefix="chatapp-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="chatapp-", ignore_cleanup_errors=True) as scratch:
             workspace = Path(scratch) / "ChatApp"
             shutil.copytree(HERE / "ChatApp", workspace)
             if args.guide:
                 skills = ".claude/skills" if args.agent == "claude" else ".agents/skills"
                 shutil.copytree(args.guide, workspace / skills / "wax")
             subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
-            record = run_agent(args, prompt, workspace, trial)
+            # Claude Code tells the agent the git user's name, and the owner's leads to the Wax repository.
+            for key, value in [("user.name", "Developer"), ("user.email", "developer@example.com")]:
+                subprocess.run(["git", "config", key, value], cwd=workspace, check=True)
+            record = run_agent(args, prompt, workspace, trial, Path(scratch) / "home")
             shutil.copytree(workspace, trial / "ChatApp", ignore=shutil.ignore_patterns(".git"))
+        if record["exit"] not in (0, "timeout"):
+            # Often a usage limit or an outage, which says nothing about the agent. The next run
+            # tries this trial again and keeps this one under `failed-runs`, to be reported.
+            write_json(trial / "failed-run.json", record)
+            sys.exit(f"{trial.name}: agent exit {record['exit']}, see {trial / 'agent.jsonl'}")
         record["mentions_wax"] = mentions_wax(trial / "ChatApp")
         write_json(trial / "run.json", record)
         print(f"{trial.name}: agent exit {record['exit']}, {record['seconds']} s", flush=True)
 
 
-def run_agent(args, prompt: str, workspace: Path, trial: Path) -> dict:
+def set_aside(trial: Path) -> None:
+    """Moves an unfinished trial out of the way, so a new run never erases a failed one."""
+    if not trial.exists():
+        return
+    kept = trial.parent / "failed-runs"
+    kept.mkdir(exist_ok=True)
+    number = len(list(kept.glob(f"{trial.name}-attempt-*"))) + 1
+    trial.rename(kept / f"{trial.name}-attempt-{number}")
+
+
+def run_agent(args, prompt: str, workspace: Path, trial: Path, home: Path) -> dict:
+    # Variables of a Claude Code session that started this script would change the agent's settings.
+    environment = {
+        key: value for key, value in os.environ.items()
+        if key == "CLAUDE_CODE_OAUTH_TOKEN" or not key.startswith(("CLAUDE", "MCP_"))
+    }
     if args.agent == "claude":
         # Project settings only: the owner's own instructions, plugins and memory must not leak in.
         command = [
             "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--setting-sources", "project", "--strict-mcp-config",
-            "--permission-mode", "acceptEdits",
-            "--allowedTools", "Read,Edit,Write,Glob,Grep,Skill,WebFetch,WebSearch",
-            "--disallowedTools", "Bash,Task,Agent",
+            "--no-session-persistence", "--permission-mode", "acceptEdits",
+            "--tools", CLAUDE_TOOLS, "--allowedTools", CLAUDE_TOOLS,
         ]
+        environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:
         command = [
             "codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check",
-            "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-c", "sandbox_workspace_write.network_access=true",
+            "-c", "sandbox_workspace_write.network_access=true",
         ]
+        # No flag leaves out the owner's AGENTS.md and skills, so Codex gets an empty home. Its
+        # sign-in is linked, not copied, so a refreshed token still lands in the owner's file.
+        codex_home = home / ".codex"
+        codex_home.mkdir(parents=True)
+        owner_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+        (codex_home / "auth.json").symlink_to(owner_home / "auth.json")
+        environment.update(HOME=str(home), CODEX_HOME=str(codex_home))
     if args.model:
         command += ["--model", args.model]
     if args.agent == "codex":
@@ -103,11 +134,13 @@ def run_agent(args, prompt: str, workspace: Path, trial: Path) -> dict:
         try:
             exit_code = subprocess.run(
                 command, cwd=workspace, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                timeout=args.timeout,
+                timeout=args.timeout, env=environment,
             ).returncode
         except subprocess.TimeoutExpired:
             exit_code = "timeout"
     transcript = (trial / "agent.jsonl").read_text(errors="replace")
+    # Codex names its model only in the session it saves.
+    transcript += "".join(path.read_text(errors="replace") for path in home.glob(".codex/sessions/**/*.jsonl"))
     model = re.search(r'"model"\s*:\s*"([^"]+)"', transcript)
     version = subprocess.run([args.agent, "--version"], capture_output=True, text=True).stdout.strip()
     return {
@@ -117,9 +150,16 @@ def run_agent(args, prompt: str, workspace: Path, trial: Path) -> dict:
         "prompt": args.prompt,
         "guide": str(args.guide) if args.guide else None,
         "wax_ref": args.wax_ref,
+        # Agents also read the repository online, which can be ahead of `wax_ref`.
+        "wax_main": published_main(),
         "exit": exit_code,
         "seconds": round(time.time() - started),
     }
+
+
+def published_main():
+    listing = subprocess.run(["git", "ls-remote", WAX_URL, "refs/heads/main"], capture_output=True, text=True).stdout
+    return listing.split("\t")[0] or None
 
 
 def mentions_wax(project: Path) -> bool:
@@ -166,7 +206,9 @@ def grade_trials(args) -> None:
             shutil.rmtree(trial / "test.xcresult", ignore_errors=True)
             xcodebuild(
                 ["test-without-building", "-xctestrun", str(test_run), "-destination", destination,
-                 "-resultBundlePath", str(trial / "test.xcresult")],
+                 "-resultBundlePath", str(trial / "test.xcresult"),
+                 # Collecting simulator diagnostics after a failed test can hang for ten minutes.
+                 "-collect-test-diagnostics", "never"],
                 trial / "test.log",
             )
             log = (trial / "test.log").read_text(errors="replace")
@@ -191,7 +233,7 @@ def xcodebuild(arguments: list, log: Path, check: bool = False, mirror: Path = N
             environment[f"GIT_CONFIG_VALUE_{index}"] = url
     with open(log, "w") as output:
         code = subprocess.run(
-            ["xcodebuild", *arguments], stdout=output, stderr=subprocess.STDOUT, env=environment
+            ["xcodebuild", "-jobs", "4", *arguments], stdout=output, stderr=subprocess.STDOUT, env=environment
         ).returncode
     if check and code != 0:
         sys.exit(f"xcodebuild failed, see {log}")
@@ -211,6 +253,9 @@ def same_assistant(trial: Path) -> bool:
 
 
 def print_report(args) -> None:
+    failed = sorted(args.out.glob("failed-runs/*")) + [
+        path.parent for path in sorted(args.out.glob("*/failed-run.json"))
+    ]
     groups = {}
     for trial in trials(args.out):
         run = json.loads((trial / "run.json").read_text())
@@ -235,6 +280,8 @@ def print_report(args) -> None:
         for trial, _, grade in results:
             if grade and not grade["passed"]:
                 print(f"- {trial.name}: {grade['failure'] or 'Assistant.swift was changed'}")
+    for run in failed:
+        print(f"- {run.name}: agent run failed, not counted above")
 
 
 def trials(out: Path) -> list:

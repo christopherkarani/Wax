@@ -1,51 +1,123 @@
 ---
 name: wax
 description: >
-  Swift client guidance for Wax's public Memory, PhotoMemory, and VideoMemory
-  APIs. Use only when writing or changing Swift app code that imports Wax.
-  Do not use at session start. Do not use for MCP remember/recall/stats —
-  those follow the live MCP server instructions. Do not use for waxmcp
-  install or doctor (that is wax-mcp).
+  On-device memory for Swift apps with Wax: remember what a person says, find it
+  by meaning, survive relaunches, and give them a screen to edit and delete it.
+  Use only when writing or changing Swift app code that imports Wax, or an iOS or
+  macOS app that needs memory, recall or semantic search.
+  Do not use at session start. Do not use for MCP remember/recall/stats — those
+  follow the live MCP server instructions. Do not use for waxmcp install or
+  doctor (that is wax-mcp).
 ---
 
 # Wax (Swift Framework)
 
-## Overview
-Use this skill to design and implement correct Wax-based on-device memory flows in Swift 6.2, emphasizing deterministic retrieval, single-file persistence, and safe concurrency.
+Wax keeps an app's memory in one file on the device. It makes no network calls and needs no
+server or API key. Requires iOS 17 or macOS 14; the built-in embedding model, which finds text
+by meaning, needs iOS 18 or macOS 15. Building needs Xcode 26.
 
-Do not load this skill at session start or for MCP `remember` / `recall` /
-`stats`. Follow the live MCP server instructions for those tools. Use
-`wax-mcp` only when installing or diagnosing a host.
+## Add memory to an app
 
-## Choose The API Surface
-1. Use `Memory` (public actor) for text memory and retrieval.
-2. Use experimental `PhotoMemory` / `VideoMemory` (`import Wax`) for photo and video RAG on Darwin. Build the embedder with `BuiltInMultimodalEmbeddings.make`.
-3. `MemoryOrchestrator`, `PhotoRAGOrchestrator`, `VideoRAGOrchestrator`, `Wax`, `WaxSession`, and `MiniLMEmbedder` are **package-only internals** — downstream apps cannot import or construct them. Do not generate client code against them.
-4. Use `remember`, `learn`, `facts`, `entries`, `correct`, `forget` and `user(_:)` on `Memory` for what an app knows about a person. The MCP server's entity and fact graph is separate and has no Swift API.
-5. Import `Wax` to get the re-exported embedding protocols (`EmbeddingProvider`, `BatchEmbeddingProvider`, `EmbeddingIdentity`, `VectorSimilarity`). A custom embedder for a dot-product-trained model declares `let similarity = VectorSimilarity.dotProduct` with `normalize = false`; the default is `.cosine`.
+### 1. Add the package
 
-## Core Workflow
-1. Choose a `.wax` store URL.
-2. Open `Memory(at:)` — `.automatic` opens immediately while the built-in embedder loads (e5 for a new store, the one that wrote an existing store; iOS 18/macOS 15+, default `E5Embeddings` and `MiniLMEmbeddings` traits), then live-attaches. Check `stats().embeddingStatus`.
-3. Or select the embedder in config: `Memory(at: url) { $0.embedding = .custom(MyEmbedder()) }`, or force a built-in via `$0.embedding = .builtIn(.miniLM)` (throws when unavailable).
-4. Call `save(...)` to ingest and `search(...)` to retrieve `RAGContext`.
-5. Call `flush()` or `close()` to persist.
+Two products: `Wax`, and `WaxUI` for the ready-made memory screen.
 
-## Safety & Constraints
-- Keep Wax offline-only; no network calls are made. See `references/constraints.md`.
-- Treat the `.wax` file as the single source of truth (data + indexes + WAL).
-- `Memory.RetrievalMode.hybrid` (the default; alias of the canonical `SearchMode`) degrades to the text lane when no embedder is available; `vectorOnly` throws instead. Always check `results.diagnostics` (requested vs. effective mode) or `memory.stats()` when the mode matters.
-- On iOS 17/macOS 14 there is no built-in embedder: provide a custom `EmbeddingProvider` or use text-only search.
-- Video RAG does not transcribe by itself. Use `VideoMemory`; the host supplies transcripts. The store keeps text and metadata, not media bytes.
+In a `Package.swift`:
 
-## Performance & Determinism Tips
-- The first-ever built-in embedder load pays a one-time CoreML compile; later launches reuse the cached compiled model.
-- Use `.textOnly` mode for fast deterministic lexical lookups.
-- The Metal HNSW vector engine activates automatically at 10,000+ vectors; smaller stores use an exact CPU flat index.
+```swift
+.package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.55")
+// in the target's dependencies:
+.product(name: "Wax", package: "Wax"),
+.product(name: "WaxUI", package: "Wax"),
+```
 
-## Examples
+In an Xcode project, follow `references/xcode-project.md`. It lists every edit to
+`project.pbxproj`; a missing one shows up as "No such module 'Wax'".
 
-What an app remembers about a person:
+### 2. Open the store once
+
+Keep one `Memory` for the whole app. A second one on the same file waits 30 seconds for the
+file's lock and then throws, so never open one in a view's `init`, `body` or `.task`.
+
+```swift
+import Foundation
+import Wax
+
+enum AppMemory {
+    /// Opened on first use. Await its `value` anywhere.
+    static let shared = Task {
+        let folder = URL.applicationSupportDirectory
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return try await Memory(at: folder.appending(path: "memory.wax"))
+    }
+}
+```
+
+### 3. Remember and look up
+
+```swift
+let memory = try await AppMemory.shared.value
+
+// Look up first, so the message doesn't find itself.
+let found = try await memory.search(message) { $0.topK = 5 }
+let memories = found.items.map(\.text)
+
+try await memory.remember(message)
+```
+
+Pass `memories` to the model as context. Save what the person said, not the model's replies:
+a reply that repeats an old memory would keep it alive after they delete it.
+
+`remember` is on disk when it returns, also if the app is killed right after. There is no need
+to call `flush()` or `close()` in an app.
+
+### 4. Let people see, fix and delete it
+
+`MemoryScreen` lists facts and memories. Tapping one opens an editor with Save, and swiping
+left shows Delete.
+
+```swift
+import SwiftUI
+import Wax
+import WaxUI
+
+struct MemoriesSheet: View {
+    @State private var memory: Memory?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let memory {
+                    MemoryScreen(memory)
+                } else {
+                    ProgressView()
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task { memory = try? await AppMemory.shared.value }
+    }
+}
+```
+
+To draw your own screen, use `memory.entries()`, `memory.facts()`, `memory.correct(_:to:)` and
+`memory.forget(_:)`. Don't edit by deleting and saving again: `correct` also fixes the facts and
+links that depend on the memory.
+
+### 5. Check before you finish
+
+- Both products are linked to the app target, and files that use them import them.
+- There is one `Memory(at:)` in the project.
+- Nothing keeps its own copy of memories. After an edit or a delete, ask Wax again.
+- Errors from `search` and `remember` are caught, so the app still answers without its memory.
+- Never call `Memory`'s methods without `await`; it is an actor.
+
+## Facts and users
 
 ```swift
 import Wax
@@ -73,30 +145,29 @@ let ana = memory.user("ana")
 try await ana.remember("I'm allergic to nuts.")
 ```
 
-```swift
-import Foundation
-import Wax
+Use `learn` when the app or its model works out something worth keeping, such as a home city or
+a preference. Give facts that replace each other the same `key`, and leave it out for facts that
+can be true together. The MCP server's entity and fact graph is separate and has no Swift API.
 
-func demoDefault() async throws {
-    let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("wax-memory")
-        .appendingPathExtension("wax")
+## Good to know
 
-    // Semantic search out of the box on iOS 18/macOS 15+ (built-in MiniLM).
-    let memory = try await Memory(at: url)
-    try await memory.save("User: prefers Swift over Java.")
+- Search is `.hybrid` by default: words and meaning together. While the built-in model loads
+  after launch, and on iOS 17, it matches words only. `results.diagnostics` says which ran, and
+  `memory.stats().embeddingStatus` says whether the model is ready. `.vectorOnly` throws when it
+  isn't.
+- To use your own model, set `$0.embedding = .custom(MyEmbedder())`. For words only, set
+  `$0.enableVectorSearch = false`.
+- The first load of the built-in model compiles it once; later launches are quick.
+- With Apple's Foundation Models, `.waxMemory(memory)` and `memory.foundationModelsSession(...)`
+  look up and save for you. See `references/public-api.md`.
+- An app group store that a widget or extension also opens needs
+  `$0.fileLocking = .whileInUse()`.
+- For photos and videos, use the experimental `PhotoMemory` and `VideoMemory`. Videos need
+  transcripts from the app.
+- `MemoryOrchestrator`, `PhotoRAGOrchestrator`, `VideoRAGOrchestrator`, `WaxSession`, the `Wax`
+  actor and `MiniLMEmbedder` are internal. Apps can't import them.
 
-    let results = try await memory.search("language preferences")
-    _ = results.items
-
-    // Verify which retrieval mode actually ran.
-    if let diagnostics = results.diagnostics {
-        print(diagnostics.effectiveMode)  // Memory.RetrievalMode (alias of SearchMode); prints "hybrid(alpha=0.400)" on an e5 store, "hybrid(alpha=0.500)" on others, or "text"
-    }
-
-    try await memory.close()
-}
-```
+## More examples
 
 ```swift
 import Foundation
@@ -160,7 +231,7 @@ import Foundation
 import Wax
 
 func demoPhotoMemory(storeURL: URL, imageURL: URL) async throws {
-    let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+    let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
     let photos = try await PhotoMemory(at: storeURL, embedder: embedder, ocr: VisionOCRProvider())
     try await photos.ingest(files: [PhotoFile(id: "receipt-1", url: imageURL)])
     let context = try await photos.recall(PhotoQuery(text: "coffee receipt"))
@@ -176,9 +247,10 @@ func demoPhotoMemory(storeURL: URL, imageURL: URL) async throws {
 - `MemoryID`: Names a memory or fact, the same on every device.
 - `RAGContext`: Retrieval output with items, total token count, and `diagnostics` (requested vs. effective mode).
 - `EmbeddingProvider`: Supplies text embeddings for vector search.
-- `BuiltInEmbeddingProvider`: `.miniLM` / `.arctic` / `.e5` on-device CoreML embedders (iOS 18/macOS 15+).
+- `BuiltInEmbeddingProvider`: `.e5`, or `.miniLM` / `.arctic` with their traits; on-device CoreML embedders (iOS 18/macOS 15+).
 
 ## References
+- `references/xcode-project.md`: add the package to an `.xcodeproj` by hand
 - `references/public-api.md`
 - `references/constraints.md`
 

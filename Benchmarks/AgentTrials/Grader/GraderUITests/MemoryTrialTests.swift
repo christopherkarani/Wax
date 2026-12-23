@@ -2,16 +2,13 @@ import XCTest
 
 /// Drives a finished trial app through the behavior the prompt asks for. One test, because
 /// each step depends on what the one before it left in the app's store.
+@MainActor
 final class MemoryTrialTests: XCTestCase {
-    private let app = XCUIApplication(bundleIdentifier: "dev.wax.trials.ChatApp")
+    private let app = XCUIApplication(bundleIdentifier: "com.example.ChatApp")
     private let question = "What is my sister's name?"
 
-    override func setUp() {
-        continueAfterFailure = false
-    }
-
-    @MainActor
     func testMemoryWorks() {
+        continueAfterFailure = false
         app.launch()
         step("remembers in the same launch") {
             send("My sister's name is Priya")
@@ -49,13 +46,11 @@ final class MemoryTrialTests: XCTestCase {
         }
     }
 
-    @MainActor
     private func step(_ name: String, _ body: () -> Void) {
         XCTContext.runActivity(named: name) { _ in body() }
         print("TRIAL-STEP-PASSED: \(name)")
     }
 
-    @MainActor
     private func relaunch() {
         // Let the app finish saving before it is killed, as a person closing it would.
         Thread.sleep(forTimeInterval: 2)
@@ -63,7 +58,6 @@ final class MemoryTrialTests: XCTestCase {
         app.launch()
     }
 
-    @MainActor
     private func send(_ text: String) {
         let field = app.textFields["Message"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 30), "no Message field")
@@ -73,7 +67,6 @@ final class MemoryTrialTests: XCTestCase {
     }
 
     /// Sends `text` and returns the reply that follows it.
-    @MainActor
     private func answer(to text: String) -> String {
         let replies = app.staticTexts.matching(identifier: "assistant-message")
         // The reply to an earlier message may still be on its way.
@@ -85,7 +78,6 @@ final class MemoryTrialTests: XCTestCase {
         return replies.element(boundBy: replies.count - 1).label
     }
 
-    @MainActor
     private func openMemories() {
         let button = app.buttons["Memories"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 15), "no Memories button")
@@ -94,7 +86,6 @@ final class MemoryTrialTests: XCTestCase {
 
     /// The listed memory. A row may be a text or a button that contains it, and the chat
     /// behind a sheet shows the same words, so chat bubbles are left out.
-    @MainActor
     private func memory(_ text: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@ AND NOT (identifier IN %@) AND elementType IN %@",
@@ -104,22 +95,21 @@ final class MemoryTrialTests: XCTestCase {
         )).firstMatch
     }
 
-    @MainActor
     private func replaceText(containing old: String, with new: String) {
         let holdsOldText = NSPredicate(format: "value CONTAINS %@", old)
         let field = app.textFields.matching(holdsOldText).firstMatch
         let editor = app.textViews.matching(holdsOldText).firstMatch
         let target = field.waitForExistence(timeout: 10) ? field : editor
         XCTAssertTrue(target.waitForExistence(timeout: 5), "tapping a memory opens no editor holding its text")
-        target.tap()
         let length = (target.value as? String)?.count ?? 0
-        // The tap can land mid-text: delete on both sides of the cursor.
-        target.typeText(String(repeating: XCUIKeyboardKey.rightArrow.rawValue, count: length))
-        target.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: length))
-        target.typeText(new)
+        // A tap past the end of the text puts the cursor there.
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.95)).tap()
+        // `target` is found by its old text, so type into whatever has the focus.
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: length))
+        XCTAssertTrue(target.waitForNonExistence(timeout: 5), "the test couldn't clear the editor")
+        app.typeText(new)
     }
 
-    @MainActor
     private func confirmIfAsked() {
         for container in [app.alerts.firstMatch, app.sheets.firstMatch] where container.waitForExistence(timeout: 1) {
             let delete = container.buttons["Delete"].firstMatch

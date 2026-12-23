@@ -14,7 +14,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54"),
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.55"),
 ]
 ```
 
@@ -25,7 +25,7 @@ dependencies: [
 )
 ```
 
-Wax builds for iOS 17 / macOS 14 and later. Built-in MiniLM needs iOS 18 / macOS 15 and the default `MiniLMEmbeddings` trait. Foundation Models adapters need iOS 26 / macOS 26.
+Wax builds for iOS 17 / macOS 14 and later. The built-in e5 embedder needs iOS 18 / macOS 15 and the default `E5Embeddings` trait. Foundation Models adapters need iOS 26 / macOS 26.
 
 ## Create a Memory Store
 
@@ -35,7 +35,7 @@ import Wax
 
 func openDocsMemory() async throws -> Memory {
     // Creates or opens the file. On iOS 18 / macOS 15+ a built-in embedder is wired
-    // automatically: e5 for a new store, or the one an existing store was written with.
+    // automatically: e5 for a new store, and for an existing store the built-in that wrote it, if this build has it.
     try await Memory(at: URL.documentsDirectory.appending(path: "memory.wax"))
 }
 ```
@@ -43,9 +43,9 @@ func openDocsMemory() async throws -> Memory {
 Require the built-in embedder (throws if it cannot load):
 
 ```swift
-func openDocsMemoryWithMiniLM(storeURL: URL) async throws -> Memory {
+func openDocsMemoryWithE5(storeURL: URL) async throws -> Memory {
     try await Memory(at: storeURL) { config in
-        config.embedding = .builtIn(.miniLM)
+        config.embedding = .builtIn(.e5)
     }
 }
 ```

@@ -105,12 +105,13 @@ let package = Package(
             name: "Wax",
             targets: ["Wax"]
         ),
+        .library(name: "WaxUI", targets: ["WaxUI"]),
         .library(name: "WaxCore", targets: ["WaxCore"]),
         .library(name: "WaxBertTokenizer", targets: ["WaxBertTokenizer"]),
         .library(name: "WaxVectorSearch", targets: ["WaxVectorSearch"]),
     ],
     traits: [
-        .default(enabledTraits: ["MiniLMEmbeddings", "E5Embeddings", "MiniLMReranker"]),
+        .default(enabledTraits: ["E5Embeddings", "MiniLMReranker"]),
         .init(
             name: "MiniLMEmbeddings",
             description: "Includes the built-in MiniLM embedding provider",
@@ -352,6 +353,13 @@ let package = Package(
             ],
             path: "Sources/WaxCrashHarness"
         ),
+        // SwiftUI screens for apps. Separate, so an app that draws its own doesn't link them.
+        .target(
+            name: "WaxUI",
+            dependencies: [
+                "Wax",
+            ]
+        ),
     ] + waxRepoTargets + [
         // Deterministic stub embedders shared by the test targets below. Not a product.
         .target(
@@ -360,6 +368,13 @@ let package = Package(
                 "Wax",
             ],
             path: "Tests/WaxTestSupport"
+        ),
+        .testTarget(
+            name: "WaxUITests",
+            dependencies: [
+                "Wax",
+                "WaxUI",
+            ]
         ),
         .testTarget(
             name: "WaxCoreTests",

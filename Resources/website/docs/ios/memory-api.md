@@ -13,7 +13,7 @@ import Foundation
 import Wax
 
 func openMemoryStores(storeURL: URL) async throws -> (Memory, Memory) {
-    // Default: automatic MiniLM on iOS 18+ when the MiniLMEmbeddings trait is on
+    // Default: automatic e5 on iOS 18+ with the default E5Embeddings trait
     let memory = try await Memory(at: storeURL)
 
     // Or configure inline
@@ -36,10 +36,10 @@ import Wax
 
 func openWithEmbeddingChoices(storeURL: URL, custom: MyEmbedder) async throws {
     // Fail if the built-in provider cannot load
-    let withMiniLM = try await Memory(at: storeURL) { config in
-        config.embedding = .builtIn(.miniLM)
+    let withE5 = try await Memory(at: storeURL) { config in
+        config.embedding = .builtIn(.e5)
     }
-    try await withMiniLM.close()
+    try await withE5.close()
 
     // Bring your own model
     let withCustom = try await Memory(at: storeURL) { config in
@@ -55,7 +55,7 @@ func openWithEmbeddingChoices(storeURL: URL, custom: MyEmbedder) async throws {
 }
 ```
 
-`EmbeddingSource.automatic` (the default) wires MiniLM on supported OS + trait builds. Otherwise the store stays usable with text search; check `search` diagnostics or `stats()` if you need to know which lane ran.
+`EmbeddingSource.automatic` (the default) wires e5 on supported OS + trait builds. Otherwise the store stays usable with text search; check `search` diagnostics or `stats()` if you need to know which lane ran.
 
 ## Save
 
