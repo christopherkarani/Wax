@@ -9,7 +9,7 @@ Steps:
   candidates --bench locomo --data locomo10.json --gold locomo.gold.jsonl --ranked ranked.jsonl
              --top-k 60 --out candidates.jsonl
              --bench longmemeval --data longmemeval_s_cleaned.json --ranked ranked.jsonl --top-k 10
-  score      --candidates candidates.jsonl --model DIR --view {turn,pair,joined} --out scores.jsonl
+  score      --candidates candidates.jsonl --model DIR --view {turn,pair,joined,embedding} --out scores.jsonl
              (OpenProvence, loaded into stock ModernBERT: no remote code; or a BERT cross-encoder)
   coverage   --candidates ... [--scores ...] --budget 750     evidence kept, no model calls
   reader     --candidates ... [--scores ...] --budget 750 --out reader.requests.jsonl
@@ -243,8 +243,54 @@ class Pruner:
         return results
 
 
+def embed_scores(args: argparse.Namespace) -> None:
+    """The score file with e5 cosines: "rank" is the turn's, "keep" each sentence's."""
+    import torch
+    from tokenizers import Tokenizer
+    from transformers import AutoModel
+
+    tokenizer = Tokenizer.from_file(f"{args.model}/tokenizer.json")
+    tokenizer.enable_truncation(args.max_length)
+    tokenizer.enable_padding()
+    model = AutoModel.from_pretrained(args.model).float().to(args.device).eval()
+
+    def embed(texts: list) -> dict:
+        texts = sorted(set(texts), key=len)
+        vectors = {}
+        for start in range(0, len(texts), 256):
+            batch = texts[start:start + 256]
+            encoded = tokenizer.encode_batch(batch)
+            ids = torch.tensor([item.ids for item in encoded], device=args.device)
+            mask = torch.tensor([item.attention_mask for item in encoded], device=args.device)
+            with torch.no_grad():
+                hidden = model(input_ids=ids, attention_mask=mask).last_hidden_state
+            pooled = (hidden * mask[..., None]).sum(1) / mask.sum(1, keepdim=True)
+            pooled = torch.nn.functional.normalize(pooled, dim=-1).cpu()
+            vectors.update(zip(batch, pooled))
+        return vectors
+
+    rows = load_jsonl(args.candidates)
+    turns = {f"passage: {doc['speaker']}: {' '.join(doc['sentences'])}" for row in rows for doc in row["docs"]}
+    sentences = {f"passage: {doc['speaker']}: {text}" for row in rows for doc in row["docs"] for text in doc["sentences"]}
+    vectors = embed([*turns, *sentences, *(f"query: {row['question']}" for row in rows)])
+    with open(args.out, "w") as out:
+        for row in rows:
+            query = vectors[f"query: {row['question']}"]
+
+            def cosine(text: str) -> float:
+                return round(float(query @ vectors[f"passage: {text}"]), 5)
+
+            out.write(json.dumps({"qid": row["qid"], "docs": {doc["id"]: {
+                "rank": cosine(f"{doc['speaker']}: {' '.join(doc['sentences'])}"),
+                "keep": [cosine(f"{doc['speaker']}: {text}") for text in doc["sentences"]],
+            } for doc in row["docs"]}}) + "\n")
+
+
 def score(args: argparse.Namespace) -> None:
     """Writes {"qid", "docs": {id: {"rank": reranker score, "keep": [score per sentence]}}}."""
+    if args.view == "embedding":
+        embed_scores(args)
+        return
     pruner = Pruner(args.model, args.device)
     limit = args.max_length
     with open(args.out, "w") as out:
@@ -574,8 +620,9 @@ def main() -> None:
     p = sub.add_parser("score")
     p.add_argument("--candidates", required=True)
     p.add_argument("--model", required=True, help="directory with model.safetensors, config.json, tokenizer.json")
-    p.add_argument("--view", choices=["turn", "pair", "joined"], default="turn",
-                   help="score each turn alone, after the turn before it, or all turns as one text")
+    p.add_argument("--view", choices=["turn", "pair", "joined", "embedding"], default="turn",
+                   help="score each turn alone, after the turn before it, or all turns as one text; "
+                        "embedding: cosines from an e5 model")
     p.add_argument("--max-length", type=int, default=512)
     p.add_argument("--device", default="cpu")
     p.add_argument("--out", required=True)
