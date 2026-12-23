@@ -66,7 +66,9 @@ struct SharedFolder: Sendable {
 
     // MARK: Files
 
+    /// A folder in the Trash is not: a bookmark follows it there, but the person threw it away.
     var isAvailable: Bool {
+        guard Set(url.pathComponents).isDisjoint(with: [".Trash", ".Trashes"]) else { return false }
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }

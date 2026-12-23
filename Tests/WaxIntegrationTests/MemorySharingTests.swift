@@ -321,7 +321,10 @@ import WaxCore
         let travel = try await setup.app("Travel")
         let home = try await recipes.learn("Lives in Utrecht")
         try await recipes.share(home)
-        let away = setup.root.appendingPathComponent("Away")
+        // On a Mac the bookmark follows the folder, so only the Trash counts as away.
+        let trash = setup.root.appendingPathComponent(".Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let away = trash.appendingPathComponent("Shared")
         try FileManager.default.moveItem(at: setup.folder, to: away)
         try await recipes.forget(home)
         #expect(try await recipes.facts().isEmpty)
@@ -334,6 +337,26 @@ import WaxCore
         try await recipes.close()
         try await travel.close()
     }
+
+    #if canImport(Darwin)
+    @Test func sharingGoesOnWhenTheFolderIsRenamed() async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let recipes = try await setup.app("Recipes")
+        let travel = try await setup.app("Travel")
+        try await recipes.share(try await recipes.learn("Lives in Utrecht"))
+        #expect(try await travel.sharedFacts().count == 1)
+        let renamed = setup.root.appendingPathComponent("Renamed", isDirectory: true)
+        for (from, to) in [(setup.folder, renamed), (renamed, setup.folder)] {
+            try FileManager.default.moveItem(at: from, to: to)
+            #expect(try await travel.sharedFacts().map(\.text) == ["Lives in Utrecht"])
+            #expect(try await travel.sharingOverview()?.problem == nil)
+            #expect(try await recipes.sharingOverview()?.folder?.lastPathComponent == to.lastPathComponent)
+        }
+        try await recipes.close()
+        try await travel.close()
+    }
+    #endif
 
     // MARK: Planted facts
 

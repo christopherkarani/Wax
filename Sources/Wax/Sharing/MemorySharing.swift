@@ -560,7 +560,8 @@ package actor MemorySharing {
     private nonisolated func save(_ state: SharingState) throws { try state.save(to: stateURL, protection: protection) }
 
     private func openFolder(_ state: inout SharingState) throws -> SharedFolder {
-        if let folder, folder.bookmark == state.folder { return folder.folder }
+        // Looked up again when it is not where it was: a bookmark follows a folder that moved.
+        if let folder, folder.bookmark == state.folder, folder.folder.isAvailable { return folder.folder }
         let resolved = try SharedFolder.resolve(state.folder)
         if let renewed = resolved.renewed { state.folder = renewed }
         folder = (state.folder, resolved.folder)
