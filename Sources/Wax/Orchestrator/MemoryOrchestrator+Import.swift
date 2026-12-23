@@ -110,8 +110,20 @@ extension MemoryOrchestrator {
 
     /// Internal only because of the file split.
     func didCommitImport(_ additions: ImportAdditions) async {
-        if additions.wroteTextOnly, case .loading = embedderLifecycle {
-            embedderLifecycle = .loading(wroteTextOnly: true)
+        if additions.wroteTextOnly {
+            switch embedderLifecycle {
+            case .loading:
+                embedderLifecycle = .loading(wroteTextOnly: true)
+            case .ready(let attached, _):
+                // Attached during the import, so its coverage scan missed these frames.
+                embedderLifecycle = .ready(
+                    attached: attached,
+                    degradedReason: supersededVectorsReason ?? Self.missingVectorsReason
+                )
+                scheduleAutomaticEmbeddingBackfillIfReady()
+            case .disabled, .unavailable:
+                break
+            }
         }
         if let enrichmentPipeline {
             do {
@@ -181,7 +193,7 @@ extension MemoryOrchestrator {
         additions: inout ImportAdditions,
         indexing: AsyncStream<[(frameId: UInt64, text: String)]>.Continuation
     ) async throws -> [UInt64] {
-        let attached = readyEmbedderSnapshot
+        let attached = await embedderSnapshotForWrite()
         let embedder = config.enableVectorSearch ? attached : nil
         var nextFrameId = await wax.stats().frameCount
         var seen: [ImportKey: UInt64] = [:]
@@ -255,8 +267,12 @@ extension MemoryOrchestrator {
                     additions.repairTexts.append((existing.documentId, text))
                 }
                 if repair.embed {
-                    guard attached != nil else { throw WaxError.missingEmbedder }
-                    repairEmbeddings.append((existing.documentId, text))
+                    if attached != nil {
+                        repairEmbeddings.append((existing.documentId, text))
+                    } else {
+                        try allowTextOnlyImport()
+                        additions.wroteTextOnly = true
+                    }
                 }
                 seen[key] = existing.documentId
                 return existing.documentId
@@ -276,6 +292,15 @@ extension MemoryOrchestrator {
         return firstFrameId
     }
 
+    /// Throws when text can't be saved without a vector. An import that began while the
+    /// provider was loading stays text-only if it finishes loading partway;
+    /// ``didCommitImport(_:)`` then has the missing vectors filled in.
+    private func allowTextOnlyImport() throws {
+        if readyEmbedderSnapshot == nil, requiresEmbedderForSave {
+            throw WaxError.missingEmbedder
+        }
+    }
+
     /// The frames of one new document, numbered from `firstFrameId`: the document, and its
     /// chunks when it has several. Internal only because of the file split.
     func documentFrames(
@@ -291,9 +316,7 @@ extension MemoryOrchestrator {
     ) throws -> [ImportFrame] {
         var options = FrameMetaSubset(kind: kind, role: .document, metadata: documentMetadata)
         if !chunks.isEmpty, config.enableVectorSearch, !embedderIsAttached {
-            if requiresEmbedderForSave {
-                throw WaxError.missingEmbedder
-            }
+            try allowTextOnlyImport()
             additions.wroteTextOnly = true
         }
         if chunks.count == 1 {

@@ -15,6 +15,10 @@ extension MemoryOrchestrator {
         coverageReadFailureForTesting = error
     }
 
+    package func setWriteEmbedderSnapshotHookForTesting(_ hook: (@Sendable () async -> Void)?) {
+        writeEmbedderSnapshotHookForTesting = hook
+    }
+
     package func setDeleteStepHookForTesting(_ hook: (@Sendable (DeleteStep, UInt64) throws -> Void)?) {
         deleteStepHookForTesting = hook
     }

@@ -76,6 +76,10 @@ package actor MemoryOrchestrator {
     /// can interleave another actor call (e.g. a text-only remember) there.
     /// Internal only because of the file split; set it through `setCoverageScanHookForTesting(_:)`.
     var coverageScanHookForTesting: (@Sendable () async -> Void)? = nil
+    /// Test seam: awaited by a write right after it reads the attached provider, so a test
+    /// can attach one before the write uses what it read.
+    /// Internal only because of the file split; set it through `setWriteEmbedderSnapshotHookForTesting(_:)`.
+    var writeEmbedderSnapshotHookForTesting: (@Sendable () async -> Void)? = nil
 
     /// Test seam: makes every vector-coverage read throw this error.
     /// Internal only because of the file split; set it through `setCoverageReadFailureForTesting(_:)`.

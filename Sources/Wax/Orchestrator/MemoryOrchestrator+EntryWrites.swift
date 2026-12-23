@@ -20,7 +20,7 @@ extension MemoryOrchestrator {
     private func performSerialized(_ operation: EntryOperation) async throws -> [FactOutcome] {
         lastWriteActivityAt = .now
         try await openFrameImport()
-        let attached = readyEmbedderSnapshot
+        let attached = await embedderSnapshotForWrite()
         var plan = EntryPlan(
             nowMs: nowProvider(),
             embedderIsAttached: attached != nil,
