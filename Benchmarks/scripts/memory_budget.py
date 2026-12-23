@@ -13,6 +13,11 @@ Steps:
              (OpenProvence, loaded into stock ModernBERT: no remote code; or a BERT cross-encoder)
   coverage   --candidates ... [--scores ...] --budget 750     evidence kept, no model calls
   reader     --candidates ... [--scores ...] --budget 750 --out reader.requests.jsonl
+  no-answer  --data locomo10.json --kind {other-people,adversarial} --jobs jobs.jsonl --gold gold.jsonl
+             LoCoMo questions whose answer isn't stored: asked of a conversation between other people,
+             or category 5 (never said, but about the same people)
+  silence    --answerable scores.jsonl --unanswerable scores.jsonl --candidates ... --unanswerable-candidates ...
+             how often a relevance cutoff adds nothing, with the cutoff chosen on the dev split
 
 Settings are chosen on the dev split only (LoCoMo conversations 0-2; LongMemEval questions whose
 id hashes to 0-2 of 10) and reported on the rest as well as on all questions.
@@ -499,6 +504,56 @@ def reader(args: argparse.Namespace) -> None:
             out.write(json.dumps(request) + "\n")
 
 
+def no_answer(args: argparse.Namespace) -> None:
+    """Jobs for `wax-bench retrieve` and a gold file for `candidates`."""
+    with open(args.data) as handle:
+        samples = json.load(handle)
+    with open(args.jobs, "w") as jobs, open(args.gold, "w") as gold:
+        for index, sample in enumerate(samples):
+            # Neighbours stay inside their split, so dev questions never meet a test conversation.
+            split = sorted(i for i in range(len(samples)) if (i in DEV_CONVERSATIONS) == (index in DEV_CONVERSATIONS))
+            source = index if args.kind == "adversarial" else split[(split.index(index) + 1) % len(split)]
+            queries = []
+            for number, qa in enumerate(samples[source]["qa"]):
+                if (qa["category"] == 5) != (args.kind == "adversarial"):
+                    continue
+                qid = f"conv{source}_q{number}_in{index}"
+                queries.append({"qid": qid, "query": qa["question"]})
+                gold.write(json.dumps({"qid": qid, "conv": index, "category": qa["category"], "question": qa["question"],
+                                       "answer": "", "evidence": []}) + "\n")
+            docs = [{"id": turn["id"], "text": f"{turn['speaker']}: {turn['text']}",
+                     "observed_at": locomo.observed_date(turn["date"])} for turn in locomo.conversation_turns(sample)]
+            jobs.write(json.dumps({"queries": queries, "docs": docs}) + "\n")
+
+
+def relevance(docs: dict) -> dict:
+    """One number per question for how well its best memories match, several ways."""
+    ranks = sorted((doc["rank"] for doc in docs.values()), reverse=True) + [0.0] * 3
+    keeps = sorted((max(doc["keep"], default=0.0) for doc in docs.values()), reverse=True) + [0.0]
+    return {"best turn": ranks[0], "best sentence": keeps[0], "best of both": max(ranks[0], keeps[0]),
+            "third turn": ranks[2], "mean of 3 turns": sum(ranks[:3]) / 3}
+
+
+def silence(args: argparse.Namespace) -> None:
+    def rows(scores: str, candidates_path: str) -> list:
+        info = {row["qid"]: row for row in load_jsonl(candidates_path)}
+        return [(info[entry["qid"]], relevance(entry["docs"])) for entry in load_jsonl(scores)]
+
+    answerable, unanswerable = rows(args.answerable, args.candidates), rows(args.unanswerable, args.unanswerable_candidates)
+    # LongMemEval's abstention questions sit in the answerable file; they belong to neither side here.
+    answerable = [item for item in answerable if item[0]["type"] != "abstention"]
+    for signal in answerable[0][1]:
+        dev = sorted(value[signal] for row, value in answerable if row["dev"])
+        cutoff = dev[int(len(dev) * args.miss)]
+        report = {"signal": signal, "cutoff": cutoff}
+        for split in ("dev", "test"):
+            yes = [value[signal] < cutoff for row, value in answerable if in_split(row, split)]
+            no = [value[signal] < cutoff for row, value in unanswerable if in_split(row, split)]
+            report[split] = {"silent_on_answerable": round(sum(yes) / len(yes), 4), "n": len(yes),
+                             "silent_on_unanswerable": round(sum(no) / len(no), 4), "n_unanswerable": len(no)}
+        print(json.dumps(report))
+
+
 def add_packing(p: argparse.ArgumentParser) -> None:
     p.add_argument("--candidates", required=True)
     p.add_argument("--budget", type=int, required=True, help="tokens (characters / 4) of the whole reader prompt")
@@ -536,12 +591,22 @@ def main() -> None:
         p.add_argument("--refill", action="store_true")
         if name == "reader":
             p.add_argument("--out", required=True)
+    p = sub.add_parser("no-answer")
+    p.add_argument("--data", required=True)
+    p.add_argument("--kind", choices=["other-people", "adversarial"], required=True)
+    p.add_argument("--jobs", required=True)
+    p.add_argument("--gold", required=True)
+    p = sub.add_parser("silence")
+    for flag in ("--answerable", "--candidates", "--unanswerable", "--unanswerable-candidates"):
+        p.add_argument(flag, required=True)
+    p.add_argument("--miss", type=float, default=0.01, help="share of answerable dev questions the cutoff may silence")
     p = sub.add_parser("sweep")
     add_packing(p)
     p.add_argument("--score-files", nargs="*", default=[])
     p.add_argument("--show", type=int, default=25)
     args = parser.parse_args()
-    {"candidates": candidates, "score": score, "coverage": coverage, "sweep": sweep, "reader": reader}[args.command](args)
+    {"candidates": candidates, "score": score, "coverage": coverage, "sweep": sweep, "reader": reader,
+     "no-answer": no_answer, "silence": silence}[args.command](args)
 
 
 if __name__ == "__main__":
