@@ -109,15 +109,21 @@ public struct MemoryScreen: View {
 
 private struct MemoryRow: View {
     let item: MemoryScreenModel.Item
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: item.text)
                 .lineLimit(5)
-            HStack(spacing: 6) {
+            // Side by side, large text would wrap into two narrow columns.
+            let isLargeText = dynamicTypeSize.isAccessibilitySize
+            let layout = isLargeText
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
                 if let topic = item.topic {
                     Text(verbatim: topic)
-                    Text(verbatim: "·").accessibilityHidden(true)
+                    if !isLargeText { Text(verbatim: "·").accessibilityHidden(true) }
                 }
                 Text(item.date, format: .dateTime.day().month().year())
             }
