@@ -19,6 +19,9 @@ struct FactWindow: Sendable, Equatable {
         }
     }
 
+    /// What someone is called whose name the store does not know.
+    static let unnamedPerson = "User"
+
     struct Limits: Sendable {
         var messages = 10
         var earlierMessages = 4

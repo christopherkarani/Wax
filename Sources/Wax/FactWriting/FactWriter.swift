@@ -122,7 +122,9 @@ package struct FactWriter: Sendable {
         )
         let outcomes = try await lease.use { try await $0.perform(.write(batch)) }
         report.windows += 1
-        report.ended += closings.count { $0.endedBy.map { outcomes[$0] != .sourcesForgotten } ?? true }
+        report.ended += Set(closings.filter { closing in
+            closing.endedBy.map { outcomes[$0] != .sourcesForgotten } ?? true
+        }.map(\.id)).count
         for outcome in outcomes {
             switch outcome {
             case .written: report.written += 1
@@ -139,30 +141,34 @@ package struct FactWriter: Sendable {
             try await $0.similarFacts(to: draft.statement, user: draft.user, limit: Self.comparedFacts)
         }
         guard !old.isEmpty, !old.contains(where: { $0.statement == draft.statement }) else { return [] }
-        let reply: String
-        do {
-            reply = try await model.reply(
-                instructions: FactRevision.instructions,
-                prompt: FactRevision.prompt(new: draft.statement, old: old.map(\.statement))
-            )
-        } catch is FactModelRefusal {
-            return []
+        let sources = Set(draft.sources.map(\.id))
+        guard let saidMs = window.messages.first(where: { sources.contains($0.id) })?.savedAtMs else { return [] }
+        var closings: [EntryBatch.Closing] = []
+        for fact in old {
+            let reply: String
+            do {
+                reply = try await model.reply(
+                    instructions: FactRevision.instructions,
+                    prompt: FactRevision.prompt(new: draft.statement, old: fact.statement)
+                )
+            } catch is FactModelRefusal {
+                continue
+            }
+            switch FactRevision.verdict(in: reply) {
+            case .both:
+                break
+            case .same:
+                draft.statement = fact.statement
+                draft.key = fact.key
+                return []
+            case .replaced:
+                // A person's own words stay, and an old chat cannot end a newer fact.
+                if fact.author != .person, fact.validFromMs < saidMs {
+                    closings.append(.init(id: fact.id, endMs: saidMs))
+                }
+            }
         }
-        switch FactRevision.verdict(in: reply, oldCount: old.count) {
-        case .keep:
-            return []
-        case .same(let index):
-            draft.statement = old[index].statement
-            draft.key = old[index].key
-            return []
-        case .ended(let indexes):
-            let sources = Set(draft.sources.map(\.id))
-            guard let saidMs = window.messages.first(where: { sources.contains($0.id) })?.savedAtMs else { return [] }
-            // A person's own words stay, and an old chat cannot end a newer fact.
-            return Set(indexes).map { old[$0] }
-                .filter { $0.author != .person && $0.validFromMs < saidMs }
-                .map { .init(id: $0.id, endMs: saidMs) }
-        }
+        return closings
     }
 
     private func draft(_ fact: FactGrounding.Grounded, in part: FactWindow.Part) -> FactDraft {
@@ -174,6 +180,8 @@ package struct FactWriter: Sendable {
             statement: RelativeDateAnnotator(observedDay: .today(timeZone: timeZone, now: saved))
                 .annotate(fact.statement).text,
             sources: [.init(id: message.id, location: .range(start..<(start + fact.range.count)))],
+            // When it was said, which for an imported chat is long before it was stored.
+            validFromMs: message.savedAtMs,
             user: part.window.user,
             writer: "\(model.name)/\(FactPrompt.version)"
         )
@@ -253,7 +261,7 @@ extension MemoryOrchestrator {
             let text = try await storedText(of: frame)
             found.append((frame.entryUser, FactWindow.Message(
                 id: MemoryID(document: frame),
-                speaker: FactWindow.namedSpeaker(in: text) == nil ? (role == "assistant" ? "Assistant" : "User") : nil,
+                speaker: FactWindow.namedSpeaker(in: text) == nil ? (role == "assistant" ? "Assistant" : FactWindow.unnamedPerson) : nil,
                 text: text,
                 savedAtMs: savedAt(frame),
                 isFromPerson: role != "assistant"

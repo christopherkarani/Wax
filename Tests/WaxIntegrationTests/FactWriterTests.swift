@@ -24,7 +24,7 @@ private final class ScriptedModel: FactModel {
     private let calls = Locked<[String]>([])
 
     init(
-        revision: @escaping @Sendable (_ prompt: String) async -> String = { _ in "KEEP" },
+        revision: @escaping @Sendable (_ prompt: String) async -> String = { _ in "BOTH" },
         _ answer: @escaping @Sendable (_ messages: [String], _ call: Int) throws -> String
     ) {
         self.revision = revision
@@ -99,6 +99,40 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
     #expect(throws: FactGrounding.Rejection.unsupported(["anna"])) { try check("ran 5 miles", "User ran with Anna.") }
     #expect(throws: FactGrounding.Rejection.unsupported(["50"])) { try check("ran 5 miles", "User ran 50 miles.") }
     #expect(throws: FactGrounding.Rejection.namesNobody) { try check("ran 5 miles", "it was a run of 5 miles.") }
+}
+
+@Test func aPersonTheStoreCannotNameIsTheUser() throws {
+    let chat = window(["I'm Tomas and I live in Ghent.", "I climb twice a week with Ines. My sister Eva is a doctor."])
+    func check(_ quote: String, _ statement: String) throws -> String {
+        try FactGrounding.check(.init(message: 1, quote: quote, statement: statement), in: chat).statement
+    }
+    #expect(try check("I live in Ghent", "The person lives in Ghent.") == "User lives in Ghent.")
+    #expect(try check("I live in Ghent", "Tomas lives in Ghent.") == "Tomas lives in Ghent.")
+    #expect(try check("My sister Eva is a doctor", "Eva is a doctor.") == "Eva is a doctor.")
+    #expect(throws: FactGrounding.Rejection.wrongPerson) {
+        try check("I climb twice a week with Ines", "Ines climbs twice a week.")
+    }
+    #expect(FactPrompt.prompt(for: chat).contains("User adopted a cat yesterday."))
+}
+
+@Test func aFactFromAnImportedChatIsAsOldAsTheChat() async throws {
+    try await TempFiles.withTempFile { url in
+        let store = try await openStore(url)
+        let memory = Memory(orchestrator: store)
+        for (text, savedAtMs) in [("My home is in Lisbon", 1_600_000_000_000), ("My home is in Utrecht now", 1_650_000_000_000)] {
+            try await memory.remember(text, metadata: [MemoryMetadataKeys.createdAtMs: String(savedAtMs)])
+        }
+        let model = ScriptedModel(revision: { _ in "REPLACED" }, { messages, _ in
+            messages.joined().contains("Utrecht")
+                ? "1 | home is in Utrecht | User has a home in Utrecht."
+                : "1 | home is in Lisbon | User has a home in Lisbon."
+        })
+        #expect(try await writer(store, model, messages: 1).run().ended == 1)
+        let facts = try await store.storedFacts().sorted { $0.validFromMs < $1.validFromMs }
+        #expect(facts.map(\.validFromMs) == [1_600_000_000_000, 1_650_000_000_000])
+        #expect(facts.first?.validToMs == 1_650_000_000_000)
+        try await memory.close()
+    }
 }
 
 @Test func anAssistantsRepliesGiveContextButNoFacts() async throws {
@@ -237,9 +271,8 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
         try await Task.sleep(for: .milliseconds(5))
         let utrecht = try await memory.remember("My home is in Utrecht now")
         let model = ScriptedModel(revision: { prompt in
-            let old = prompt.components(separatedBy: "OLD:\n").last?.split(separator: "\n") ?? []
-            guard let line = old.firstIndex(where: { $0.contains("Lisbon") }) else { return "KEEP" }
-            return "\(prompt.hasPrefix("NEW: User has a home in Utrecht") ? "ENDED" : "SAME") \(line + 1)"
+            guard prompt.hasPrefix("Earlier fact: User has a home in Lisbon.") else { return "BOTH" }
+            return prompt.contains("Later fact: User has a home in Utrecht.") ? "REPLACED" : "SAME"
         }, { messages, _ in
             let text = messages.joined()
             if text.contains("Utrecht") { return "1 | home is in Utrecht | User has a home in Utrecht." }
@@ -268,7 +301,7 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
         let utrecht = try await memory.remember("My home is in Utrecht now")
         let model = ScriptedModel(revision: { _ in
             _ = try? await memory.correct(utrecht, to: "My office is in Utrecht now")
-            return "ENDED 1"
+            return "REPLACED"
         }, { messages, _ in
             messages.joined().contains("Utrecht")
                 ? "1 | home is in Utrecht | User has a home in Utrecht."
@@ -283,12 +316,9 @@ private func window(_ texts: [String], speaker: String? = "User") -> FactWindow 
 }
 
 @Test func onlyAClearVerdictChangesAFact() {
-    func verdict(_ reply: String) -> FactRevision.Verdict { FactRevision.verdict(in: reply, oldCount: 3) }
-    #expect(verdict("SAME 2") == .same(1))
-    #expect(verdict("ENDED 1, 3 - they moved in 2023") == .ended([0, 2]))
-    #expect(verdict("KEEP") == .keep)
-    #expect(verdict("ENDED") == .keep)
-    #expect(verdict("ENDED 4") == .keep)
-    #expect(verdict("Old fact 2 ENDED") == .keep)
-    #expect(verdict("") == .keep)
+    #expect(FactRevision.verdict(in: "SAME") == .same)
+    #expect(FactRevision.verdict(in: "Replaced.") == .replaced)
+    #expect(FactRevision.verdict(in: "BOTH") == .both)
+    #expect(FactRevision.verdict(in: "SAME or REPLACED") == .both)
+    #expect(FactRevision.verdict(in: "") == .both)
 }

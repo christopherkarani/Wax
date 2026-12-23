@@ -17,10 +17,14 @@ enum FactGrounding {
         /// The statement has names or numbers that the chat does not.
         case unsupported([String])
         case namesNobody
+        /// The speaker said it about themselves, and the statement is about someone they mentioned.
+        case wrongPerson
     }
 
     static func check(_ line: FactPrompt.Line, in window: FactWindow) throws(Rejection) -> Grounded {
-        let statement = line.statement.trimmingCharacters(in: .whitespacesAndNewlines)
+        var statement = line.statement.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUnnamed = window.messages.allSatisfy { !$0.isFromPerson || $0.speaker == FactWindow.unnamedPerson }
+        if isUnnamed { statement = namingUser(statement) }
         guard line.quote.count >= 4, statement.count >= 8 else { throw .empty }
 
         // Models miscount messages, so the quote decides and the number only breaks ties.
@@ -40,11 +44,40 @@ enum FactGrounding {
         let unsupported = specifics(in: statement).filter { !words.contains($0) }
         guard unsupported.isEmpty else { throw .unsupported(unsupported.sorted()) }
 
+        if isUnnamed {
+            // The chat may give the name ("I'm Tomas"), or the fact may be about a friend.
+            let written = Set(chat.flatMap { tokens(in: $0.line) })
+            let isName = { (word: String) in
+                word.lowercased() == user
+                    || word.first?.isUppercase == true && written.contains(word) && !commonWords.contains(word.lowercased())
+            }
+            let stated = tokens(in: statement)
+            guard stated.contains(where: isName) else { throw .namesNobody }
+            // "I climb with Ines" says nothing about what Ines does on her own.
+            let said = tokens(in: line.quote).map { $0.lowercased().replacingOccurrences(of: "’", with: "'") }
+            let isAboutSelf = said.first == "i" || said.first?.hasPrefix("i'") == true
+            if isAboutSelf, let subject = stated.first, isName(subject), said.contains(subject.lowercased()) {
+                throw .wrongPerson
+            }
+            return found
+        }
         let speakers = Set(chat.filter(\.isFromPerson).flatMap { speakerWords(of: $0) })
         guard speakers.isEmpty || tokens(in: statement).contains(where: { speakers.contains($0.lowercased()) }) else {
             throw .namesNobody
         }
         return found
+    }
+
+    private static let user = FactWindow.unnamedPerson.lowercased()
+
+    /// "The person likes tea" as "User likes tea".
+    private static func namingUser(_ statement: String) -> String {
+        for opening in ["the user", "the person", "the speaker", "person", "speaker"] {
+            guard let range = statement.range(of: opening, options: [.caseInsensitive, .anchored]),
+                  range.upperBound == statement.endIndex || !statement[range.upperBound].isLetter else { continue }
+            return FactWindow.unnamedPerson + statement[range.upperBound...]
+        }
+        return statement
     }
 
     /// Where `quote` is in `text`, whatever its case and quotation marks, in UTF-8 bytes.
