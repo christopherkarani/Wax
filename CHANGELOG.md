@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.55 (2026-12-23)
 
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.
 - `Memory(at:) { … }` and `memory.search(_:) { … }` now compile when called from the main actor, where most app code runs. Swift 6 rejected the closure before.
