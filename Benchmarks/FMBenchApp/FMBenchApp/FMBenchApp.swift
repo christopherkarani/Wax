@@ -5,8 +5,8 @@ import WaxFMBenchCore
 /// Runs `wax-fm-bench` commands on an iPhone. Start it with the same arguments through
 /// `xcrun devicectl device process launch`; see Benchmarks/README.md.
 ///
-/// `--data` is always the bundled question set. `--out` and `--taught` are file names in the
-/// app's Documents folder.
+/// `--data` is always the bundled question set. `--out`, `--taught` and `--prompts` are file
+/// names in the app's Documents folder.
 @main
 struct FMBenchApp: App {
     @State private var status = "Running. Keep the phone unlocked and this app open."
@@ -44,7 +44,7 @@ struct FMBenchApp: App {
 
     private static func resolved(_ arguments: [String]) -> [String] {
         var arguments = arguments
-        for index in arguments.indices.dropLast() where ["--out", "--taught"].contains(arguments[index]) {
+        for index in arguments.indices.dropLast() where ["--out", "--taught", "--prompts"].contains(arguments[index]) {
             arguments[index + 1] = URL.documentsDirectory.appending(path: arguments[index + 1]).path
         }
         if let data = Bundle.main.url(forResource: "fm-recall", withExtension: "json") {

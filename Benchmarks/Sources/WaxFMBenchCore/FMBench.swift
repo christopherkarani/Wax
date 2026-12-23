@@ -55,6 +55,22 @@ struct AnswerRow: Encodable {
     }
 }
 
+/// One line of the `prompts` command's input.
+struct StoredPrompt: Decodable {
+    let id: String
+    let system: String
+    let prompt: String
+}
+
+/// One line of the `prompts` command's output.
+struct ReplyRow: Encodable {
+    let id: String
+    let model: String
+    var reply = ""
+    var error: String?
+    var ms = 0.0
+}
+
 @available(macOS 27.0, iOS 27.0, *)
 struct FMBench {
     static let instructions = "You are a helpful personal assistant. Answer in one or two short sentences."
@@ -65,7 +81,7 @@ struct FMBench {
 
     init(arguments: [String]) throws {
         guard let command = arguments.first, arguments.count % 2 == 1 else {
-            throw BenchError("usage: wax-fm-bench teach|answer|chat|concurrent --option value ...")
+            throw BenchError("usage: wax-fm-bench teach|answer|chat|concurrent|prompts --option value ...")
         }
         self.command = command
         var options: [String: String] = [:]
@@ -75,7 +91,7 @@ struct FMBench {
         }
         let known = [
             "data", "out", "taught", "condition", "model", "noise", "sampling", "passes",
-            "persist", "items", "characters", "session", "turns", "sessions",
+            "persist", "items", "characters", "session", "turns", "sessions", "prompts",
         ]
         if let unknown = options.keys.first(where: { !known.contains($0) }) {
             throw BenchError("unknown option --\(unknown)")
@@ -93,6 +109,7 @@ struct FMBench {
         case "answer": try await answer()
         case "chat": try await chat()
         case "concurrent": try await concurrent()
+        case "prompts": try await replay()
         default: throw BenchError("unknown command \(command)")
         }
     }
@@ -216,6 +233,26 @@ struct FMBench {
             let wrong = results.count { $0.error == nil && !$0.answer.contains("Biscuit") }
             print("concurrent sessions=\(count) failed_responses=\(errors.count) store_errors=\(storeErrors.withLock { $0 }) missing_turns=\(missing) wrong_answers=\(wrong)")
             for error in Set(errors) { print("  error: \(error)") }
+        }
+    }
+
+    /// Runs prompts from a file on the on-device model, one new session each, without Wax.
+    private func replay() async throws {
+        _ = try languageModel()
+        let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+        let prompts = try decodeLines(StoredPrompt.self, of: "prompts")
+        let output = try LineWriter(path: Self.required("out", in: options))
+        for prompt in prompts {
+            var row = ReplyRow(id: prompt.id, model: SystemLanguageModel.default.variant.displayName)
+            let started = ContinuousClock.now
+            do {
+                row.reply = try await LanguageModelSession(model: model, instructions: prompt.system)
+                    .respond(to: prompt.prompt, options: GenerationOptions(sampling: .greedy)).content
+            } catch {
+                row.error = String(describing: error)
+            }
+            row.ms = started.milliseconds
+            try output.write(row)
         }
     }
 
@@ -366,8 +403,12 @@ struct FMBench {
     }
 
     private func taughtTurns() throws -> [Turn] {
-        let text = try String(contentsOfFile: Self.required("taught", in: options), encoding: .utf8)
-        return try text.split(separator: "\n").map { try JSONDecoder().decode(Turn.self, from: Data($0.utf8)) }
+        try decodeLines(Turn.self, of: "taught")
+    }
+
+    private func decodeLines<Line: Decodable>(_ type: Line.Type, of option: String) throws -> [Line] {
+        let text = try String(contentsOfFile: Self.required(option, in: options), encoding: .utf8)
+        return try text.split(separator: "\n").map { try JSONDecoder().decode(type, from: Data($0.utf8)) }
     }
 
     private func integer(_ name: String, default value: Int) throws -> Int {

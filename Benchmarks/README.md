@@ -219,10 +219,16 @@ python3 -I $S/fm_recall_score.py --data $D --failures $RUNS/{none,full,user-only
 - `--model stub` skips the model and measures only whether the facts reach it.
 - Scoring uses patterns, not a judge model, so read the output of `--failures` too.
 
+Choose changes on the development set, `Data/fm-recall-dev.json`, then confirm them once on
+`fm-recall.json`. Its earlier chats are written by hand in `Data/fm-recall-dev-taught.jsonl`, so skip
+`teach` and pass that file as `--taught`. They include old questions, refusals, wrong replies and
+advice from the model that later questions ask about.
+
 ### On an iPhone
 
 `FMBenchApp` runs the same commands on a phone with iOS 27. Keep it unlocked and the app open: iOS
-limits the model in the background. `--out` and `--taught` are file names in the app's Documents.
+limits the model in the background. `--out`, `--taught` and `--prompts` are file names in the
+app's Documents.
 
 ```bash
 cd Benchmarks/FMBenchApp
@@ -238,7 +244,7 @@ xcrun devicectl device copy from --device $PHONE --domain-type appDataContainer 
 
 The wait Wax adds is `total_ms` of `answer --model stub`, less the same run with `--condition none`.
 
-Choose changes on the development set, `Data/fm-recall-dev.json`, then confirm them once on
-`fm-recall.json`. Its earlier chats are written by hand in `Data/fm-recall-dev-taught.jsonl`, so skip
-`teach` and pass that file as `--taught`. They include old questions, refusals, wrong replies and
-advice from the model that later questions ask about.
+`prompts --prompts in.jsonl --out out.jsonl` runs any prompts on the on-device model, without Wax: one
+new session per line of `{"id", "system", "prompt"}`, greedy, with permissive content transformations.
+Each output line has `id`, `model`, `reply`, `error` and `ms`. Put the input on the phone with
+`xcrun devicectl device copy to`, using the same options as `copy from`.
