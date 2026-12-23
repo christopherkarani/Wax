@@ -100,6 +100,18 @@ import Testing
         try await memory.close()
     }
 
+    /// Counts from Apple's on-device model on macOS 27.0. The estimate must not be lower.
+    @Test(arguments: [
+        ("I live in Utrecht with my two cats. They are called Miso and Tofu!", 19),
+        ("My order number is 8841-2290-17 and the refund was $1,249.50 on 03/14.", 39),
+        ("私はユトレヒトに住んでいます。猫が二匹います。名前は味噌と豆腐です。", 22),
+        ("Моя сестра переехала в Гаагу. Ich hätte gern Straßenbahnkarten für übermorgen.", 23),
+        ("let x = try await store.search(\"tiles\", options: .init(topK: 30))", 24),
+    ])
+    func estimateIsNotLow(text: String, appleCount: Int) async throws {
+        #expect(try await MemoryTokenEstimate.count(text) >= appleCount)
+    }
+
     @Test func promptKeepsTheUserTextNextToTheBlock() {
         let block = MemoryBlockWriter.Block(text: "MEMORY", tokens: 1, itemCount: 1, isTruncated: false)
         func prepare(_ style: MemoryInjectionStyle, _ block: MemoryBlockWriter.Block?) -> PreparedMemoryPrompt {

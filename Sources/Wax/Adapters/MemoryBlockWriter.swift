@@ -106,10 +106,13 @@ extension MemoryBlockWriter {
 /// Counts tokens for models that do not offer a count of their own.
 package enum MemoryTokenEstimate {
     /// Tokenizers differ, so the count is raised by this share to stay on the safe side.
-    static let marginPercent = 20
+    static let marginPercent = 25
 
     package static func count(_ text: String) async throws -> Int {
         let tokens = await (try TokenCounter.shared()).count(text)
-        return (tokens * (100 + marginPercent) + 99) / 100
+        // Our tokenizer reads up to three digits as one token. Others, Apple's included, read
+        // each digit as its own.
+        let digits = text.utf8.reduce(0) { $0 + ($1 >= 0x30 && $1 <= 0x39 ? 1 : 0) }
+        return (tokens * (100 + marginPercent) + 99) / 100 + (digits * 2 + 2) / 3
     }
 }
