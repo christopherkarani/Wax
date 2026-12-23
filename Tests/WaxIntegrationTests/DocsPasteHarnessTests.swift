@@ -208,6 +208,28 @@ func docsPasteCustomEmbedderRuns() async throws {
     }
 }
 
+/// Mirrors `openSealedDocsMemory` from DocC `GettingStarted.md`, plus the locking option.
+func docsPaste_protectionAndLocking(storeURL: URL) async throws -> Int {
+    let memory = try await Memory(at: storeURL) { config in
+        config.enableVectorSearch = false
+        config.fileProtection = .complete
+        config.fileLocking = .whileInUse(idle: .seconds(2))
+    }
+    try await memory.save("The spare key is under the blue pot.")
+    let results = try await memory.search("spare key", options: .init(mode: .textOnly))
+    try await memory.close()
+    return results.items.count
+}
+
+@Test
+func docsPasteProtectionAndLockingRuns() async throws {
+    #expect(Memory.Config.default.fileProtection == StoreFileProtection.completeUntilFirstUserAuthentication)
+    #expect(Memory.Config.default.fileLocking == Memory.FileLocking.automatic)
+    try await TempFiles.withTempFile { url in
+        #expect(try await docsPaste_protectionAndLocking(storeURL: url) >= 1)
+    }
+}
+
 // MARK: - Markdown paste-contract checks
 
 @Test
@@ -314,6 +336,46 @@ private func makeConfiguredSessionForDocs(memory: Memory) -> WaxFoundationModelS
         configuration: configuration
     )
 }
+
+#if compiler(>=6.4)
+/// Mirrors the "Any model on iOS 27 / macOS 27" samples.
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+private func rememberingSession(memory: Memory, model: some LanguageModel) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant.")
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+private func rememberingSessionWithTools(
+    memory: Memory,
+    model: some LanguageModel
+) -> LanguageModelSession {
+    LanguageModelSession(
+        profile: LanguageModelSession.Profile {
+            Instructions("You are a helpful assistant. Save lasting facts with waxRemember.")
+            memory.foundationModelsTools(kit: .compact)
+        }
+        .model(model)
+        .waxMemory(memory)
+    )
+}
+
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+@Test
+func docsPasteAnyModelSessionsConstruct() async throws {
+    try await TempFiles.withTempFile { url in
+        let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
+        _ = rememberingSession(memory: memory, model: SystemLanguageModel.default)
+        _ = rememberingSessionWithTools(memory: memory, model: SystemLanguageModel.default)
+        try await memory.close()
+    }
+}
+#endif
 #endif
 
 // MARK: - Photo / video public facade paste contract

@@ -381,7 +381,7 @@ public actor Memory {
         let maxContextTokens = options.maxContextTokens.map {
             min(max($0, tokenRange.lowerBound), tokenRange.upperBound)
         }
-        return try await lease.use { orchestrator in
+        let context = try await lease.use { orchestrator in
             try await orchestrator.recallExecution(
                 query: query,
                 mode: options.modeRequest,
@@ -392,6 +392,17 @@ public actor Memory {
                 inferTimeRange: options.inferTimeRange
             ).context
         }
+        return Self.removingHighlightMarkers(from: context)
+    }
+
+    /// Snippets keep the text index's private-use highlight markers while they are ranked.
+    /// Callers, and the prompts they build, get plain text.
+    private static func removingHighlightMarkers(from context: RAGContext) -> RAGContext {
+        var context = context
+        for index in context.items.indices where context.items[index].kind == .snippet {
+            context.items[index].text = UnifiedRanking.dehighlightedPreviewText(context.items[index].text)
+        }
+        return context
     }
 
     /// Search with inline option customization.
