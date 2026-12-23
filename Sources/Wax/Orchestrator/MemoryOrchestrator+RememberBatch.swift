@@ -11,17 +11,14 @@ extension MemoryOrchestrator {
         let docMeta: Metadata
     }
 
-    /// What the remember dedup probe compares: content hash and metadata without the
-    /// creation timestamp.
+    /// What the remember dedup probe compares: content hash and comparable metadata.
     private struct RememberBatchKey: Hashable {
         let contentHash: String
         let metadata: [String: String]
 
         init(contentHash: String, docMeta: Metadata) {
             self.contentHash = contentHash
-            var metadata = docMeta.entries
-            metadata.removeValue(forKey: "wax.created_at_ms")
-            self.metadata = metadata
+            self.metadata = RememberDedup.comparableMetadata(docMeta.entries)
         }
     }
 
