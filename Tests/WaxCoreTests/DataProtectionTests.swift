@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import WaxCore
 
-#if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+// The simulator reports no protection class for files, so these need a device.
+#if (os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)) && !targetEnvironment(simulator)
 @Test func waxFileSetsCompleteProtection() async throws {
     let url = TempFiles.uniqueURL()
     defer { try? FileManager.default.removeItem(at: url) }
