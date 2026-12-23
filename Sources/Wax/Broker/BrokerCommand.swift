@@ -77,7 +77,7 @@ package enum BrokerCommand: Sendable, Equatable {
         package var host: String? = nil
         /// Durable memory this write explicitly corrects. The broker retires it
         /// (supersede link) once the new memory commits.
-        package var supersedes: MemoryID? = nil
+        package var supersedes: BrokerMemoryID? = nil
 
         package var sessionID: UUID? { destination.sessionID }
         package var writeSemantics: MemoryWriteSemantics { destination.writeSemantics }
@@ -119,7 +119,7 @@ package enum BrokerCommand: Sendable, Equatable {
 
     /// Full text for up to ``BrokerLimits/maxRecallFetchIDs`` memory IDs.
     package struct RecallByIDs: Sendable, Equatable {
-        package var ids: [MemoryID]
+        package var ids: [BrokerMemoryID]
     }
 
     /// Durable memories tagged with `path` (see ``MemoryFileTags``), newest first.
@@ -187,13 +187,13 @@ package enum BrokerCommand: Sendable, Equatable {
     }
 
     package struct MemoryGet: Sendable, Equatable {
-        package var memoryID: MemoryID
+        package var memoryID: BrokerMemoryID
     }
 
     /// Retire one durable memory by `memory_id` (soft delete: the frame leaves
     /// recall and search; its bytes stay in the file until compaction).
     package struct Forget: Sendable, Equatable {
-        package var memoryID: MemoryID
+        package var memoryID: BrokerMemoryID
     }
 
     /// Page through active durable memories, newest first. `query` is a
