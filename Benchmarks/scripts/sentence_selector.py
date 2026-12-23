@@ -13,6 +13,8 @@ conversation, or fifth of the LongMemEval questions, is scored by a model that n
   train  --candidates c.jsonl [more.jsonl] --signals ... --out model.json
   apply  --candidates c.jsonl --signals ... --model model.json --out scores.jsonl
          (out-of-fold on dev when --model is left out)
+A signal named "...-turn" uses only the score of the whole turn, which needs a quarter of the
+reranker calls.
 Pack the result with memory_budget.py ... --order density.
 """
 import argparse
@@ -46,6 +48,11 @@ def logit(value: float) -> float:
     return math.log(value / (1 - value))
 
 
+def feature_names(signals) -> list:
+    return TEXT_FEATURES + [f"{name}.{part}" for name in signals
+                            for part in (("turn",) if name.endswith("-turn") else ("turn", "sentence"))]
+
+
 def features(row: dict, signals: dict) -> tuple:
     """-> ([(doc id, sentence index)], matrix) for one question."""
     documents = Counter(word for doc in row["docs"] for word in budget.content_words(" ".join(doc["sentences"])))
@@ -70,8 +77,8 @@ def features(row: dict, signals: dict) -> tuple:
             ]
             for name, scores in signals.items():
                 entry = scores[row["qid"]][doc["id"]]
-                turn, own = entry["rank"], entry["keep"][index]
-                vector += [turn * 10, own * 10] if name.startswith("e5") else [logit(turn), logit(own)]
+                parts = [entry["rank"]] if name.endswith("-turn") else [entry["rank"], entry["keep"][index]]
+                vector += [part * 10 if name.startswith("e5") else logit(part) for part in parts]
             keys.append((doc["id"], index))
             matrix.append([float(value) for value in vector])
     return keys, np.array(matrix)
@@ -189,7 +196,7 @@ def tune(args: argparse.Namespace) -> None:
         for density in (0.0, 0.25, 0.5, 0.75, 1.0):
             report(f"model({'+'.join(subset) or 'text only'}) density={density}", rows, scores, packing(args, density=density))
         model = fit(*stack(cache))
-        names = TEXT_FEATURES + [f"{name}.{part}" for name in subset for part in ("turn", "sentence")]
+        names = feature_names(subset)
         print("   weights", dict(zip(names, model["scaled"])))
 
 
@@ -197,7 +204,7 @@ def train(args: argparse.Namespace) -> None:
     signals = load_signals(args.signals)
     rows = [row for path in args.candidates for row in budget.load_jsonl(path) if row["dev"]]
     model = fit(*stack(prepare(rows, signals)))
-    model["features"] = TEXT_FEATURES + [f"{name}.{part}" for name in signals for part in ("turn", "sentence")]
+    model["features"] = feature_names(signals)
     with open(args.out, "w") as handle:
         json.dump(model, handle, indent=1)
 

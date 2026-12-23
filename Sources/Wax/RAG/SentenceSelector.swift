@@ -12,17 +12,13 @@ package struct SentenceSelector: Sendable {
     package struct Memory: Sendable {
         package var speaker: String
         package var sentences: [String]
-        /// The reranker's score (a logit) for the whole memory, and for each sentence, each read
-        /// after the message before it.
+        /// The reranker's score (a logit) for the memory, read after the message before it.
         package var score: Double
-        package var sentenceScores: [Double]
 
-        package init(speaker: String, sentences: [String], score: Double, sentenceScores: [Double]) {
-            precondition(sentences.count == sentenceScores.count, "one score per sentence")
+        package init(speaker: String, sentences: [String], score: Double) {
             self.speaker = speaker
             self.sentences = sentences
             self.score = score
-            self.sentenceScores = sentenceScores
         }
     }
 
@@ -60,7 +56,7 @@ package struct SentenceSelector: Sendable {
 
     // MARK: - Features
 
-    static let featureCount = 17
+    static let featureCount = 16
     private static let largestLogit = log((1 - 1e-6) / 1e-6)
 
     static func features(question: String, memories: [Memory]) -> [[[Double]]] {
@@ -104,7 +100,6 @@ package struct SentenceSelector: Sendable {
                     share(index == 0),
                     log(Double(rank + 1)),
                     bounded(memory.score),
-                    bounded(memory.sentenceScores[index]),
                 ]
             }
         }
