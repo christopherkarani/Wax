@@ -194,9 +194,9 @@ struct FMBench {
                 for index in 0..<count {
                     group.addTask {
                         let marker = "parcel-\(1000 + index)"
-                        let chat = makeSession(model: model, memory: memory, configuration: .default) { _ in
+                        let chat = makeSession(model: model, memory: memory, configuration: .default, onError: { _ in
                             storeErrors.withLock { $0 += 1 }
-                        }
+                        })
                         do {
                             _ = try await chat.respond(to: "My package \(marker) arrives soon. What is my dog called?")
                             return (marker, nil)

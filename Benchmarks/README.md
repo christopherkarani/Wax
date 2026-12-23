@@ -237,3 +237,8 @@ xcrun devicectl device copy from --device $PHONE --domain-type appDataContainer 
 ```
 
 The wait Wax adds is `total_ms` of `answer --model stub`, less the same run with `--condition none`.
+
+Choose changes on the development set, `Data/fm-recall-dev.json`, then confirm them once on
+`fm-recall.json`. Its earlier chats are written by hand in `Data/fm-recall-dev-taught.jsonl`, so skip
+`teach` and pass that file as `--taught`. They include old questions, refusals, wrong replies and
+advice from the model that later questions ask about.

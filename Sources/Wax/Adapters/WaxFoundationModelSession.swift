@@ -251,14 +251,7 @@ public actor WaxFoundationModelSession {
 
         // Same search + vector→text fallback path as memory tools (M-8).
         // Session embeddingPolicy overrides toolConfig; hybrid alpha comes from toolConfig (M-7).
-        let context = try await WaxMemoryToolExecutor.searchWithFallback(
-            memory: memory,
-            config: configuration.toolConfig,
-            query: userPrompt,
-            topK: max(1, builder.maxItems),
-            alpha: nil,
-            embeddingPolicy: configuration.embeddingPolicy
-        )
+        let context = try await configuration.recall(for: userPrompt, from: memory)
         let prepared = builder.prepare(userPrompt: userPrompt, context: context)
         lastPreparedPrompt = prepared
         return prepared

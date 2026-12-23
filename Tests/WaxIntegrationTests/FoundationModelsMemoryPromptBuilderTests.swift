@@ -395,3 +395,25 @@ func memorySearchReturnsSnippetsWithoutHighlightMarkers() async throws {
         try await memory.close()
     }
 }
+
+@Test
+func chatTurnsThatRarelyHoldAFactComeAfterStatements() {
+    func item(_ id: UInt64, _ role: String?, _ text: String) -> RAGContext.Item {
+        .init(
+            kind: .snippet, frameId: id, score: 1, sources: [.text], text: text,
+            metadata: role.map { ["wax.role": $0] } ?? [:]
+        )
+    }
+    let items = [
+        item(1, "user", "Can I order the salmon?"),
+        item(2, "assistant", "Yes, you can order the salmon."),
+        item(3, "user", "我可以吃鱼吗？"),
+        item(4, "user", "We moved to Utrecht. Any tips for the first week?"),
+        item(5, nil, "What does the fish menu include?"),
+        item(6, "user", "I don't eat meat or fish."),
+        item(7, "user", "Is Dr. Okafor in? Is it 3.5 km away?"),
+        item(8, "user", "What did I say? I drink it black now"),
+    ]
+
+    #expect(items.statementsFirst().map(\.frameId) == [4, 5, 6, 7, 8, 2, 1, 3])
+}
