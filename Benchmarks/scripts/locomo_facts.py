@@ -607,6 +607,7 @@ def main() -> None:
     )
     command(
         "coverage", coverage, data=need, gold=need, ranked=need, facts=need, fact_ranked=need,
+        layout={"choices": ["headings", "lines"], "default": "headings"},
         budget={"type": int, "default": 1000}, split={"choices": ["all", "dev", "heldout"], "default": "dev"},
     )
     command("compare", compare, gold=need, base={"nargs": "+", **need}, test={"nargs": "+", **need})
