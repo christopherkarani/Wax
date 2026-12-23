@@ -398,10 +398,20 @@ struct SyncSimulation {
                 .correct(MemoryID(uuid: old.id), text: text, user: nil, resolvesRelativeDates: false)
             )
             guard case .written(let id)? = outcomes.first else { throw Mismatch("a correction was not written") }
+            // Another device's correction of this memory may be here while its close is not. Then
+            // that newer version is the one corrected.
+            let versions = await device.memory.currentEntryIndex().versions(of: MemoryID(uuid: old.id))
+            guard let frame = await device.frame(of: id.uuid),
+                  let corrected = frame.entry(EntryMetadata.replaces).flatMap(MemoryID.init),
+                  versions.contains(corrected),
+                  corrected.uuid == old.id || model.closed.contains(old.id)
+            else { throw Mismatch("a correction does not replace the memory it corrects") }
             model.texts[id.uuid] = text
-            model.sources[id.uuid] = model.sources[old.id]
-            model.deviceOnly[id.uuid] = model.deviceOnly[old.id]
+            model.sources[id.uuid] = model.sources[corrected.uuid]
+            model.deviceOnly[id.uuid] = model.deviceOnly[corrected.uuid]
             numbers[id.uuid] = saveCount
+            model.closed.insert(corrected.uuid)
+            return
         } else {
             try await save(on: device)
             try await device.memory.mergeSyncRecords([
