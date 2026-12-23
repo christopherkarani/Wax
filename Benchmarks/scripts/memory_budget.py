@@ -419,6 +419,8 @@ def select(row: dict, scores: dict, args: argparse.Namespace, size: int, limit: 
     """Adds turns in rank order, each cut to its sentences at or above the threshold, while the
     whole prompt fits. The first `--whole` turns stay whole and every turn keeps its best sentence
     if that reaches `--floor`. Leftover room goes to the dropped sentences of the turns kept."""
+    if args.order == "density":
+        return select_by_density(row, scores, args, size, limit)
     kept, groups = {}, set()
 
     def cost(doc: dict, indices: list) -> int:
@@ -463,6 +465,29 @@ def select(row: dict, scores: dict, args: argparse.Namespace, size: int, limit: 
                 if index not in kept[doc["id"]] and size + extra <= limit:
                     kept[doc["id"]].add(index)
                     size += extra
+    return kept
+
+
+def select_by_density(row: dict, scores: dict, args: argparse.Namespace, size: int, limit: int) -> dict:
+    """The best sentences of any turn: highest score / characters^density first, where the first
+    sentence of a turn or day also pays for its speaker or date."""
+    kept, groups = {}, set()
+    queue = []
+    for doc in row["docs"]:
+        for index, sentence in enumerate(doc["sentences"]):
+            value = scores[doc["id"]]["keep"][index]
+            queue.append((value / (len(sentence) + 3) ** args.density, doc["id"], index, len(sentence) + 3))
+    docs = {doc["id"]: doc for doc in row["docs"]}
+    for value, doc_id, index, length in sorted(queue, reverse=True):
+        doc = docs[doc_id]
+        cost = length
+        if doc_id not in kept:
+            cost += len(doc["speaker"]) + 2 + (0 if doc["group"] in groups else len(doc["group"]) + 3)
+        if size + cost > limit:
+            continue
+        kept.setdefault(doc_id, set()).add(index)
+        groups.add(doc["group"])
+        size += cost
     return kept
 
 
@@ -631,7 +656,8 @@ def main() -> None:
         add_packing(p)
         p.add_argument("--scores")
         p.add_argument("--split", choices=["all", "dev", "test"], default="all")
-        p.add_argument("--order", choices=["retrieval", "model", "keep", "rrf"], default="retrieval")
+        p.add_argument("--order", choices=["retrieval", "model", "keep", "rrf", "density"], default="retrieval")
+        p.add_argument("--density", type=float, default=0.5, help="with --order density: how much length counts against a sentence")
         p.add_argument("--whole", type=int, default=0)
         p.add_argument("--threshold", type=float, default=0.1)
         p.add_argument("--floor", type=float, default=0.0)
