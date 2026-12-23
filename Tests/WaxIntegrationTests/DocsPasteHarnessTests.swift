@@ -226,7 +226,8 @@ func docsPasteProtectionAndLockingRuns() async throws {
     #expect(Memory.Config.default.fileProtection == StoreFileProtection.completeUntilFirstUserAuthentication)
     #expect(Memory.Config.default.fileLocking == Memory.FileLocking.automatic)
     try await TempFiles.withTempFile { url in
-        #expect(try await docsPaste_protectionAndLocking(storeURL: url) >= 1)
+        let hits = try await docsPaste_protectionAndLocking(storeURL: url)
+        #expect(hits >= 1)
     }
 }
 
