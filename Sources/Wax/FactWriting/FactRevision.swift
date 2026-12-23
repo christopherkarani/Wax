@@ -43,7 +43,6 @@ enum FactRevision {
         case job = "JOB"
         case school = "SCHOOL"
         case partner = "PARTNER"
-        case contact = "CONTACT"
     }
 
     static let kindInstructions = """
@@ -57,11 +56,14 @@ enum FactRevision {
         Fact: \(statement)
 
         What does the fact tell? Reply with one word:
-        HOME if it tells where someone lives. "Ana moved to Oslo" is HOME. "Ana is visiting Oslo" is OTHER.
-        JOB if it tells where someone works or what their work is.
-        SCHOOL if it tells where someone studies.
-        PARTNER if it tells whom someone is married to or together with, or that they split up.
-        CONTACT if it tells someone's address, phone number or email.
+        HOME if it tells where someone lives now, or that they moved. "Ana moved from Rome to Oslo" is HOME. \
+        "Ana is visiting Oslo", "Ana grew up in Oslo" and "Ana has a cabin in Oslo" are OTHER.
+        JOB if it tells someone's main work now, or that they started, left or lost it or retired. Teaching is \
+        JOB. "Ana also works in a bar", "Ana has a job interview" and "Ana used to be a cook" are OTHER.
+        SCHOOL if it tells what or where someone studies now, or that they finished or quit. "Ana studied \
+        law in the nineties" is OTHER.
+        PARTNER if it tells whom someone is together with or married to now, or that they split up. "Ana had \
+        a fight with Ben" and "Ana was once married to Ben" are OTHER.
         OTHER if it tells anything else, such as health, pets, children, hobbies, trips, plans, things or \
         opinions, or if it tells more than one of these.
         """
