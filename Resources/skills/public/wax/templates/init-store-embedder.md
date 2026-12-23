@@ -12,7 +12,7 @@ Placeholders:
 
 Steps:
 1. Build the store URL.
-2. Create the embedder (custom or built-in MiniLM).
+2. Create the embedder (custom or built-in e5).
 3. Open the Memory facade with the embedder.
 
 Swift Skeleton:
@@ -42,15 +42,15 @@ let memory = try await Memory(at: storeURL) { config in
 }
 ```
 
-Alternative (built-in MiniLM, throws when unavailable):
+Alternative (built-in e5, throws when unavailable):
 ```swift
 import Wax
 
 let storeURL = <STORE_URL>
-let memory = try await Memory(at: storeURL) { $0.embedding = .builtIn(.miniLM) }
+let memory = try await Memory(at: storeURL) { $0.embedding = .builtIn(.e5) }
 ```
 
-Alternative (automatic: opens while MiniLM loads, then live-attaches):
+Alternative (automatic: opens while e5 loads, then live-attaches):
 ```swift
 import Wax
 

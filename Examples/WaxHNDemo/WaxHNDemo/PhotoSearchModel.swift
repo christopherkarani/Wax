@@ -206,7 +206,7 @@ final class PhotoSearchModel {
         if let photos {
             return photos
         }
-        let embedder = try await BuiltInMultimodalEmbeddings.make(.miniLM)
+        let embedder = try await BuiltInMultimodalEmbeddings.make(.e5)
         let opened = try await PhotoMemory(
             at: StoreFilenames.photosURL(),
             config: .default,

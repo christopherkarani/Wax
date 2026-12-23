@@ -535,12 +535,15 @@ run_opt_in_waxrepo() {
 # showed up as 20-46 MB of "growth" against its 10 MB bound.
 MINILM_FOOTPRINT_TEST='miniLMEmbedderMemoryStaysFlatUnderConcurrentBatches'
 
+# MiniLM is not a default trait, so the tests behind `#if MiniLMEmbeddings` (which built-in a
+# store or host picks when a build has both models) run only here.
 run_opt_in_minilm() {
   local minilm_log="$GATE_LOG_DIR/wax-gate-opt-in-minilm.log"
   local footprint_log="$GATE_LOG_DIR/wax-gate-opt-in-minilm-footprint.log"
 
   run_and_capture "$minilm_log" env WAX_TEST_MINILM=1 \
-    swift test --parallel --filter 'WaxIntegrationTests\.(miniLMEmbedder|minilmEmbedding)' \
+    swift test --parallel --traits default,MiniLMEmbeddings \
+    --filter 'WaxIntegrationTests\.(miniLM|minilmEmbedding|openMiniLM|automatic|hostRequest|broker(Gives|NewStores|Explicit)|builtIn|explicitChunk|otherEmbedders|concurrentChunking)' \
     --skip "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}" || return 1
   assert_opt_in_suite_ran "$minilm_log" "Set WAX_TEST_MINILM=1" || return 1
   # Guard against a filter that silently matches nothing.
@@ -553,7 +556,7 @@ run_opt_in_minilm() {
     return 0
   fi
   run_and_capture "$footprint_log" env WAX_TEST_MINILM=1 \
-    swift test --no-parallel --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}" || return 1
+    swift test --no-parallel --traits default,MiniLMEmbeddings --filter "WaxIntegrationTests\.${MINILM_FOOTPRINT_TEST}" || return 1
   grep -E "Test ${MINILM_FOOTPRINT_TEST}\(\) passed" "$footprint_log" >/dev/null \
     || { echo "FAIL: MiniLM footprint test did not run alone and pass" >&2; return 1; }
 }
