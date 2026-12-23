@@ -5,19 +5,19 @@ extension MemoryOrchestrator {
     /// Names of the records other devices may have. Device-only entries, what was derived from
     /// them, and their closes and forgets are left out.
     package func outgoingSyncRecords() async throws -> Set<SyncRecordName> {
-        Set(try await syncLedger().outgoing)
+        Set(try await syncLedger().outgoing.keys)
     }
 
     /// The records behind `names`. Leaves out names this store no longer sends, such as an entry
     /// forgotten since it was listed.
     package func syncRecords(named names: some Sequence<SyncRecordName>) async throws -> [SyncRecord] {
         let ledger = try await syncLedger()
-        let outgoing = Set(ledger.outgoing)
+        let outgoing = ledger.outgoing
         let redactions = Dictionary(
             uniqueKeysWithValues: ledger.state.redactions.values.joined().map { ($0.id, $0) }
         )
         var records: [SyncRecord] = []
-        for name in names where outgoing.contains(name) {
+        for name in names where outgoing[name] != nil {
             switch name.kind {
             case .entry:
                 if let entry = try await syncEntry(name.id, in: ledger) { records.append(.entry(entry)) }
@@ -73,7 +73,8 @@ extension MemoryOrchestrator {
         return entries
     }
 
-    private func syncLedger() async throws -> SyncLedger {
+    /// Internal only because of the file split.
+    func syncLedger() async throws -> SyncLedger {
         try SyncLedger(frames: await wax.frameMetasIncludingPending())
     }
 

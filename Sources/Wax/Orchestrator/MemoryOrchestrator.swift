@@ -36,6 +36,7 @@ package actor MemoryOrchestrator {
     private let handoffWriteMutex = AsyncMutex()
     /// Internal only because of the file split.
     let flushMutex = AsyncMutex()
+    private var didWrite: (@Sendable () -> Void)?
     private let embeddingBackfillMutex = AsyncMutex()
     /// Internal only because of the file split.
     let embeddingBackfillStoreMutex = AsyncMutex()
@@ -765,9 +766,15 @@ package actor MemoryOrchestrator {
         inFlightWriteCount += 1
     }
 
+    /// Called after every write, whoever made it. Must return at once.
+    func setDidWrite(_ didWrite: (@Sendable () -> Void)?) {
+        self.didWrite = didWrite
+    }
+
     /// Internal only because of the file split.
     func endWrite() {
         inFlightWriteCount -= 1
+        didWrite?()
         guard inFlightWriteCount == 0 else { return }
         let waiters = writeDrainWaiters
         writeDrainWaiters.removeAll()

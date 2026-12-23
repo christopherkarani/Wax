@@ -136,7 +136,7 @@ package enum SyncRecord: Equatable, Sendable {
 }
 
 extension SyncRecord {
-    private static let codecVersion: UInt8 = 1
+    package static let codecVersion: UInt8 = 1
 
     private enum Tag {
         static let entry: UInt8 = 1

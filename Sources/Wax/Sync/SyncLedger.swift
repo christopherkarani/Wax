@@ -90,13 +90,33 @@ struct SyncLedger {
         spreadDeviceOnly(sourcesOfDeleted: sourcesOfDeleted)
     }
 
-    /// Everything other devices may have, by name.
-    var outgoing: [SyncRecordName] {
-        state.entries.keys.filter { !deviceOnly.contains($0) }.map { SyncRecordName(kind: .entry, id: $0) }
-            + state.closes.values.filter { !isDeviceOnly($0) }.map { SyncRecordName(kind: .close, id: $0.id) }
-            + state.redactions.filter { !deviceOnly.contains($0.key) }.values.joined()
-                .map { SyncRecordName(kind: .redact, id: $0.id) }
-            + state.forgotten.filter { !deviceOnly.contains($0) }.map { SyncRecordName(kind: .forget, id: $0) }
+    /// Everything other devices may have. The value tells versions of an entry apart, since a cut
+    /// changes its text; other records never change, so theirs is empty.
+    var outgoing: [SyncRecordName: Data] {
+        var records: [SyncRecordName: Data] = [:]
+        for (id, entry) in state.entries where !deviceOnly.contains(id) {
+            records[SyncRecordName(kind: .entry, id: id)] = entry.digest
+        }
+        for close in state.closes.values where !isDeviceOnly(close) {
+            records[SyncRecordName(kind: .close, id: close.id)] = Data()
+        }
+        for (target, redactions) in state.redactions where !deviceOnly.contains(target) {
+            for redaction in redactions { records[SyncRecordName(kind: .redact, id: redaction.id)] = Data() }
+        }
+        for id in state.forgotten where !deviceOnly.contains(id) {
+            records[SyncRecordName(kind: .forget, id: id)] = Data()
+        }
+        return records
+    }
+
+    /// Whether the store has taken in a record with this name.
+    func contains(_ name: SyncRecordName) -> Bool {
+        switch name.kind {
+        case .entry: state.entries[name.id] != nil || state.forgotten.contains(name.id)
+        case .close: state.closes[name.id] != nil
+        case .redact: state.redactions.values.contains { $0.contains { $0.id == name.id } }
+        case .forget: state.forgotten.contains(name.id)
+        }
     }
 
     /// The frame to read an entry's text from.
