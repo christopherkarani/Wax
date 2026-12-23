@@ -310,14 +310,20 @@ package struct FrameFilter: Sendable, Equatable {
     package var includeSurrogates: Bool
     package var frameIds: Set<UInt64>?
     package var metadataFilter: MetadataFilter?
+    /// How many frames of the store this filter is known to reject. Filters run on the
+    /// candidates the lanes return, so a search reads up to this many more of them: otherwise
+    /// one person's many matches could push out all of another's.
+    package var knownRejectedFrameCount: Int
 
     package init(
         includeDeleted: Bool = false,
         includeSuperseded: Bool = false,
         includeSurrogates: Bool = false,
         frameIds: Set<UInt64>? = nil,
-        metadataFilter: MetadataFilter? = nil
+        metadataFilter: MetadataFilter? = nil,
+        knownRejectedFrameCount: Int = 0
     ) {
+        self.knownRejectedFrameCount = knownRejectedFrameCount
         self.includeDeleted = includeDeleted
         self.includeSuperseded = includeSuperseded
         self.includeSurrogates = includeSurrogates

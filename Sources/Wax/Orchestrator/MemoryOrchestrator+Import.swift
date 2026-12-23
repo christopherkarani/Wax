@@ -11,17 +11,21 @@ extension MemoryOrchestrator {
     private static let importOpenAttempts = 8
 
     /// A frame an import writes, before its embedding (if any) is known.
-    private struct ImportFrame {
+    /// Internal only because of the file split.
+    struct ImportFrame {
         let content: Data
         var options: FrameMetaSubset
         /// Text the frame is indexed under; `nil` for frames that are not searchable.
         let searchText: String?
         /// Whether the frame's text is embedded, and its vector identity stamped on it.
         let embedsWithIdentity: Bool
+        /// The frame's save time; `nil` for now.
+        var timestampMs: Int64?
     }
 
     /// Everything an import adds, gathered across its windows.
-    private struct ImportAdditions {
+    /// Internal only because of the file split.
+    struct ImportAdditions {
         /// Text of the new searchable frames: indexed window by window, then enriched.
         var texts: [(frameId: UInt64, text: String)] = []
         /// Text of stored documents the import indexes because their index entry is missing.
@@ -30,16 +34,14 @@ extension MemoryOrchestrator {
         var wroteTextOnly = false
     }
 
-    /// What the dedup probe compares: content hash and metadata without the creation timestamp.
+    /// What the dedup probe compares: content hash and comparable metadata.
     private struct ImportKey: Hashable {
         let contentHash: String
         let metadata: [String: String]
 
         init(contentHash: String, docMeta: Metadata) {
             self.contentHash = contentHash
-            var metadata = docMeta.entries
-            metadata.removeValue(forKey: "wax.created_at_ms")
-            self.metadata = metadata
+            self.metadata = RememberDedup.comparableMetadata(docMeta.entries)
         }
     }
 
@@ -65,31 +67,49 @@ extension MemoryOrchestrator {
         let ids: [UInt64]
         do {
             ids = try await writeImport(documents, additions: &additions)
-            var binding: MemoryBinding?
-            if additions.hasVectors, let embedder = readyEmbedderSnapshot {
-                try await session.ensureVectorEngine(
-                    dimensions: embedder.dimensions,
-                    metric: VectorMetric(embedder.similarity)
-                )
-                // The binding is replaced only after every live frame is re-embedded.
-                if supersededVectorsReason == nil {
-                    binding = embedder.identity.map { MemoryBindingCompatibility.binding(from: $0) }
-                }
-            }
             // The new frames' text was indexed as the windows were written.
-            try await session.commitFrameImport(
-                texts: additions.repairTexts,
-                hasVectors: additions.hasVectors,
-                memoryBinding: binding
-            )
-            if let binding, !binding.isEmpty {
-                markMemoryBindingEnsured()
-            }
+            try await commitImport(texts: additions.repairTexts, additions: additions)
         } catch {
             await session.abandonImportTextIndexing()
             await wax.abandonFrameImport()
             throw error
         }
+        await didCommitImport(additions)
+        lastWriteActivityAt = .now
+        return ids
+    }
+
+    /// Commits the open import. `texts` are indexed now, on top of any indexed before.
+    /// Internal only because of the file split.
+    func commitImport(
+        texts: [(frameId: UInt64, text: String)],
+        additions: ImportAdditions,
+        deletedFrameIds: [UInt64] = []
+    ) async throws {
+        var binding: MemoryBinding?
+        if additions.hasVectors, let embedder = readyEmbedderSnapshot {
+            try await session.ensureVectorEngine(
+                dimensions: embedder.dimensions,
+                metric: VectorMetric(embedder.similarity)
+            )
+            // The binding is replaced only after every live frame is re-embedded.
+            if supersededVectorsReason == nil {
+                binding = embedder.identity.map { MemoryBindingCompatibility.binding(from: $0) }
+            }
+        }
+        try await session.commitFrameImport(
+            texts: texts,
+            hasVectors: additions.hasVectors,
+            memoryBinding: binding,
+            deletedFrameIds: deletedFrameIds
+        )
+        if let binding, !binding.isEmpty {
+            markMemoryBindingEnsured()
+        }
+    }
+
+    /// Internal only because of the file split.
+    func didCommitImport(_ additions: ImportAdditions) async {
         if additions.wroteTextOnly, case .loading = embedderLifecycle {
             embedderLifecycle = .loading(wroteTextOnly: true)
         }
@@ -107,12 +127,11 @@ extension MemoryOrchestrator {
                 )
             }
         }
-        lastWriteActivityAt = .now
-        return ids
     }
 
     /// Commits pending writes, then opens the store's frame import.
-    private func openFrameImport() async throws {
+    /// Internal only because of the file split.
+    func openFrameImport() async throws {
         for _ in 0..<Self.importOpenAttempts {
             try await flushSerialized()
             if try await wax.beginFrameImport() { return }
@@ -245,35 +264,50 @@ extension MemoryOrchestrator {
         }
 
         seen[key] = firstFrameId
-        guard !chunks.isEmpty else {
-            frames.append(ImportFrame(
-                content: content,
-                options: FrameMetaSubset(role: .document, metadata: docMeta),
-                searchText: nil,
-                embedsWithIdentity: false
-            ))
-            return firstFrameId
-        }
-        if config.enableVectorSearch, attached == nil {
+        frames += try documentFrames(
+            content: content,
+            chunks: chunks,
+            documentMetadata: docMeta,
+            callerMetadata: document.metadata,
+            firstFrameId: firstFrameId,
+            embedderIsAttached: attached != nil,
+            additions: &additions
+        )
+        return firstFrameId
+    }
+
+    /// The frames of one new document, numbered from `firstFrameId`: the document, and its
+    /// chunks when it has several. Internal only because of the file split.
+    func documentFrames(
+        content: Data,
+        chunks: [String],
+        documentMetadata: Metadata,
+        callerMetadata: [String: String],
+        kind: String? = nil,
+        timestampMs: Int64? = nil,
+        firstFrameId: UInt64,
+        embedderIsAttached: Bool,
+        additions: inout ImportAdditions
+    ) throws -> [ImportFrame] {
+        var options = FrameMetaSubset(kind: kind, role: .document, metadata: documentMetadata)
+        if !chunks.isEmpty, config.enableVectorSearch, !embedderIsAttached {
             if requiresEmbedderForSave {
                 throw WaxError.missingEmbedder
             }
             additions.wroteTextOnly = true
         }
         if chunks.count == 1 {
-            var options = FrameMetaSubset(role: .document, metadata: docMeta)
             options.searchText = chunks[0]
-            frames.append(ImportFrame(content: content, options: options, searchText: chunks[0], embedsWithIdentity: false))
-            return firstFrameId
         }
-
-        frames.append(ImportFrame(
+        var frames = [ImportFrame(
             content: content,
-            options: FrameMetaSubset(role: .document, metadata: docMeta),
-            searchText: nil,
-            embedsWithIdentity: false
-        ))
-        let sessionId = docMeta.entries["session_id"]
+            options: options,
+            searchText: options.searchText,
+            embedsWithIdentity: false,
+            timestampMs: timestampMs
+        )]
+        guard chunks.count > 1 else { return frames }
+        let sessionId = documentMetadata.entries["session_id"]
         for (index, chunk) in chunks.enumerated() {
             var options = FrameMetaSubset()
             options.role = .chunk
@@ -281,19 +315,26 @@ extension MemoryOrchestrator {
             options.chunkIndex = UInt32(index)
             options.chunkCount = UInt32(chunks.count)
             options.searchText = chunk
-            var chunkMeta = Metadata(document.metadata)
+            var chunkMeta = Metadata(callerMetadata)
             if let sessionId {
                 chunkMeta.entries["session_id"] = sessionId
             }
             options.metadata = chunkMeta
-            frames.append(ImportFrame(content: Data(chunk.utf8), options: options, searchText: chunk, embedsWithIdentity: true))
+            frames.append(ImportFrame(
+                content: Data(chunk.utf8),
+                options: options,
+                searchText: chunk,
+                embedsWithIdentity: true,
+                timestampMs: timestampMs
+            ))
         }
-        return firstFrameId
+        return frames
     }
 
     /// Embeds a window's searchable frames (and the stored documents it repairs), then
     /// writes the frames and vectors into the open import.
-    private func writeImportWindow(
+    /// Internal only because of the file split.
+    func writeImportWindow(
         _ frames: [ImportFrame],
         firstFrameId: UInt64,
         repairEmbeddings: [(frameId: UInt64, text: String)],
@@ -340,7 +381,11 @@ extension MemoryOrchestrator {
             }
             options.append(try WaxSession.mergeOptions(frame.options, identity: identity, embeddingCount: vector.count))
         }
-        let written = try await wax.importFrames(frames.map(\.content), options: options)
+        let written = try await wax.importFrames(
+            frames.map(\.content),
+            options: options,
+            timestampsMs: frames.map(\.timestampMs)
+        )
         guard written == (0..<frames.count).map({ firstFrameId + UInt64($0) }) else {
             throw WaxError.io("import wrote frames \(written.first.map(String.init) ?? "none")... but planned them from \(firstFrameId)")
         }

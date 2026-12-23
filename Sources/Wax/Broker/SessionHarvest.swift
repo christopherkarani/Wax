@@ -183,7 +183,7 @@ package enum SessionHarvest {
                     )
                     promoted.append(
                         Report.Promoted(
-                            memoryID: MemoryID.durable(frameID: written.frameId).wire,
+                            memoryID: BrokerMemoryID.durable(frameID: written.frameId).wire,
                             type: metadata[MemoryMetadataKeys.type] ?? storedType.rawValue,
                             preview: MemorySemantics.summarizeCandidate(document.text)
                         )

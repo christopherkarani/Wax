@@ -15,7 +15,7 @@ extension AgentBrokerService {
         let frameID = try await retirableDurableFrameID(command.memoryID, verb: "forget", allowSuperseded: true)
         let olderVersions = await supersededPredecessors(of: frameID)
         try await longTermMemory.delete(frameId: frameID)
-        let memoryID = MemoryID.durable(frameID: frameID).wire
+        let memoryID = BrokerMemoryID.durable(frameID: frameID).wire
         var display = "Forgot \(memoryID). It no longer appears in recall or search."
         var payload: [String: AgentBrokerValue] = [
             "status": .string("ok"),
@@ -27,7 +27,7 @@ extension AgentBrokerService {
         if !olderVersions.isEmpty {
             // Forgetting a correction does not reach what it corrected; say so,
             // so a caller removing leaked text knows the older copies remain.
-            let wires = olderVersions.map { MemoryID.durable(frameID: $0).wire }
+            let wires = olderVersions.map { BrokerMemoryID.durable(frameID: $0).wire }
             payload["superseded_versions"] = .array(wires.map(AgentBrokerValue.string))
             display += " It had superseded \(wires.joined(separator: ", ")), which "
                 + (wires.count == 1 ? "is" : "are")
@@ -56,7 +56,7 @@ extension AgentBrokerService {
         memory: MemoryOrchestrator
     ) async -> AgentBrokerValue {
         guard var object = rememberPayload.objectValue else { return rememberPayload }
-        let targetMemoryID = MemoryID.durable(frameID: targetFrameID).wire
+        let targetMemoryID = BrokerMemoryID.durable(frameID: targetFrameID).wire
         guard let rawNewFrameID = object["frame_id"]?.intValue, rawNewFrameID >= 0 else {
             object["supersede_error"] = .string("remember returned no frame_id; \(targetMemoryID) stays active")
             return .object(object)
@@ -92,7 +92,7 @@ extension AgentBrokerService {
     /// frame is refused unless `allowSuperseded` (forget), since superseding it
     /// again would change nothing.
     func retirableDurableFrameID(
-        _ memoryID: MemoryID,
+        _ memoryID: BrokerMemoryID,
         verb: String,
         allowSuperseded: Bool = false
     ) async throws -> UInt64 {
@@ -108,7 +108,7 @@ extension AgentBrokerService {
         } catch {
             throw BrokerValidationError.invalid("No durable memory found for memory_id \(memoryID.wire)")
         }
-        let wire = MemoryID.durable(frameID: meta.id).wire
+        let wire = BrokerMemoryID.durable(frameID: meta.id).wire
         guard meta.role == .document else {
             throw BrokerValidationError.invalid("memory_id \(wire) is not a memory document")
         }
@@ -117,7 +117,7 @@ extension AgentBrokerService {
         }
         if let supersededBy = meta.supersededBy, !allowSuperseded {
             throw BrokerValidationError.invalid(
-                "memory_id \(wire) is already retired: \(MemoryID.durable(frameID: supersededBy).wire) superseded it"
+                "memory_id \(wire) is already retired: \(BrokerMemoryID.durable(frameID: supersededBy).wire) superseded it"
             )
         }
         let metadata = meta.metadata?.entries ?? [:]

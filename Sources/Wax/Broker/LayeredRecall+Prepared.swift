@@ -26,7 +26,7 @@ extension LayeredRecall {
             var window: [Hit]
             var policyTop: [Hit]
             var stage: RerankStage
-            var texts: [MemoryID: String]
+            var texts: [BrokerMemoryID: String]
         }
 
         let state: State

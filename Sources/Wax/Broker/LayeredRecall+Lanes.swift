@@ -3,14 +3,14 @@ import WaxCore
 
 extension LayeredRecall {
     package static func hit(from item: RAGContext.Item, horizon: Horizon, sessionID: UUID) -> Hit {
-        hit(from: item, id: MemoryID.make(horizon: horizon, sessionID: sessionID, frameID: item.frameId))
+        hit(from: item, id: BrokerMemoryID.make(horizon: horizon, sessionID: sessionID, frameID: item.frameId))
     }
 
     package static func hit(from item: RAGContext.Item) -> Hit {
         hit(from: item, id: .durable(frameID: item.frameId))
     }
 
-    package static func hit(from item: RAGContext.Item, id: MemoryID) -> Hit {
+    package static func hit(from item: RAGContext.Item, id: BrokerMemoryID) -> Hit {
         // FTS5 snippet() wraps matched tokens in private-use markers
         // (FTS5SearchEngine.snippetOpenMarker/CloseMarker). Snippet-kind
         // text carries those markers; expanded/surrogate text is full-frame

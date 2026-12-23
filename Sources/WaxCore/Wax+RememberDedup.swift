@@ -1,5 +1,16 @@
 import Foundation
 
+package enum RememberDedup {
+    /// `metadata` without the entries that differ each time the same memory is saved. Two
+    /// documents with equal content are the same memory when these are equal.
+    package static func comparableMetadata(_ metadata: [String: String]) -> [String: String] {
+        var metadata = metadata
+        metadata.removeValue(forKey: "wax.created_at_ms")
+        metadata.removeValue(forKey: MemoryID.metadataKey)
+        return metadata
+    }
+}
+
 package struct RememberDedupEmbeddingIdentity: Equatable, Sendable {
     package var provider: String?
     package var model: String?
@@ -122,8 +133,7 @@ extension Wax {
             var examined: UInt64 = 0
             defer { rememberDedupFramesExamined &+= examined }
 
-            var requestedIdentity = metadata
-            requestedIdentity.removeValue(forKey: "wax.created_at_ms")
+            let requestedIdentity = RememberDedup.comparableMetadata(metadata)
 
             // Newest first, like a scan from the end of the frame list: the newest live
             // document with this content and metadata wins.
@@ -132,9 +142,7 @@ extension Wax {
                 guard let document = index.liveFrame(documentId, committedFrames: committedFrames),
                       let entries = document.metadata?.entries,
                       entries[RememberDedupIndex.contentHashKey] == contentHash else { continue }
-                var storedIdentity = entries
-                storedIdentity.removeValue(forKey: "wax.created_at_ms")
-                guard storedIdentity == requestedIdentity else { continue }
+                guard RememberDedup.comparableMetadata(entries) == requestedIdentity else { continue }
 
                 // Chunks are written after their document, so only newer frames count.
                 var coverage = ChunkCoverage()

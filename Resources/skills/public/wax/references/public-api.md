@@ -26,6 +26,53 @@ Source: `Sources/Wax/Memory.swift`
 - `public func close() async throws` — flushes, then closes.
 - `public func stats() async -> Memory.Stats`
 
+### Memories, facts and users
+
+Source: `Sources/Wax/Memory+Entries.swift`
+
+```swift
+import Wax
+
+let memory = try await Memory(at: url)
+
+// Keep what the person said.
+let said = try await memory.remember("We finally moved. I live in Utrecht now.")
+
+// Keep a fact, linked to their words. The same key replaces the old fact.
+let home = try await memory.learn(
+    "Lives in Utrecht",
+    key: "home city",
+    from: [.init(said, quote: "I live in Utrecht now")]
+)
+
+// Read, fix and delete.
+let facts = try await memory.facts()
+let entries = try await memory.entries(limit: 50)
+try await memory.correct(home, to: "Lives in Utrecht, near the station")
+try await memory.forget(home)
+
+// Another person in the same app.
+let ana = memory.user("ana")
+try await ana.remember("I'm allergic to nuts.")
+```
+
+- `@discardableResult public func remember(_ text: String, metadata: [String: String] = [:], keepOnDevice: Bool = false) async throws -> MemoryID` — saves text as `save` does and returns an ID that is the same on every device. Remembering the same text and metadata again returns the existing ID. `keepOnDevice` marks the memory, and every fact learned from it, as never to be synced.
+- `@discardableResult public func learn(_ fact: String, key: String? = nil, from sources: [Memory.Source] = [], since: Date? = nil) async throws -> MemoryID` — keeps a fact. One fact per key is current: a newer one closes the old one, and one older than the current fact is kept as outdated. Leave `key` out for facts that can be true together. `since` defaults to when the newest source was saved, or now. Throws `quoteNotFound` when a quote is not in its source.
+- `public func facts(key: String? = nil, includeOutdated: Bool = false) async throws -> [Memory.Fact]` — facts that are true now, oldest first. `includeOutdated` adds past facts and corrected versions.
+- `public func entries(limit: Int = 50, before: MemoryID? = nil) async throws -> [Memory.Entry]` — remembered and saved texts, newest first, without facts. Pass the last ID of a page as `before` for the next one.
+- `@discardableResult public func correct(_ id: MemoryID, to text: String) async throws -> MemoryID` — replaces the text of a memory or fact and returns the new version's ID. Older IDs of the entry keep working. The old version leaves search and lists; a corrected fact stays in `facts(includeOutdated: true)`.
+- `public func forget(_ id: MemoryID) async throws` — forgets a memory or fact with all its versions. Forgetting a memory also forgets facts that came from nothing else. Forgetting a fact also removes its quoted words from the memory they came from, or the whole memory when it was learned without a quote. Its bytes stay in the store file until the file is next compacted. Forgetting twice does nothing; an unknown ID throws `notFound`.
+- `public func forgetEverything() async throws` — forgets everything of this user and nobody else.
+- `public nonisolated func user(_ id: String) -> Memory` — one person's memory in an app that several people use. It finds and changes only that person's entries, through every call including `save` and `search`. A `Memory` without a user sees only entries saved without one. Both share one open store, so closing either closes it for both. An empty ID makes every call throw `emptyUserID`.
+
+Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if the app stops partway, the store is as it was before the call.
+
+- `public struct MemoryID: Hashable, Comparable, Codable, Sendable, LosslessStringConvertible` — wraps a `uuid: UUID`. New ones are UUID version 7. Entries saved by earlier Wax versions, or with `save`, get an ID calculated from their time, content and metadata, so nothing in an old store is rewritten. Frame IDs stay valid for existing code but mean something only inside one file.
+- `Memory.Entry`: `id`, `text`, `savedAt`, `metadata`, `isKeptOnDevice`.
+- `Memory.Fact`: `id`, `text`, `key`, `validFrom`, `validTo`, `learnedAt`, `sources`, `isCurrent`, `isCorrectedByPerson`, `isKeptOnDevice`.
+- `Memory.Source`: `init(_ id: MemoryID, quote: String? = nil)`, `id`, `quote`.
+- `Memory.EntryError`: `notFound(MemoryID)`, `emptyText`, `quoteNotFound(String, in: MemoryID)`, `emptyUserID`. Nothing was changed when one is thrown.
+
 ### Memory.Config
 
 `public struct Config: Sendable` with `enableTextSearch` (true), `enableVectorSearch` (true), `enableStructuredMemory` (false), `enableAccessStatsScoring` (true), `enableAsyncEnrichment` (false), `ingestConcurrency` (1), `ingestBatchSize` (32), `requireOnDeviceProviders` (true), `embedding` (`.automatic`), `reranking` (`.automatic`), `resolvesRelativeDates` (true), `fileProtection` (`.completeUntilFirstUserAuthentication`), `fileLocking` (`.automatic`); `public static let .default`. `enableAccessStatsScoring` applies a bounded rank offset from stored access stats. Search and recall are non-mutating; stats accrue from explicit get/promote (`memory_get` / `memory_promote`). Access stats persist as a system frame, not a user-visible content frame.
@@ -85,7 +132,7 @@ Source: `Sources/Wax/RAG/RAGContext.swift`
 - `RAGContext.Diagnostics`: closed retrieval record. Read computed `requestedMode: SearchMode`, `effectiveMode: SearchMode`, `queryEmbeddingState: QueryEmbeddingState`. There is no public memberwise init that accepts an arbitrary requested×effective×state triple — hybrid/vector **effective** retrieval always implies `queryEmbeddingState == .available`. `Memory.search` produces this value. Use `SearchMode.diagnosticsSummary` (or `String(describing:)`) for the historical wire/docs strings (`"text"`, `"vector"`, `"hybrid(alpha=…)"`). MCP JSON keys stay those strings via `diagnosticsSummary` / `QueryEmbeddingState.rawValue`.
 - `RAGContext.Diagnostics.inferredTimeRange: Memory.TimeRange?` — the save-time window Wax inferred from the query and applied (see `SearchOptions.inferTimeRange`). `nil` when nothing was inferred, inference is off, or the caller passed `timeRange`.
 - `RAGContext.QueryEmbeddingState`: `.notRequested`, `.available`, `.timeout`, `.circuitOpen`, `.noEmbedder`, `.vectorDisabled`, `.failed`, `.vectorsRebuilding` (stored vectors come from a superseded model revision and are being re-embedded; the text lane was used, and vector-only search throws `WaxError.vectorsRebuilding` until it finishes).
-- `RAGContext.Item`: `kind` (`.snippet`/`.expanded`/`.surrogate`), `frameId`, `score`, `sources` (`.text`/`.vector`/`.timeline`/`.structured`/`.unknown`), `text`, `metadata`, `explanations`.
+- `RAGContext.Item`: `kind` (`.snippet`/`.expanded`/`.surrogate`), `frameId`, `score`, `sources` (`.text`/`.vector`/`.timeline`/`.structured`/`.unknown`), `text`, `metadata`, `explanations`, `memoryID: MemoryID?` (pass it to `correct` or `forget`; `Memory.search` always sets it).
   - `score` is the rank key used to order hits. It is not a probability. Hybrid fusion may scale fused ranks to `0...1`; intent or semantic rerank may then write an unbounded composite onto the same field.
 
 ### Memory.Stats
@@ -219,4 +266,4 @@ The following are `package`-access internals. They are used by Wax's own CLI/MCP
 - `WaxSession`, `Wax` actor, `SearchRequest`, `SearchResponse`, `FrameFilter`, structured-memory types (`EntityKey`, facts)
 - `MiniLMEmbedder` (use `BuiltInEmbeddings.make(.miniLM)` or `Memory.Config.embedding = .builtIn(.miniLM)` instead)
 
-Structured memory (entities/facts) stays MCP/broker-facing, not a public Swift CRUD API.
+The MCP server's entity and fact graph (`entity_upsert`, `fact_assert`, `facts_query`) is a separate feature and stays MCP/broker-facing. Swift apps keep facts with `Memory.learn`.

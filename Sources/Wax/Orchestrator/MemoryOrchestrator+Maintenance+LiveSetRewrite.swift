@@ -392,14 +392,9 @@ package extension MemoryOrchestrator {
                 throw WaxError.io("rewriteLiveSet destination changed before promotion")
             }
             let backupName = ".\(destinationURL.lastPathComponent)-previous-\(UUID().uuidString)"
-            _ = try fileManager.replaceItemAt(
-                destinationURL,
-                withItemAt: stagingURL,
-                backupItemName: backupName,
-                // Retain the prior live set until finalization has verified
-                // the published inode; rollback relies on this copy.
-                options: [.withoutDeletingBackupItem]
-            )
+            // Retain the prior live set until finalization has verified
+            // the published inode; rollback relies on this copy.
+            try FileReplacement.replaceItem(at: destinationURL, with: stagingURL, backupName: backupName)
             // Persist the rename itself; fsync of the store file does not cover its name.
             // Best effort: the rename already happened, so throwing here would send the
             // caller down the not-promoted path with the files already swapped.
@@ -653,14 +648,9 @@ package extension MemoryOrchestrator {
         }
 
         let backupName = "\(sourceURL.lastPathComponent).pre-liveset-\(UUID().uuidString)"
-        _ = try fileManager.replaceItemAt(
-            sourceURL,
-            withItemAt: candidateURL,
-            backupItemName: backupName,
-            // Keep the prior live store until finalization verifies the
-            // published candidate; rollback relies on this copy.
-            options: [.withoutDeletingBackupItem]
-        )
+        // Keep the prior live store until finalization verifies the
+        // published candidate; rollback relies on this copy.
+        try FileReplacement.replaceItem(at: sourceURL, with: candidateURL, backupName: backupName)
 
         let backupURL = sourceURL.deletingLastPathComponent().appendingPathComponent(backupName)
         let promotion = RewritePromotion(
