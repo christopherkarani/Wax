@@ -30,7 +30,10 @@ struct ConversationView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 TextField("Say something", text: $draft)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color(.secondarySystemBackground), in: .capsule)
                     .onSubmit(send)
                     .disabled(companion.isAnswering)
                     .padding()
@@ -49,13 +52,21 @@ struct ConversationView: View {
 
 private struct MemoriesSheet: View {
     @State private var memory: Memory?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            if let memory {
-                MemoryScreen(memory)
-            } else {
-                ProgressView()
+            Group {
+                if let memory {
+                    MemoryScreen(memory)
+                } else {
+                    ProgressView()
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
         .task { memory = try? await AppMemory.shared.value }

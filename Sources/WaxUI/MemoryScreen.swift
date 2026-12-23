@@ -30,7 +30,7 @@ public struct MemoryScreen: View {
                 Section("Facts") { rows(model.facts) }
             }
             if !model.entries.isEmpty {
-                Section("Memories") {
+                Section {
                     rows(model.entries)
                     if model.hasMoreEntries {
                         ProgressView()
@@ -38,6 +38,9 @@ public struct MemoryScreen: View {
                             .id(model.entries.last?.id)
                             .task { await model.loadMoreEntries() }
                     }
+                } header: {
+                    // On its own, the list is already named by the screen's title.
+                    if !model.facts.isEmpty { Text("Memories") }
                 }
             }
             if !model.isEmpty {
@@ -131,6 +134,7 @@ private struct MemoryEditor: View {
     let model: MemoryScreenModel
     @State private var text: String
     @State private var isSaving = false
+    @FocusState private var isEditingText: Bool
     @Environment(\.dismiss) private var dismiss
 
     init(item: MemoryScreenModel.Item, model: MemoryScreenModel) {
@@ -148,6 +152,8 @@ private struct MemoryEditor: View {
             Form {
                 TextField("Memory", text: $text, axis: .vertical)
                     .labelsHidden()
+                    .focused($isEditingText)
+                    .onAppear { isEditingText = true }
             }
             .navigationTitle("Edit Memory")
             #if os(iOS)

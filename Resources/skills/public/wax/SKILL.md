@@ -83,13 +83,21 @@ import WaxUI
 
 struct MemoriesSheet: View {
     @State private var memory: Memory?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            if let memory {
-                MemoryScreen(memory)
-            } else {
-                ProgressView()
+            Group {
+                if let memory {
+                    MemoryScreen(memory)
+                } else {
+                    ProgressView()
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
         .task { memory = try? await AppMemory.shared.value }

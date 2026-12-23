@@ -48,9 +48,7 @@ final class Companion {
 
     private func answer(_ message: String, knowing memories: [String]) async -> String {
         guard case .available = SystemLanguageModel.default.availability else {
-            return memories.isEmpty
-                ? "I'll remember that. Turn on Apple Intelligence and I can answer too."
-                : "You told me: " + memories.joined(separator: " ")
+            return answerWithoutModel(memories, otherwise: "I'll remember that. Turn on Apple Intelligence and I can answer too.")
         }
         // A new session each time: a deleted memory can't linger in an old transcript.
         let session = LanguageModelSession {
@@ -63,7 +61,12 @@ final class Companion {
         do {
             return try await session.respond(to: message).content
         } catch {
-            return "I couldn't answer that: \(error.localizedDescription)"
+            print("Answering failed: \(error)")
+            return answerWithoutModel(memories, otherwise: "I can't answer that right now, but I'll remember it.")
         }
+    }
+
+    private func answerWithoutModel(_ memories: [String], otherwise reply: String) -> String {
+        memories.isEmpty ? reply : "You told me: " + memories.joined(separator: " ")
     }
 }
