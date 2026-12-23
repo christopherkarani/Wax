@@ -218,8 +218,8 @@ extension FactWindow {
 }
 
 extension MemoryOrchestrator {
-    /// Names the app whose claim an entry repeats.
-    private static let sharedFromKey = "wax.shared_from"
+    /// On entries that repeat, or may repeat, what another app claimed.
+    static let sharedFromKey = "wax.shared_from"
 
     /// Live memories saved after `place`, in the order they were saved, for every user.
     func memoriesToRead(

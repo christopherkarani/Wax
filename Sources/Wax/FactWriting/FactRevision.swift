@@ -57,10 +57,11 @@ extension MemoryOrchestrator {
             uniquingKeysWith: { first, _ in first }
         )
         var seen: Set<MemoryID> = []
-        return hits.compactMap { ids[$0.frameId] }
+        let similar = hits.compactMap { ids[$0.frameId] }
             .filter { seen.insert($0).inserted }
             .compactMap { current[$0] }
-            .prefix(limit)
-            .map { $0 }
+        // A new fact may take over the words of an old one, so not those of another app.
+        let frames = await wax.frameMetasIncludingPending(frameIds: similar.map(\.frameId))
+        return Array(similar.filter { frames[$0.frameId]?.entry(Self.sharedFromKey) == nil }.prefix(limit))
     }
 }
