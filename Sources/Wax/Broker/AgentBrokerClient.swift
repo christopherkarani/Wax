@@ -357,7 +357,7 @@ package enum AgentBrokerClient {
         timeoutSeconds: TimeInterval,
         onBrokerLaunched: (@Sendable (pid_t) -> Void)?
     ) async throws -> Bool {
-        #if os(iOS) || os(tvOS) || os(watchOS)
+        #if !(os(macOS) || os(Linux))
         throw BrokerClientError("Starting a broker process is not supported on this platform.")
         #else
         guard FileManager.default.isExecutableFile(atPath: configuration.brokerExecutablePath) else {
@@ -516,6 +516,7 @@ package enum AgentBrokerClient {
         return message
     }
 
+    #if os(macOS) || os(Linux)
     /// Returns only after the launched broker has exited, so a cancelled or failed
     /// start never hands control back while the child still holds the socket or store.
     ///
@@ -551,6 +552,7 @@ package enum AgentBrokerClient {
         }
         return !process.isRunning
     }
+    #endif
 
     /// Sends `shutdown` when the socket exists. Returns false when there is no socket.
     private static func requestShutdown(configuration: AgentBrokerConfiguration) throws -> Bool {
@@ -728,12 +730,17 @@ package enum AgentBrokerClient {
     }
 
     private static func isWaxCLIProcess(pid: pid_t) -> Bool {
+        // `proc_pidpath` is not public API off macOS, and no broker runs there.
+        #if os(macOS)
         var buffer = [CChar](repeating: 0, count: 4096)
         let count = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard count > 0 else { return false }
         let path = String(decoding: buffer.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
         let name = URL(fileURLWithPath: path).lastPathComponent
         return name == "wax-cli"
+        #else
+        return false
+        #endif
     }
     #endif
 
