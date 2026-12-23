@@ -254,18 +254,13 @@ func iosDocsSnippetsAreCompleteFunctionsNotBareTopLevelAwait() throws {
 }
 
 @Test
-func iosDocsPinMainNotBrokenRelease024() throws {
+func iosDocsPinCurrentRelease() throws {
     let gettingStarted = try String(
         contentsOf: DocumentationPaths.websiteDocs.appendingPathComponent("ios/getting-started.md"),
         encoding: .utf8
     )
-    #expect(gettingStarted.contains("branch: \"main\""))
-    #expect(!gettingStarted.contains("from: \"0.1.24\""))
-    let warnsThatOldTagIsPackageScoped =
-        gettingStarted.contains("package-only")
-        || gettingStarted.contains("`package`-only")
-        || gettingStarted.contains("`package`-internal")
-    #expect(!gettingStarted.contains("0.1.24") || warnsThatOldTagIsPackageScoped)
+    #expect(gettingStarted.contains("from: \"\(WaxReleaseInfo.version)\""))
+    #expect(!gettingStarted.contains("branch: \"main\""))
 
     let fm = try String(
         contentsOf: DocumentationPaths.websiteDocs.appendingPathComponent("ios/foundation-models.md"),

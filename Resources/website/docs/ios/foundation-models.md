@@ -6,7 +6,7 @@ sidebar_label: "Foundation Models"
 
 Apple's Foundation Models give you on-device generation (`LanguageModelSession`, tools, `@Generable`). They do not keep a durable store across launches. Wax is that store: one `.wax` file plus adapters that inject recalled text, register memory tools, and optionally write turns back.
 
-Requires **iOS 26 / iPadOS 26** (and Apple Intelligence where the model is available). Use a package checkout of **`main`** (see [Get started](./getting-started)); tag `0.1.24` keeps these adapters `package`-internal.
+Requires **iOS 26 / iPadOS 26** (and Apple Intelligence where the model is available). Add the package first (see [Get started](./getting-started)).
 
 Guard production code with `#if canImport(FoundationModels)` and availability checks. On a device without Apple Intelligence, `respond` will fail even if the code compiles — check availability first.
 

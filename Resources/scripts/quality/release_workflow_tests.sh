@@ -126,6 +126,18 @@ end
 # A failed npm publish must not push a Homebrew formula for a version npm never shipped.
 abort "homebrew must depend on publish" unless needs.("homebrew").include?("publish")
 
+# SwiftPM ignores waxmcp-v* tags: every release must also get a plain semver tag,
+# checked as an iOS dependency first, and not held back by a failed npm publish.
+swiftpm = jobs["swiftpm-tag"] or abort "release workflow must tag the Swift package"
+abort "swiftpm-tag must depend on gates only" unless needs.("swiftpm-tag") == ["gates"]
+abort "swiftpm-tag needs contents: write" unless swiftpm.dig("permissions", "contents") == "write"
+swiftpm_runs = swiftpm.fetch("steps").map { |step| step["run"].to_s }
+check_idx = swiftpm_runs.find_index { |run| run.include?("swiftpm_consumer_check.sh") }
+tag_idx = swiftpm_runs.find_index { |run| run.include?("refs/tags/${VERSION}") }
+unless check_idx && tag_idx && check_idx < tag_idx
+  abort "swiftpm-tag must run swiftpm_consumer_check.sh before tagging"
+end
+
 publish = jobs.fetch("publish")
 unless publish.dig("permissions", "id-token") == "write"
   abort "publish job needs id-token: write for npm provenance"

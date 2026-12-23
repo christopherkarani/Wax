@@ -8,13 +8,13 @@ Wax stores durable text (and embeddings) in a single `.wax` file. The public ent
 
 ## Add the Dependency
 
-In Xcode: **File → Add Package Dependencies…** → `https://github.com/christopherkarani/Wax.git` → Dependency Rule **Branch** `main` → add the **Wax** product.
+In Xcode: **File → Add Package Dependencies…** → `https://github.com/christopherkarani/Wax.git` → keep the default rule, **Up to Next Major Version** → add the **Wax** product.
 
 Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", branch: "main"),
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54"),
 ]
 ```
 
@@ -26,8 +26,6 @@ dependencies: [
 ```
 
 Wax builds for iOS 17 / macOS 14 and later. Built-in MiniLM needs iOS 18 / macOS 15 and the default `MiniLMEmbeddings` trait. Foundation Models adapters need iOS 26 / macOS 26.
-
-> Note: Until the next tagged release that publishes the public Foundation Models adapters, `Config.embedding`, and `stats()`, paste samples should track `main`. Tag `0.1.24` still keeps Foundation Models types package-internal.
 
 ## Create a Memory Store
 
