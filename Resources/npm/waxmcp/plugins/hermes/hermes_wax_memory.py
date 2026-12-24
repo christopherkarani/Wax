@@ -30,6 +30,7 @@ if __package__:
         WAX_MEMORY_TYPES,
     )
     from .wax_memory_lifecycle import WaxProviderLifecycle
+    from .wax_memory_privacy import scrub
 else:
     from wax_memory_schemas import (
         CORE_TOOL_NAMES,
@@ -40,6 +41,7 @@ else:
         WAX_MEMORY_TYPES,
     )
     from wax_memory_lifecycle import WaxProviderLifecycle
+    from wax_memory_privacy import scrub
 
 logger = logging.getLogger(__name__)
 
@@ -866,13 +868,16 @@ class WaxMemoryProvider(MemoryProvider):
             return
         if is_trivial_prompt(user_content) or _is_internal_gateway_turn(user_content):
             return
+        user_text, assistant_text = scrub(user_content).strip(), scrub(assistant_content).strip()
+        if not user_text or not assistant_text:
+            return
         wax_session_id = self._admitted_session()
         with self._lifecycle_lock:
             if not self._lifecycle.is_admitted(wax_session_id):
                 return
             arguments = self._tool_args_for_session(
                 {
-                    "content": f"User: {user_content[:500]}\nAssistant: {assistant_content[:500]}",
+                    "content": f"User: {user_text[:500]}\nAssistant: {assistant_text[:500]}",
                     "memory_type": "note",
                     "durability": "working",
                     "metadata": {"source": "hermes_sync_turn", "platform": self._platform},
@@ -990,6 +995,7 @@ class WaxMemoryProvider(MemoryProvider):
         return ""
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
+        task, result = scrub(task).strip(), scrub(result).strip()
         if not task or not result:
             return
         wax_session_id = self._admitted_session()
@@ -1018,6 +1024,7 @@ class WaxMemoryProvider(MemoryProvider):
         content: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        content = scrub(content).strip()
         if action not in {"add", "replace"} or not content:
             return
         memory_type = "user_preference" if target == "user" else "note"

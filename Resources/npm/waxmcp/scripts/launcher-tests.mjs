@@ -106,6 +106,7 @@ test("install stages and idempotently upgrades the complete runtime", () => {
     assert.equal(fs.existsSync(path.join(installRoot, "skills", "wax-mcp", "SKILL.md")), true);
     assert.equal(fs.existsSync(path.join(installRoot, "plugins", "hermes", "hermes_wax_memory.py")), true);
     assert.equal(fs.existsSync(path.join(installRoot, "plugins", "hermes", "wax_memory_lifecycle.py")), true);
+    assert.equal(fs.existsSync(path.join(installRoot, "plugins", "hermes", "wax_memory_privacy.py")), true);
     assert.match(fs.readFileSync(httpLauncher, "utf8"), /--transport http/);
     assert.equal((fs.statSync(httpLauncher).mode & 0o111) !== 0, true);
     assert.equal(JSON.parse(fs.readFileSync(path.join(installRoot, "install.json"))).version, packageVersion);
