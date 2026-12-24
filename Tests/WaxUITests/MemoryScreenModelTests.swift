@@ -93,7 +93,7 @@ struct MemoryScreenModelTests {
         }
         try await memory.remember("I live in Utrecht.")
         let limit = 3
-        let results = try await memory.search("Utrecht") { $0.topK = limit }
+        let results = try await memory.recall("Utrecht") { $0.limit = limit }
         #expect(results.items.map(\.text) == ["I live in Utrecht."])
         try await memory.close()
     }

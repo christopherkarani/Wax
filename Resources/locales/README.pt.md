@@ -126,10 +126,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. Guardar uma memória
-try await memory.save("O utilizador está a construir um rastreador de hábitos em SwiftUI.")
+try await memory.remember("O utilizador está a construir um rastreador de hábitos em SwiftUI.")
 
 // 3. Pesquisar com recuperação híbrida (texto + vetor)
-let results = try await memory.search("O que é que o utilizador está a construir?")
+let results = try await memory.recall("O que é que o utilizador está a construir?")
 
 if let best = results.items.first {
     print("Encontrado: \(best.text)")
@@ -156,8 +156,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("O utilizador está a construir um rastreador de hábitos em SwiftUI.")
-                    let context = try await memory.search("O que é que o utilizador está a construir?")
+                    try await memory.remember("O utilizador está a construir um rastreador de hábitos em SwiftUI.")
+                    let context = try await memory.recall("O que é que o utilizador está a construir?")
 
                     result = context.items.first?.text ?? "Nada encontrado"
                     try await memory.close()
@@ -183,9 +183,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("O utilizador está a construir um rastreador de hábitos em SwiftUI.")
+        try await memory.remember("O utilizador está a construir um rastreador de hábitos em SwiftUI.")
 
-        let results = try await memory.search("O que é que o utilizador está a construir?")
+        let results = try await memory.recall("O que é que o utilizador está a construir?")
         if let best = results.items.first {
             print("Encontrado: \(best.text)")
         }

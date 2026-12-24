@@ -31,16 +31,16 @@ func memoryDefaultInitAutoWiresBuiltInEmbedderAndRetrievesParaphrase() async thr
         )
         #expect(stats.vectorSearchEnabled)
 
-        try await memory.save(semanticGateTarget)
+        try await memory.remember(semanticGateTarget)
         for distractor in semanticGateDistractors {
-            try await memory.save(distractor)
+            try await memory.remember(distractor)
         }
         try await memory.flush()
 
         // Paraphrase query: shares no content tokens with the target sentence.
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "What does the person like to drink?",
-            options: .init(topK: 1, mode: .vectorOnly)
+            options: .init(limit: 1, mode: .vectorOnly)
         )
 
         #expect(results.items.first?.text.contains("oolong tea") == true)
@@ -59,15 +59,15 @@ func memoryBuiltInE5HybridSearchRunsVectorLaneForParaphrase() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.embedding = .builtIn(.e5) }
 
-        try await memory.save(semanticGateTarget)
+        try await memory.remember(semanticGateTarget)
         for distractor in semanticGateDistractors {
-            try await memory.save(distractor)
+            try await memory.remember(distractor)
         }
         try await memory.flush()
 
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "Which drink does the person prefer?",
-            options: .init(topK: 3, mode: .hybrid())
+            options: .init(limit: 3, mode: .hybrid())
         )
 
         let top = try #require(results.items.first)

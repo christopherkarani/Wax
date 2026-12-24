@@ -60,14 +60,14 @@ private func memoryConfig(_ embedder: any EmbeddingProvider) -> Memory.Config {
 
 private func seed(_ url: URL, with embedder: any EmbeddingProvider) async throws {
     let memory = try await Memory(at: url, config: memoryConfig(embedder))
-    try await memory.save(bulkyText)
-    try await memory.save(alignedText)
+    try await memory.remember(bulkyText)
+    try await memory.remember(alignedText)
     try await memory.flush()
     try await memory.close()
 }
 
 private func vectorRanking(_ memory: Memory) async throws -> [String] {
-    let results = try await memory.search(probeQuery, options: .init(topK: 2, mode: .vectorOnly))
+    let results = try await memory.recall(probeQuery, options: .init(limit: 2, mode: .vectorOnly))
     #expect(results.diagnostics?.effectiveMode == .vectorOnly)
     return results.items.map(\.text)
 }
@@ -83,8 +83,8 @@ private func expectSimilarityMismatch(_ error: any Error, sourceLocation: Source
 func dotProductEmbedderRanksByInnerProductNotCosine() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: memoryConfig(KeyedEmbedder(similarity: .dotProduct)))
-        try await memory.save(bulkyText)
-        try await memory.save(alignedText)
+        try await memory.remember(bulkyText)
+        try await memory.remember(alignedText)
 
         #expect(try await vectorRanking(memory) == [bulkyText, alignedText])
         try await memory.flush()
@@ -98,7 +98,7 @@ func dotProductScoresAreRawInnerProducts() async throws {
     try await TempFiles.withTempFile { url in
         try await seed(url, with: KeyedEmbedder(similarity: .dotProduct))
         let memory = try await Memory(at: url, config: memoryConfig(KeyedEmbedder(similarity: .dotProduct)))
-        let results = try await memory.search(probeQuery, options: .init(topK: 2, mode: .vectorOnly))
+        let results = try await memory.recall(probeQuery, options: .init(limit: 2, mode: .vectorOnly))
         let scores = Dictionary(uniqueKeysWithValues: results.items.map { ($0.text, $0.score) })
         // Inner products are 10 and 1; cosine would cap both at 1.
         #expect((scores[bulkyText] ?? 0) > 1.5)
@@ -115,8 +115,8 @@ func embeddingProviderSimilarityDefaultsToCosine() {
 func undeclaredSimilarityStillRanksByCosine() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: memoryConfig(UndeclaredSimilarityEmbedder()))
-        try await memory.save(bulkyText)
-        try await memory.save(alignedText)
+        try await memory.remember(bulkyText)
+        try await memory.remember(alignedText)
         try await memory.flush()
         #expect(try await vectorRanking(memory) == [alignedText, bulkyText])
         try await memory.close()
@@ -128,8 +128,8 @@ func dotProductWithNormalizeRanksLikeCosine() async throws {
     try await TempFiles.withTempFile { url in
         let embedder = KeyedEmbedder(similarity: .dotProduct, normalize: true)
         let memory = try await Memory(at: url, config: memoryConfig(embedder))
-        try await memory.save(bulkyText)
-        try await memory.save(alignedText)
+        try await memory.remember(bulkyText)
+        try await memory.remember(alignedText)
         try await memory.flush()
         #expect(try await vectorRanking(memory) == [alignedText, bulkyText])
         try await memory.close()
@@ -154,8 +154,8 @@ func dotProductRanksByInnerProductOnEachEngine(preference: VectorEnginePreferenc
             let orchestrator = try await MemoryOrchestrator(at: url, config: config, embedder: embedder)
             let memory = Memory(orchestrator: orchestrator)
             if !reopen {
-                try await memory.save(bulkyText)
-                try await memory.save(alignedText)
+                try await memory.remember(bulkyText)
+                try await memory.remember(alignedText)
             }
             #expect(try await vectorRanking(memory) == [bulkyText, alignedText], "reopen \(reopen)")
             try await memory.flush()
@@ -243,7 +243,7 @@ func lateAttachWithDifferentSimilarityMarksEmbedderUnavailable() async throws {
             return
         }
         #expect(reason.contains("vector similarity mismatch"), "\(reason)")
-        let text = try await memory.search(probeQuery, options: .init(topK: 2, mode: .textOnly))
+        let text = try await memory.recall(probeQuery, options: .init(limit: 2, mode: .textOnly))
         #expect(text.diagnostics?.effectiveMode == .textOnly)
         try await memory.close()
     }
@@ -264,8 +264,8 @@ func lateAttachOnEmptyStoreUsesProviderSimilarity() async throws {
         }
         await gate.open()
         _ = try await waitForEmbedderSettled(memory)
-        try await memory.save(bulkyText)
-        try await memory.save(alignedText)
+        try await memory.remember(bulkyText)
+        try await memory.remember(alignedText)
         try await memory.flush()
         #expect(try await vectorRanking(memory) == [bulkyText, alignedText])
         try await memory.close()

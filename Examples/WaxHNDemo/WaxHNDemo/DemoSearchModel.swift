@@ -178,10 +178,10 @@ final class DemoSearchModel {
 
     private func searchText(_ query: String, retrieval: Memory.RetrievalMode) async throws -> [RAGContext.Item] {
         let memory = try await openTextStore()
-        var options = Memory.SearchOptions.default
-        options.topK = 8
+        var options = Memory.RecallOptions.default
+        options.limit = 8
         options.mode = retrieval
-        return try await memory.search(query, options: options).items
+        return try await memory.recall(query, options: options).items
     }
 
     private func openTextStore() async throws -> Memory {

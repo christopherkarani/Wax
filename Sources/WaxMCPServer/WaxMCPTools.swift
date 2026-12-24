@@ -711,7 +711,7 @@ private extension WaxMCPTools {
     ) {
         guard arguments["cwd"] == nil else { return }
         let canonical = BrokerCommandCatalog.canonicalCommand(for: name) ?? name
-        guard ["remember", "recall", "memory_append", "session_open", "session_start"].contains(canonical) else {
+        guard ["remember", "recall", "correct", "memory_append", "session_open", "session_start"].contains(canonical) else {
             return
         }
         if let cwd = sessionHint?.connectionContext()?.advertisedCWD
@@ -896,7 +896,7 @@ private extension WaxMCPTools {
 }
 
 extension WaxMCPTools {
-    /// Stamps the writer host (`wax.host`) on remember from the MCP client's
+    /// Stamps the writer host (`wax.host`) on remember and correct from the MCP client's
     /// initialize `clientInfo.name`. An explicit `host` argument wins.
     static func injectClientHostIfNeeded(
         name: String,
@@ -905,7 +905,7 @@ extension WaxMCPTools {
     ) {
         guard arguments["host"] == nil else { return }
         let canonical = BrokerCommandCatalog.canonicalCommand(for: name) ?? name
-        guard canonical == "remember" else { return }
+        guard ["remember", "correct"].contains(canonical) else { return }
         if let label = MemoryHostLabel.normalize(clientName(sessionHint: sessionHint)) {
             arguments["host"] = .string(label)
         }
@@ -1004,7 +1004,7 @@ extension WaxMCPTools {
     ) -> CallTool.Result {
         var presented = payload
         let canonical = BrokerCommandCatalog.canonicalCommand(for: name) ?? name
-        if canonical == "remember", verbosity != .verbose, let object = presented.objectValue {
+        if ["remember", "correct"].contains(canonical), verbosity != .verbose, let object = presented.objectValue {
             presented = .object(RememberAssembly.slimCompactRememberPayload(object))
         }
         if name == "compact_context", verbosity != .verbose, var object = payload.objectValue {

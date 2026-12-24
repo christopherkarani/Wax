@@ -12,6 +12,7 @@ func toolsListContainsExpectedTools() {
     let expected: Set<String> = [
         "remember",
         "recall",
+        "correct",
         "forget",
         "stats",
     ]
@@ -24,6 +25,7 @@ func toolsListContainsExpectedTools() {
     #expect(MCPToolProfile.dailyNames == [
         "remember",
         "recall",
+        "correct",
         "forget",
         "stats",
     ])
@@ -46,7 +48,7 @@ func toolsListContainsExpectedTools() {
         ToolSchemas.tools(structuredMemoryEnabled: true, profile: .legacy).map(\.name)
             == MCPToolProfile.legacyNames
     )
-    #expect(names.count == 4)
+    #expect(names.count == 5)
     #expect(!names.contains("session_open"))
     #expect(!names.contains("memory_get"))
     #expect(!names.contains("memory_append"))
@@ -119,6 +121,7 @@ func toolsListFullProfileContainsAliases() {
     #expect(names.contains("fact_retract"))
     #expect(names.contains("facts_query"))
     #expect(names.contains("entity_resolve"))
+    #expect(names.contains("correct"))
     #expect(names.contains("forget"))
     #expect(names.count == ToolSchemas.allPublishedTools.count)
 }
@@ -209,7 +212,7 @@ func coreToolDescriptionsIncludeOperatorHints() {
     #expect(tools["session_open"]?.localizedCaseInsensitiveContains("one-shot") == true
             || tools["session_open"]?.localizedCaseInsensitiveContains("one call") == true)
     #expect(tools["session_open"]?.contains("handoff_latest then") != true)
-    #expect(tools["remember"]?.contains("session_id") == true)
+    #expect(tools["remember"]?.contains("memory_type") == true)
     if tools["remember"]?.contains("session_open") == true {
         Issue.record("remember description still mentions session_open: \(tools["remember"] ?? "")")
     }
@@ -217,12 +220,10 @@ func coreToolDescriptionsIncludeOperatorHints() {
     if tools["recall"]?.contains("session_open") == true {
         Issue.record("recall description still mentions session_open: \(tools["recall"] ?? "")")
     }
-    #expect(tools["recall"]?.contains("Omit mode unless you need an override") == true)
     #expect(tools["recall"]?.contains("Default scope is the current project") == true)
     #expect(tools["recall"]?.contains("scope=global") == true)
     #expect(tools["search"]?.contains("Omit mode unless you need an override") == true)
     #expect(tools["search"]?.contains("Prefer mode hybrid") != true)
-    #expect(tools["recall"]?.localizedCaseInsensitiveContains("optional session_id") == true)
     #expect(tools["recall"]?.localizedCaseInsensitiveContains("required uuid") != true)
     #expect(tools["remember"]?.localizedCaseInsensitiveContains("required uuid") != true)
     #expect(tools["session_open"]?.localizedCaseInsensitiveContains("required uuid") != true)
@@ -320,6 +321,7 @@ func toolSchemaRegression() {
         ("fact_retract", ToolSchemas.waxFactRetract, true),
         ("facts_query", ToolSchemas.waxFactsQuery, false),
         ("entity_resolve", ToolSchemas.waxEntityResolve, true),
+        ("correct", ToolSchemas.waxCorrect, true),
         ("forget", ToolSchemas.waxForget, true),
     ]
     for (toolName, schema, requiresNonEmptyFields) in schemas {

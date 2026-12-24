@@ -4,7 +4,7 @@ Understand the token-budget-aware context assembly with surrogate tiers and inte
 
 ## Status
 
-`FastRAGContextBuilder` and `FastRAGConfig` are package-only implementation details, not public API. Application code assembles context through ``Memory/search(_:options:)``, which runs this pipeline internally and returns a public ``RAGContext``. Use this article as internal implementation documentation for Wax contributors.
+`FastRAGContextBuilder` and `FastRAGConfig` are package-only implementation details, not public API. Application code assembles context through ``Memory/recall(_:options:)``, which runs this pipeline internally and returns a public ``RAGContext``. Use this article as internal implementation documentation for Wax contributors.
 
 ## Overview
 
@@ -85,7 +85,7 @@ For certain query intents (location, date, ownership), snippets may be expanded 
 
 ## Configuration
 
-Apps set the per-search token budget with `Memory.SearchOptions.maxContextTokens`.
+Apps set the per-search token budget with `Memory.RecallOptions.maxContextTokens`.
 
 `FastRAGConfig` (package-only) controls all pipeline parameters:
 

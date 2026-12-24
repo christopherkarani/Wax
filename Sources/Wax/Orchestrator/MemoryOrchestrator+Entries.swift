@@ -23,7 +23,7 @@ extension MemoryOrchestrator {
         return frame
     }
 
-    func entryFrame(_ id: MemoryID) async -> FrameMeta? {
+    package func entryFrame(_ id: MemoryID) async -> FrameMeta? {
         let index = await currentEntryIndex()
         var frameId = index.storedFrameId(of: id)
         if frameId == nil, !index.framesWithoutStoredID.isEmpty {
@@ -48,8 +48,14 @@ extension MemoryOrchestrator {
 
     /// The IDs of the entries that `frameIds` are, or are parts of.
     package func memoryIDs(ofFrames frameIds: [UInt64]) async -> [UInt64: MemoryID] {
+        await rootFrames(ofFrames: frameIds).mapValues { MemoryID(document: $0) }
+    }
+
+    /// The document that each of `frameIds` is, or is a part of, found through `parentId`.
+    /// Frames that are not in the store are left out.
+    package func rootFrames(ofFrames frameIds: [UInt64]) async -> [UInt64: FrameMeta] {
         var roots = Dictionary(frameIds.map { ($0, $0) }, uniquingKeysWith: { first, _ in first })
-        var found: [UInt64: MemoryID] = [:]
+        var found: [UInt64: FrameMeta] = [:]
         while !roots.isEmpty {
             let frames = await wax.frameMetasIncludingPending(frameIds: Array(Set(roots.values)))
             var parents: [UInt64: UInt64] = [:]
@@ -59,7 +65,7 @@ extension MemoryOrchestrator {
                 if let parent = frame.parentId, parent < root {
                     parents[frameId] = parent
                 } else {
-                    found[frameId] = MemoryID(document: frame)
+                    found[frameId] = frame
                 }
             }
             roots = parents

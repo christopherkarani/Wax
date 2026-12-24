@@ -48,9 +48,9 @@ private enum WalPressure {
         #expect(stats.pendingFrames == 0)
         #expect(stats.framesWithoutVectors == 0)
         for index in [0, 1, count / 2, count - 1] {
-            let results = try await reopened.search(
+            let results = try await reopened.recall(
                 WalPressure.passage(index),
-                options: .init(topK: 1, mode: .vectorOnly)
+                options: .init(limit: 1, mode: .vectorOnly)
             )
             #expect(results.items.first?.metadata["row"] == String(index))
         }
@@ -66,7 +66,7 @@ private enum WalPressure {
 
         let memory = try await Memory(at: url, config: WalPressure.config())
         let documentId = try await memory.save(document, metadata: ["kind": "long"])
-        try await memory.save(WalPressure.passage(0), metadata: ["row": "0"])
+        try await memory.remember(WalPressure.passage(0), metadata: ["row": "0"])
         try await memory.flush()
         let stats = await memory.stats()
         #expect(stats.frameCount > 2)
@@ -91,7 +91,7 @@ private enum WalPressure {
                 group.addTask {
                     for offset in 0..<perWriter {
                         let index = writer * perWriter + offset
-                        try await memory.save(WalPressure.passage(index), metadata: ["row": String(index)])
+                        try await memory.remember(WalPressure.passage(index), metadata: ["row": String(index)])
                     }
                 }
             }
@@ -115,7 +115,7 @@ private enum WalPressure {
                 config: Memory.Config(enableVectorSearch: false, requireOnDeviceProviders: false)
             )
             for index in 0..<count {
-                try await textOnly.save(WalPressure.passage(index), metadata: ["row": String(index)])
+                try await textOnly.remember(WalPressure.passage(index), metadata: ["row": String(index)])
             }
             try await textOnly.close()
         }
@@ -129,9 +129,9 @@ private enum WalPressure {
         #expect(stats.frameCount == UInt64(count))
         #expect(stats.framesWithoutVectors == 0)
         for index in [0, 1, count / 2, count - 1] {
-            let results = try await reopened.search(
+            let results = try await reopened.recall(
                 WalPressure.passage(index),
-                options: .init(topK: 1, mode: .vectorOnly)
+                options: .init(limit: 1, mode: .vectorOnly)
             )
             #expect(results.items.first?.metadata["row"] == String(index))
         }

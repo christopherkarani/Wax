@@ -30,7 +30,7 @@ enum ToolSchemas {
             Tool(
                 name: row.name,
                 description: row.summary,
-                inputSchema: mcpValue(from: BrokerCommandCatalog.schema(for: row.entry))
+                inputSchema: mcpValue(from: BrokerCommandCatalog.schema(for: row.entry, listedIn: profile.catalogProfile))
             )
         }
     }
@@ -71,6 +71,7 @@ enum ToolSchemas {
     static var waxFactRetract: Value { schemaValue("fact_retract") }
     static var waxFactsQuery: Value { schemaValue("facts_query") }
     static var waxEntityResolve: Value { schemaValue("entity_resolve") }
+    static var waxCorrect: Value { schemaValue("correct") }
     static var waxForget: Value { schemaValue("forget") }
 
     static var searchFilters: Value {

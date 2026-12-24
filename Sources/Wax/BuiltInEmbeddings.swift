@@ -140,7 +140,7 @@ public enum BuiltInEmbeddings {
     ///
     /// The returned provider is eagerly probed so cold CoreML compilation happens here
     /// (under ``BuiltInEmbeddingProviderOptions/timeoutSeconds``) rather than under a
-    /// short ingest timeout on the first ``Memory/save`` call.
+    /// short ingest timeout on the first ``Memory/remember(_:metadata:keepOnDevice:)`` call.
     public static func make(
         _ provider: BuiltInEmbeddingProvider,
         options: BuiltInEmbeddingProviderOptions = .default

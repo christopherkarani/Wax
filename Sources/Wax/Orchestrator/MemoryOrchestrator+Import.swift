@@ -294,7 +294,7 @@ extension MemoryOrchestrator {
 
     /// Throws when text can't be saved without a vector. An import that began while the
     /// provider was loading stays text-only if it finishes loading partway;
-    /// ``didCommitImport(_:)`` then has the missing vectors filled in.
+    /// ``didCommitImport(_:)`` then reports the store degraded until they are backfilled.
     private func allowTextOnlyImport() throws {
         if readyEmbedderSnapshot == nil, requiresEmbedderForSave {
             throw WaxError.missingEmbedder

@@ -17,6 +17,7 @@ import unittest
 import uuid
 from argparse import Namespace
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -1236,6 +1237,56 @@ class PrefetchAndSyncTests(unittest.TestCase):
         status = provider.recall_status()
         self.assertIsNotNone(status)
         self.assertGreaterEqual(status.count, 1)
+
+    def test_prefetch_injects_nothing_when_recall_found_nothing(self) -> None:
+        client = FakeClient()
+        client.responses["recall"] = {
+            "ok": True,
+            "text": json.dumps({"project_miss": True, "result_count": 0, "results": []}),
+            "raw": {},
+        }
+        provider = _provider(client)
+        provider.initialize("sess-1")
+        self.assertEqual(provider.prefetch("when do we ship"), "")
+        self.assertIsNone(provider.recall_status())
+
+    def test_recall_status_counts_the_memories(self) -> None:
+        client = FakeClient()
+        client.responses["recall"] = {
+            "ok": True,
+            "text": json.dumps({"results": [{"text": "Harbor"}, {"text": "Cedar"}, {"text": "Loft"}]}),
+            "raw": {},
+        }
+        provider = _provider(client)
+        provider.initialize("sess-1")
+        self.assertIn("Cedar", provider.prefetch("when do we ship"))
+        self.assertEqual(provider.recall_status().count, 3)
+
+    @unittest.skipUnless(plugin._HAS_HTTP, "needs requests")
+    def test_http_replies_are_read_as_utf8(self) -> None:
+        # U+2028 may stand raw in JSON; "Å" holds the byte that Latin-1 reads as a line break.
+        memory = "Åsa prefers café · 東京\u2028and tea"
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers["Content-Length"]))
+                reply = {"result": {"content": [{"type": "text", "text": memory}]}}
+                body = f"data: {json.dumps(reply, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        client = plugin._WaxHTTPClient(f"http://127.0.0.1:{server.server_port}/mcp")
+        self.assertEqual(client.call_tool("recall", {"query": "Åsa"})["text"], memory)
 
     def test_prefetch_does_not_return_stale_query_cache(self) -> None:
         client = FakeClient()

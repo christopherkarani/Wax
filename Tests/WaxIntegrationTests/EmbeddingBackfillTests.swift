@@ -14,8 +14,8 @@ func backfillUnembeddedLiveChunksClearsDegradedAndRanksKnownHit() async throws {
                 $0.enableVectorSearch = false
                 $0.requireOnDeviceProviders = false
             }
-            try await seeded.save(needle)
-            try await seeded.save(decoy)
+            try await seeded.remember(needle)
+            try await seeded.remember(decoy)
             try await seeded.flush()
             try await seeded.close()
         }
@@ -43,15 +43,15 @@ func backfillUnembeddedLiveChunksClearsDegradedAndRanksKnownHit() async throws {
         #expect(after.embeddingStatus == .active(provider.identity))
         #expect(after.framesWithoutVectors == 0)
 
-        let vectorHits = try await memory.search(
+        let vectorHits = try await memory.recall(
             needle,
-            options: .init(topK: 1, mode: .vectorOnly)
+            options: .init(limit: 1, mode: .vectorOnly)
         )
         #expect(vectorHits.items.first?.text.contains("swift actors") == true)
 
-        let hybridHits = try await memory.search(
+        let hybridHits = try await memory.recall(
             needle,
-            options: .init(topK: 1, mode: .hybrid())
+            options: .init(limit: 1, mode: .hybrid())
         )
         #expect(hybridHits.items.first?.text.contains("swift actors") == true)
 
@@ -81,7 +81,7 @@ func backfillUnembeddedClearsDegradedWhenEverySourceFrameHasAVector() async thro
                     embedding: .custom(provider)
                 )
             )
-            try await seeded.save(staleText)
+            try await seeded.remember(staleText)
             try await seeded.flush()
             try await seeded.close()
         }
@@ -94,9 +94,9 @@ func backfillUnembeddedClearsDegradedWhenEverySourceFrameHasAVector() async thro
                     requireOnDeviceProviders: false
                 )
             )
-            let staleResults = try await textOnly.search(
+            let staleResults = try await textOnly.recall(
                 staleText,
-                options: .init(topK: 1, mode: .textOnly)
+                options: .init(limit: 1, mode: .textOnly)
             )
             guard let staleFrameId = staleResults.items.first?.frameId else {
                 Issue.record("setup: expected the vectorized source frame to be searchable")
@@ -104,7 +104,7 @@ func backfillUnembeddedClearsDegradedWhenEverySourceFrameHasAVector() async thro
                 return
             }
             try await textOnly.delete(frameID: staleFrameId)
-            try await textOnly.save(currentText)
+            try await textOnly.remember(currentText)
             try await textOnly.flush()
             try await textOnly.close()
         }
@@ -142,7 +142,7 @@ func backfillUnembeddedFailsClosedWithoutEmbedder() async throws {
             $0.enableVectorSearch = false
             $0.requireOnDeviceProviders = false
         }
-        try await memory.save("text-only frame must not invent vectors")
+        try await memory.remember("text-only frame must not invent vectors")
         try await memory.flush()
 
         do {

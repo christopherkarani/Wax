@@ -177,7 +177,7 @@ func t01EmptyProjectLaneDoesNotAutoWidenToGlobal() async throws {
         #expect(miss.ok == true)
         let payload = try requireObject(miss.payload)
         #expect(payload["project_miss"]?.boolValue == true)
-        #expect(payload["next_action"]?.stringValue == "retry explicitly with scope=global")
+        #expect(payload["next_action"]?.stringValue == RecallPresent.projectMissNextAction)
         #expect(payload["cross_project_matches_available"] == nil)
         #expect(payload["cross_project_match_count"] == nil)
         #expect(payload["scope_dropped"] == nil)

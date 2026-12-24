@@ -14,8 +14,8 @@ Create one ``Memory`` per store URL and close it when the store is no longer nee
 
 ```swift
 let memory = try await Memory(at: storeURL)
-try await memory.save("New content")
-let results = try await memory.search("content")
+try await memory.remember("New content")
+let results = try await memory.recall("content")
 _ = results.items
 
 try await memory.close()

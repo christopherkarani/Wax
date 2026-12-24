@@ -227,7 +227,7 @@ package actor AgentBrokerService {
         do {
             command = try BrokerCommand.decode(
                 command: request.command,
-                arguments: request.arguments
+                arguments: try await resolvingMemoryIDs(in: request.arguments, of: request.command)
             )
         } catch {
             let message = error.localizedDescription
@@ -327,7 +327,7 @@ package actor AgentBrokerService {
              .markdownSync, .entityUpsert, .entityResolve, .factRetract, .shutdown,
              .sessionSynthesize, .knowledgeCapture, .sessionOpen, .compactContext,
              .markdownExport, .factsQuery, .memoryPromote, .promote, .factAssert,
-             .corpusSearch, .memoryMaintain, .forget, .memoryList, .ping:
+             .corpusSearch, .memoryMaintain, .correct, .forget, .memoryList, .ping:
             return false
         }
     }
@@ -449,6 +449,9 @@ package actor AgentBrokerService {
                 shouldExit = false
             case .memoryMaintain(let command):
                 payload = try await memoryMaintain(command)
+                shouldExit = false
+            case .correct(let command):
+                payload = try await correct(command)
                 shouldExit = false
             case .forget(let command):
                 payload = try await forget(command)

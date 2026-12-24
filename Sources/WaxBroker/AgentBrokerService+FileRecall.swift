@@ -12,7 +12,7 @@ extension AgentBrokerService {
         let nowMs = BrokerClock.nowMs()
         let durableByID = try await durableDocumentsForFetch(command.ids)
         var results: [AgentBrokerValue] = []
-        var missing: [AgentBrokerValue] = []
+        var missing = command.unknown.map(AgentBrokerValue.string)
         var supersededBy: [UInt64: UInt64] = [:]
         for id in command.ids {
             let hit: LayeredRecall.Hit?

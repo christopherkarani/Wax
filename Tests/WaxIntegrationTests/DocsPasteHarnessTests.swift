@@ -12,10 +12,10 @@ func docsPaste_waxQuickStart(storeURL: URL) async throws -> String {
         config.enableVectorSearch = false
     }
 
-    try await memory.save("The user is building a habit tracker in SwiftUI.")
-    try await memory.save("Preferred theme: dark mode.")
+    try await memory.remember("The user is building a habit tracker in SwiftUI.")
+    try await memory.remember("Preferred theme: dark mode.")
 
-    let results = try await memory.search(
+    let results = try await memory.recall(
         "What is the user building?",
         options: .init(mode: .textOnly)
     )
@@ -39,8 +39,8 @@ func docsPaste_waxPrintSearchDiagnostics(storeURL: URL) async throws -> (
         config.enableVectorSearch = false
     }
 
-    try await memory.save("Q4 roadmap notes with Alice.")
-    let results = try await memory.search("roadmap", options: .init(mode: .textOnly))
+    try await memory.remember("Q4 roadmap notes with Alice.")
+    let results = try await memory.recall("roadmap", options: .init(mode: .textOnly))
     guard let diagnostics = results.diagnostics else {
         struct DocsPasteError: Error, CustomStringConvertible {
             var description: String
@@ -66,20 +66,20 @@ func docsPaste_memoryAPIRoundTrip(storeURL: URL) async throws -> Int {
         config.ingestBatchSize = 32
     }
 
-    try await memory.save("Had coffee with Alice. She mentioned the Q4 roadmap.")
-    try await memory.save(
+    try await memory.remember("Had coffee with Alice. She mentioned the Q4 roadmap.")
+    try await memory.remember(
         "Team standup notes",
         metadata: ["source": "standup", "day": "2026-08-15"]
     )
     try await memory.flush()
 
-    let lexical = try await memory.search(
+    let lexical = try await memory.recall(
         "Alice roadmap",
         options: .init(mode: .textOnly)
     )
 
     do {
-        _ = try await memory.search(
+        _ = try await memory.recall(
             "roadmap discussion",
             options: .init(mode: .vectorOnly)
         )
@@ -88,9 +88,9 @@ func docsPaste_memoryAPIRoundTrip(storeURL: URL) async throws -> Int {
         // Expected when vector search is disabled / no embedder.
     }
 
-    let hybrid = try await memory.search(
+    let hybrid = try await memory.recall(
         "Alice roadmap",
-        options: .init(topK: 12, mode: .hybrid(alpha: 0.7))
+        options: .init(limit: 12, mode: .hybrid(alpha: 0.7))
     )
     #expect(hybrid.items.count >= 0)
 
@@ -101,27 +101,31 @@ func docsPaste_memoryAPIRoundTrip(storeURL: URL) async throws -> Int {
     return lexical.items.count
 }
 
-/// Mirrors the context budget / time phrase / delete sample from `ios/memory-api.md`.
-func docsPaste_budgetAndDelete(storeURL: URL) async throws -> (items: Int, remainingAfterDelete: Int) {
+/// Mirrors the context budget, time phrase, correct and forget samples from `ios/memory-api.md`.
+func docsPaste_budgetCorrectAndForget(storeURL: URL) async throws -> (items: Int, port: [String], left: Int) {
     let memory = try await Memory(at: storeURL) { config in
         config.enableVectorSearch = false
     }
     for index in 0..<20 {
-        try await memory.save("Offsite planning note \(index): agenda, travel, venue, catering and budget details.")
+        try await memory.remember("Offsite planning note \(index): agenda, travel, venue, catering and budget details.")
     }
-    let frameID = try await memory.save("Draft agenda for the Lisbon offsite")
+    let id = try await memory.remember("The API listens on port 8080")
 
-    let wide = try await memory.search("offsite") { options in
-        options.topK = 20
+    let wide = try await memory.recall("offsite") { options in
+        options.limit = 20
         options.mode = .textOnly
         options.maxContextTokens = 8_000
         options.inferTimeRange = false
     }
 
-    try await memory.delete(frameID: frameID)
-    let after = try await memory.search("Lisbon offsite agenda", options: .init(mode: .textOnly))
+    try await memory.correct(id, to: "The API listens on port 9090")
+    let found = try await memory.recall("API port", limit: 1)
+    if let id = found.items.first?.memoryID {
+        try await memory.forget(id)
+    }
+    let left = try await memory.recall("API port")
     try await memory.close()
-    return (wide.items.count, after.items.filter { $0.frameId == frameID }.count)
+    return (wide.items.count, found.items.map(\.text), left.items.count)
 }
 
 /// Mirrors custom embedder shape + `.custom` wiring from `ios/memory-api.md`.
@@ -154,10 +158,10 @@ func docsPaste_customEmbedderRoundTrip(storeURL: URL) async throws -> Int {
     let memory = try await Memory(at: storeURL) { config in
         config.embedding = .custom(embedder)
     }
-    try await memory.save("User prefers Vim keybindings.")
-    let results = try await memory.search(
+    try await memory.remember("User prefers Vim keybindings.")
+    let results = try await memory.recall(
         "editor preferences",
-        options: .init(topK: 5, mode: .hybrid(alpha: 0.5))
+        options: .init(limit: 5, mode: .hybrid(alpha: 0.5))
     )
     try await memory.close()
     return results.items.count
@@ -184,11 +188,12 @@ func docsPasteDiagnosticsAndStatsRun() async throws {
 }
 
 @Test
-func docsPasteBudgetAndDeleteRuns() async throws {
+func docsPasteBudgetCorrectAndForgetRuns() async throws {
     try await TempFiles.withTempFile { url in
-        let result = try await docsPaste_budgetAndDelete(storeURL: url)
+        let result = try await docsPaste_budgetCorrectAndForget(storeURL: url)
         #expect(result.items == 20)
-        #expect(result.remainingAfterDelete == 0)
+        #expect(result.port == ["The API listens on port 9090"])
+        #expect(result.left == 0)
     }
 }
 
@@ -215,8 +220,8 @@ func docsPaste_protectionAndLocking(storeURL: URL) async throws -> Int {
         config.fileProtection = .complete
         config.fileLocking = .whileInUse(idle: .seconds(2))
     }
-    try await memory.save("The spare key is under the blue pot.")
-    let results = try await memory.search("spare key", options: .init(mode: .textOnly))
+    try await memory.remember("The spare key is under the blue pot.")
+    let results = try await memory.recall("spare key", options: .init(mode: .textOnly))
     try await memory.close()
     return results.items.count
 }
@@ -454,6 +459,8 @@ func docsPaste_factsAndUsers(storeURL: URL) async throws -> (facts: Int, entries
         key: "home city",
         from: [.init(said, quote: "I live in Utrecht now")]
     )
+    let found = try await memory.recall("Where do they live?", limit: 5)
+    #expect(found.items.allSatisfy { $0.memoryID != nil })
     let facts = try await memory.facts()
     let entries = try await memory.entries(limit: 50)
     try await memory.correct(home, to: "Lives in Utrecht, near the station")

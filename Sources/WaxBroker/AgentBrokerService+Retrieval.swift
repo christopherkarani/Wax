@@ -163,7 +163,13 @@ extension AgentBrokerService {
 
     func memoryGet(_ command: BrokerCommand.MemoryGet) async throws -> AgentBrokerValue {
         let hit = try await layeredMemoryGet(reference: command.memoryID)
+        var portableID: MemoryID?
+        if hit.horizon == .durable {
+            portableID = await longTermMemory.memoryIDs(ofFrames: [hit.frameID])[hit.frameID]
+        }
         return .object([
+            // The ID the Swift API uses for this memory. Accepted wherever memory_id is.
+            "portable_id": .from(portableID?.description),
             "memory_id": .string(hit.reference),
             "horizon": .string(hit.horizon.rawValue),
             "session_id": .from(hit.sessionID?.uuidString),

@@ -152,6 +152,11 @@ should **not** auto-persist — only explicit `remember` / tool writes store dur
 let tools = memory.foundationModelsTools(kit: .focusedWithForget)
 ```
 
+`waxForget` and the `forget` action delete only memories that contain every word of the query,
+at most `forgetTopK` of them. A memory whose whole text is the query is deleted alone. When
+nothing matches, nothing is deleted and the model is shown the closest memories. When your own
+code knows which memory to remove, call `memory.forget(_:)` with its ID instead.
+
 ## Detailed responses and streaming
 
 Prefer ``WaxFoundationModelSession/respondDetailed(to:options:)`` when you need recall /

@@ -369,7 +369,7 @@ struct FileAwareRecallBrokerTests {
             #expect(payload["scope_fallback"]?.stringValue == BrokerRecall.allProjectsFallback)
             #expect(payload["scope_note"]?.stringValue?.contains(folder.path) == true)
             #expect(payload["project_miss"]?.boolValue != true)
-            #expect(payload["next_action"]?.stringValue != "retry explicitly with scope=global")
+            #expect(payload["next_action"]?.stringValue != RecallPresent.projectMissNextAction)
 
             // A resolved project keeps its fence.
             let fenced = await service.handle(.init(

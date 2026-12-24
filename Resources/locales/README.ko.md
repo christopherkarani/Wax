@@ -126,10 +126,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. 메모리 저장
-try await memory.save("사용자가 SwiftUI로 습관 추적기를 만들고 있습니다.")
+try await memory.remember("사용자가 SwiftUI로 습관 추적기를 만들고 있습니다.")
 
 // 3. 하이브리드 리콜 (텍스트 + 벡터)로 검색
-let results = try await memory.search("사용자가 무엇을 만들고 있나요?")
+let results = try await memory.recall("사용자가 무엇을 만들고 있나요?")
 
 if let best = results.items.first {
     print("검색 결과: \(best.text)")
@@ -156,8 +156,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("사용자가 SwiftUI로 습관 추적기를 만들고 있습니다.")
-                    let context = try await memory.search("사용자가 무엇을 만들고 있나요?")
+                    try await memory.remember("사용자가 SwiftUI로 습관 추적기를 만들고 있습니다.")
+                    let context = try await memory.recall("사용자가 무엇을 만들고 있나요?")
 
                     result = context.items.first?.text ?? "결과 없음"
                     try await memory.close()
@@ -183,9 +183,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("사용자가 SwiftUI로 습관 추적기를 만들고 있습니다.")
+        try await memory.remember("사용자가 SwiftUI로 습관 추적기를 만들고 있습니다.")
 
-        let results = try await memory.search("사용자가 무엇을 만들고 있나요?")
+        let results = try await memory.recall("사용자가 무엇을 만들고 있나요?")
         if let best = results.items.first {
             print("검색 결과: \(best.text)")
         }

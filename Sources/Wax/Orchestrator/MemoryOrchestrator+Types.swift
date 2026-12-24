@@ -30,6 +30,10 @@ extension MemoryOrchestrator {
         package var sources: [SearchResponse.Source]
         package var metadata: [String: String]
         package var explanations: [String]
+        /// The whole memory this hit is, or is a part of. Set by broker searches, which merge
+        /// hits of several stores: a frame ID alone does not say which store it is from.
+        /// The broker's `memory_id` text, because its type is not part of this module.
+        package var memoryID: String?
 
         package init(
             frameId: UInt64,

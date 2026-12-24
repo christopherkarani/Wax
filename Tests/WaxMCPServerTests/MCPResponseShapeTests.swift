@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxCore
 @testable import wax_mcp
 
@@ -419,7 +420,7 @@ func compactRecallProjectMissOffersContentFreeExplicitGlobalRetry() async throws
         let payload = try parseJSONText(in: miss)
         #expect(payload["scope"] as? String == "project")
         #expect(payload["project_miss"] as? Bool == true)
-        #expect(payload["next_action"] as? String == "retry explicitly with scope=global")
+        #expect(payload["next_action"] as? String == RecallPresent.projectMissNextAction)
         #expect(payload["cross_project_matches_available"] == nil)
         #expect(payload["cross_project_match_count"] == nil)
         #expect(payload["scope_dropped"] == nil)

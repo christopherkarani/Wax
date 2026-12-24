@@ -17,16 +17,16 @@ struct WaxMemoryProfileModifierTests {
     }
 
     private func savedTexts(_ memory: Memory, matching query: String) async throws -> [String] {
-        var options = Memory.SearchOptions(topK: 20)
+        var options = Memory.RecallOptions(topK: 20)
         options.mode = .textOnly
-        return try await memory.search(query, options: options).items.map(\.text)
+        return try await memory.recall(query, options: options).items.map(\.text)
     }
 
     @available(macOS 27.0, iOS 27.0, visionOS 27.0, *)
     @Test
     func modelSeesRecalledMemoryAndTranscriptStaysClean() async throws {
         try await withMemory { memory in
-            try await memory.save("The user's favorite editor is Helix.")
+            try await memory.remember("The user's favorite editor is Helix.")
             let model = ScriptedModel(.text("Helix."))
             let session = LanguageModelSession(
                 profile: LanguageModelSession.Profile { Instructions("Be brief.") }
@@ -73,7 +73,7 @@ struct WaxMemoryProfileModifierTests {
     @Test
     func onlyTheCurrentPromptCarriesMemory() async throws {
         try await withMemory { memory in
-            try await memory.save("The user's favorite editor is Helix.")
+            try await memory.remember("The user's favorite editor is Helix.")
             let model = ScriptedModel(.text("ok"))
             let session = LanguageModelSession(
                 profile: LanguageModelSession.Profile {}.model(model).waxMemory(memory)
@@ -93,7 +93,7 @@ struct WaxMemoryProfileModifierTests {
     @Test
     func memoryStaysThroughAToolCallAndTheTurnIsSavedOnce() async throws {
         try await withMemory { memory in
-            try await memory.save("The user's favorite editor is Helix.")
+            try await memory.remember("The user's favorite editor is Helix.")
             let model = ScriptedModel(
                 .toolCall(name: "waxRemember", arguments: #"{"content":"Uses a split keyboard."}"#),
                 .text("Saved your keyboard.")
@@ -180,7 +180,7 @@ struct WaxMemoryProfileModifierTests {
     @Test
     func configurationTurnsOffRecallAndSaving() async throws {
         try await withMemory { memory in
-            try await memory.save("The user's favorite editor is Helix.")
+            try await memory.remember("The user's favorite editor is Helix.")
             let model = ScriptedModel(.text("Platypus."))
             let configuration = FoundationModelsMemorySessionConfig(
                 persistencePolicy: .none,
@@ -227,7 +227,7 @@ struct WaxMemoryProfileModifierTests {
     @Test
     func wrapperSessionRunsOnAnyModelAndKeepsItAfterReset() async throws {
         try await withMemory { memory in
-            try await memory.save("The user's favorite editor is Helix.")
+            try await memory.remember("The user's favorite editor is Helix.")
             let model = ScriptedModel(.text("Helix."))
             let session = memory.foundationModelsSession(model: model, instructions: "Be brief.")
 
