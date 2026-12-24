@@ -161,7 +161,7 @@ extension AgentBrokerService {
                 object["superseded"] = .string(targetMemoryID)
                 return .object(object)
             }
-            try await memory.wax.supersede(supersededId: targetFrameID, supersedingId: newFrameID)
+            try await memory.supersedeDocument(targetFrameID, by: newFrameID)
             try await memory.flush()
             object["superseded"] = .string(targetMemoryID)
         } catch {
