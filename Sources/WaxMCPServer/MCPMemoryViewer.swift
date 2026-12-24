@@ -2,6 +2,7 @@
 import Foundation
 import MCP
 import Wax
+import WaxBroker
 
 /// Local web viewer for durable memory, served by the HTTP transport.
 ///

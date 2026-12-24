@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import Wax
 @testable import wax_cli
+@testable import WaxBroker
 
 private func jsonLine(_ object: [String: Any]) -> String {
     let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

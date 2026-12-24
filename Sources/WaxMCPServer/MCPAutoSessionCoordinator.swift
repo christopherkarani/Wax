@@ -2,6 +2,7 @@
 import Foundation
 import MCP
 import Wax
+import WaxBroker
 
 enum MCPAutoSessionError: Error, Sendable {
     case projectUnresolved(missing: [String])

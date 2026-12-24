@@ -496,6 +496,21 @@ run_burn_smoke() {
   assert_full_pass_rate "$wal_log"
 }
 
+# The core storage tests under ThreadSanitizer. WAX_RACE_CHECK turns on the locks that show it
+# a dispatch queue handing work back to a task (RaceCheckHandoff.swift); without them it
+# reports correct code. A report alone doesn't always fail the tests, so look for it.
+run_race_check() {
+  local race_log="$GATE_LOG_DIR/wax-gate-race-check.log"
+
+  run_and_capture "$race_log" \
+    swift test --sanitize=thread -Xswiftc -DWAX_RACE_CHECK --filter '^WaxCoreTests\.'
+  if grep -a -A 12 "WARNING: ThreadSanitizer" "$race_log" >&2; then
+    echo "FAIL: ThreadSanitizer reported a race; both stacks are in $race_log" >&2
+    return 1
+  fi
+  assert_full_pass_rate "$race_log"
+}
+
 # `full` tolerates these opt-in skips (expected_optional_skip_pattern). The
 # opt-in-configs mode turns them on, so the same skip reason must not appear.
 assert_opt_in_suite_ran() {
@@ -591,6 +606,9 @@ main() {
     opt-in-configs)
       run_opt_in_configs
       ;;
+    race-check)
+      run_race_check
+      ;;
     quarantine)
       run_quarantine
       ;;
@@ -600,7 +618,7 @@ main() {
       run_burn_smoke
       ;;
     *)
-      echo "Usage: $0 [full|soak-smoke|burn-smoke|opt-in-configs|quarantine|all]" >&2
+      echo "Usage: $0 [full|soak-smoke|burn-smoke|race-check|opt-in-configs|quarantine|all]" >&2
       exit 64
       ;;
   esac

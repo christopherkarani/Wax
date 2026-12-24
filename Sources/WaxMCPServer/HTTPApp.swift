@@ -6,6 +6,7 @@ import Wax
 @preconcurrency import NIOCore
 @preconcurrency import NIOHTTP1
 @preconcurrency import NIOPosix
+import WaxBroker
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)

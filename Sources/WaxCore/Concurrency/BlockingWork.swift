@@ -29,9 +29,13 @@ package enum BlockingWork {
     package static func run<T: Sendable>(
         _ work: @escaping @Sendable () throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        let handoff = RaceCheckHandoff()
+        defer { handoff.mark() }
+        return try await withCheckedThrowingContinuation { continuation in
             queue().async {
-                continuation.resume(with: Result { try work() })
+                let result = Result { try work() }
+                handoff.mark()
+                continuation.resume(with: result)
             }
         }
     }
@@ -39,9 +43,13 @@ package enum BlockingWork {
     package static func run<T: Sendable>(
         _ work: @escaping @Sendable () -> T
     ) async -> T {
-        await withCheckedContinuation { continuation in
+        let handoff = RaceCheckHandoff()
+        defer { handoff.mark() }
+        return await withCheckedContinuation { continuation in
             queue().async {
-                continuation.resume(returning: work())
+                let result = work()
+                handoff.mark()
+                continuation.resume(returning: result)
             }
         }
     }

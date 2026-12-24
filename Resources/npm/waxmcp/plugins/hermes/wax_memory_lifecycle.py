@@ -10,6 +10,11 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, List, Optional
 
+if __package__:
+    from .wax_memory_privacy import scrub
+else:
+    from wax_memory_privacy import scrub
+
 logger = logging.getLogger(__name__)
 
 
@@ -372,9 +377,11 @@ class WaxProviderLifecycle:
                 role = message.get("role", "")
                 text = message.get("content", "")
                 if text and len(str(text)) < 500:
-                    parts.append(f"{role}: {str(text)[:200]}")
+                    scrubbed = scrub(text).strip()
+                    if scrubbed:
+                        parts.append(f"{role}: {scrubbed[:200]}")
             content = "\n".join(parts)
-        return content
+        return scrub(content).strip()
 
     def shutdown(
         self,

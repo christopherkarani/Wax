@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import WaxBroker
 
 #if MCPServer
 @testable import wax_mcp

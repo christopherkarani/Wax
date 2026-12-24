@@ -138,12 +138,25 @@ unless check_idx && tag_idx && check_idx < tag_idx
   abort "swiftpm-tag must run swiftpm_consumer_check.sh before tagging"
 end
 
+# A dead npm token must show up in the first minute, not after the gates and the build.
+# It must not hold back the Swift package tag, which does not use npm.
+access = jobs["npm-access"] or abort "release workflow must check npm access before building"
+abort "npm-access must not wait for other jobs" unless needs.("npm-access").empty?
+unless access.fetch("steps").any? { |step| step["run"].to_s.include?("npm whoami") }
+  abort "npm-access must run npm whoami"
+end
+%w[build publish].each do |job|
+  abort "#{job} must depend on npm-access" unless needs.(job).include?("npm-access")
+end
+abort "gates must not depend on npm-access" if needs.("gates").include?("npm-access")
+
 publish = jobs.fetch("publish")
 unless publish.dig("permissions", "id-token") == "write"
   abort "publish job needs id-token: write for npm provenance"
 end
 publish_run = publish.fetch("steps").map { |step| step["run"].to_s }.find { |run| run.include?("npm publish") }
 abort "publish job must npm publish --provenance" unless publish_run&.include?("--provenance")
+abort "publish must retry transient registry errors" unless publish_run.include?("retry-npm-publish.sh")
 
 if jobs.fetch("homebrew").dig("permissions", "pull-requests") != "write"
   abort "homebrew job needs pull-requests: write to open the formula PR"

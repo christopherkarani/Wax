@@ -51,4 +51,9 @@ jobs:
           bash Resources/scripts/quality/daemon_sigterm_smoke.sh "$BIN_DIR/wax-cli" "$BIN_DIR/wax-mcp"
 
       - name: Run WaxCore tests
-        run: swift test --filter WaxCoreTests
+        run: swift test --filter WaxCoreTests --enable-code-coverage
+
+      # 88% on macOS when this was added; some files compile on one platform only.
+      - name: Check WaxCore coverage
+        run: |
+          bash Resources/scripts/quality/coverage_floor.sh "$(swift test --show-codecov-path)" Sources/WaxCore 85

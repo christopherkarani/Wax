@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Prompts from a blind A/B of Wax in Claude Code whose matching lesson sat in
 /// the store but never reached the prompt hook. Each recall mirrors the hook's

@@ -5,6 +5,24 @@
 - The MCP server now runs on version 1.0 of the official MCP Swift SDK (was 0.12.1). Tools, results and connection behavior are the same for existing clients. Clients that prefer the 2026-07-28 protocol fall back to `initialize`, which Wax needs to tie a connection to its session. A text argument that looks like a `data:` URL is now stored as sent; the old SDK rewrote it.
 - Behavior change: Wax now needs iOS 18 or macOS 15 (was iOS 17 / macOS 14), the minimums of the new SDK. Apps that use only the `Wax` library still don't download the SDK.
 - Behavior change: building the MCP server from source needs Swift 6.2.3 (Xcode 26.2) or later. The library still builds with Swift 6.2.
+- Compaction no longer keeps a forgotten memory's title, tags, labels and metadata, which can repeat its words. It keeps only what still identifies it and stops it coming back: its ID, user and save time, links, kind and sync markers.
+- New stores can be read only by the account that created them (0600). They were 0644, so any account on the same machine could read the memories in them. The broker also tightens the stores it serves that still have the old default, and leaves a mode you set yourself alone. Compacting on Linux keeps a store's permissions.
+- Fixed a batch write larger than the store's write-ahead log failing with `capacityExceeded`, as did later writes to the open store.
+- Secrets are now also removed from captured text when they appear as a password in a URL (`https://user:password@host`), a command flag (`--password`, `--token=`, `curl -u`, `mysql -p`), a JSON field, or a name that ends in a credential word (`client_secret`, `refresh_token`, `dbPassword`). A bare `token:` counts too, so text such as `cost per token: 2` loses the value.
+- Fixed the Hermes plugin saving turns, delegations, mirrored memory writes and handoffs as typed, including `<private>` spans and credentials. They now pass the same filter as the other hosts.
+- The install instructions name a version that exists. They named the one being prepared, which Xcode and SwiftPM could not find until its release finished. Speed figures in the README are now for the default configuration.
+- Releases check npm access before the tests and builds instead of after them, and retry a publish that fails for a passing reason. 0.1.52 to 0.1.55 never reached npm.
+- Apps that import `Wax` no longer compile the agent broker, 42% of the code in that target. It moved to its own target, which only `wax-mcp` and `wax-cli` use. No public API changed.
+- CI now lints Swift code, requires tests to run at least 85% of WaxCore's lines, and checks WaxCore for data races every night.
+
+## 0.1.56 (2026-12-25)
+
+0.1.55 was tagged but never published. Its changes are included here.
+
+- Fixed closing a store emptying memories that had been replaced. When a store closes, Wax rewrites the file if a quarter of its text is dead, and it counted replaced memories as dead. A small store reaches that at once. In the MCP server, a memory corrected with `supersedes` could then no longer be read by its id or with `include_superseded`, in 0.1.54 and earlier. In Swift, the old versions of facts and corrected memories lost their text. Replaced memories now keep it, also in `wax-cli compact-store`. Text that is already gone can't be restored, except that `recall` by id finds short memories (up to one search chunk) again.
+- Fixed the MCP server still recalling the old text of a long memory (over about 2,000 characters) after `remember` with `supersedes` replaced it, next to the new text and as if it were current. The old text now leaves recall, also for memories replaced with earlier releases. `recall` by id still reads it.
+- Compaction now really removes forgotten text. A forgotten memory's words could stay in the file's frame list and text index after it.
+- Fixed saves failing, or being stored without a vector while the status said active, when the embedding model finished loading partway through them. This could happen in the first moments after a store opened. Importing a document that is already stored no longer fails while the model loads.
 - The Swift API now has one set of names, the same as MCP and the CLI: `remember`, `recall`, `correct` and `forget`. New in `Memory`: `recall(_:limit:)`, `recall(_:options:)` and `recall(_:configure:)`, with `Memory.RecallOptions`, whose number of results is `limit`; `remember(contentsOf:)` and the atomic `remember(importing:)`, which return `MemoryID`s; and `memoryID(forFrameID:)`, for apps that stored frame IDs.
 - Deprecated, to be removed in 1.0: `Memory.save`, `search`, `importDocuments` and `delete(frameID:)`, `Memory.SearchOptions` and its `topK`, `SearchStrategy` and `ResultReranker`. They work as before and the compiler names each replacement. `public-api.md` has the full table.
 - The Foundation Models session now throws `Memory.EntryError.emptyText` when asked to remember empty text, instead of saving it.
@@ -22,9 +40,6 @@
 - Fixed the Hermes plugin garbling every character outside ASCII in what it read from Wax ("café" arrived as "cafÃ©"), and failing outright on some of them.
 - Fixed the Hermes plugin adding an empty recall reply to the prompt as raw JSON when Wax found nothing, and always reporting one recalled memory. It now adds nothing, and reports the real count.
 - Fixed the demo package `Resources/WaxDemo`, which did not compile.
-
-## 0.1.55 (2026-12-23)
-
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.
 - `Memory(at:) { … }` and `memory.search(_:) { … }` now compile when called from the main actor, where most app code runs. Swift 6 rejected the closure before.
 - The MiniLM embedding model is no longer in the default download, which makes an app 87 MB smaller. New stores already used e5. A store written by MiniLM moves to e5 when it opens: it re-embeds in the background, answers from text search until that is done, and resumes if the app stops partway. To keep MiniLM, add the `MiniLMEmbeddings` package trait. Code that names `.miniLM` needs that trait, or it throws `unavailable`. The CLI and MCP server still include MiniLM.

@@ -4,6 +4,7 @@ import MCP
 import Testing
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 private func initializeRequest(sessionID: String? = nil, authorization: String? = nil) throws -> HTTPRequest {
     let body = try JSONSerialization.data(withJSONObject: [
