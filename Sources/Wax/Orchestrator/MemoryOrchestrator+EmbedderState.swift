@@ -51,6 +51,17 @@ extension MemoryOrchestrator {
         return nil
     }
 
+    /// ``readyEmbedderSnapshot`` for a write that suspends before it uses it. The provider
+    /// can attach meanwhile, so a `nil` here may be out of date by then.
+    /// Internal only because of the file split.
+    func embedderSnapshotForWrite() async -> (any EmbeddingProvider)? {
+        let attached = readyEmbedderSnapshot
+        if let hook = writeEmbedderSnapshotHookForTesting {
+            await hook()
+        }
+        return attached
+    }
+
     /// Text weight for a hybrid search whose caller chose none: the default for the embedder
     /// serving this store, or, while an `.automatic` built-in is still loading, for that built-in.
     package var defaultHybridAlpha: Float {

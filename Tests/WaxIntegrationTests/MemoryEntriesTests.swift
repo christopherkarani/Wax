@@ -212,6 +212,50 @@ private enum Entries {
     }
 }
 
+/// Two saves often share a millisecond. Storing the older one again must not move it up.
+@Test func memoriesSavedInOneMillisecondKeepTheirPlaces() async throws {
+    try await TempFiles.withTempFile { url in
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let store = try await MemoryOrchestrator(at: url, config: config)
+        var ids: [MemoryID] = []
+        for text in ["I live in Utrecht. It rains.", "Dentist on Tuesday", "Buy milk"] {
+            let id = MemoryID()
+            ids.append(id)
+            try await store.remember(text, metadata: [
+                MemoryID.metadataKey: id.description,
+                MemoryMetadataKeys.createdAtMs: "1700000000000",
+            ])
+        }
+        let fixed = try #require(try await store.perform(
+            .correct(ids[1], text: "Dentist on Wednesday", user: nil, resolvesRelativeDates: false)
+        ).first?.id)
+        let fact = try #require(try await store.perform(.learn(FactDraft(
+            statement: "Lives in Utrecht",
+            sources: [.init(id: ids[0], location: .quote("I live in Utrecht."))],
+            writer: "test"
+        ))).first?.id)
+        try await store.perform(.forget(fact, user: nil))
+
+        func check(_ store: MemoryOrchestrator) async throws {
+            let all = try await store.memories(user: nil, limit: 10, before: nil)
+            #expect(all.map(\.id) == [ids[2], fixed, ids[0]])
+            #expect(all.last?.text.contains("Utrecht") == false)
+            var paged: [MemoryID] = []
+            while let next = try await store.memories(user: nil, limit: 1, before: paged.last).first {
+                paged.append(next.id)
+                guard paged.count <= 3 else { break }
+            }
+            #expect(paged == all.map(\.id))
+        }
+        try await check(store)
+        try await store.close()
+        let reopened = try await MemoryOrchestrator(at: url, config: config)
+        try await check(reopened)
+        try await reopened.close()
+    }
+}
+
 @Test func aLongMemoryIsCorrectedAndForgottenWithItsChunks() async throws {
     try await Entries.withMemory { memory, _ in
         let long = try await memory.remember(Entries.longText(ending: "zanzibar"))

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+import WaxCore
 
 /// `forget` and `remember(supersedes:)`: an agent retires a durable memory it
 /// knows is wrong, so the other agents sharing the store stop recalling it.
@@ -363,6 +364,66 @@ struct BrokerForgetSupersededTests {
         #expect(response.ok == true, "recall failed: \(response.error ?? "nil")")
         let payload = try #require(response.payload?.objectValue)
         return (payload["results"]?.arrayValue ?? []).compactMap { $0.objectValue?["text"]?.stringValue }
+    }
+
+    /// The broker compacts its store on close, so a replaced memory must keep its text there.
+    @Test(arguments: [
+        "The Tapir importer runs every night at two.",
+        String(repeating: "The Tapir importer reads one partition, checks it and moves on to the next. ", count: 60),
+    ])
+    func aSupersededMemoryIsStillReadableAfterTheBrokerRestarts(text: String) async throws {
+        let project = "wax-superseded-restart"
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wax-superseded-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func openBroker() async throws -> AgentBrokerService {
+            var config = OrchestratorConfig.default
+            config.enableVectorSearch = false
+            return try await AgentBrokerService(
+                storePath: root.appendingPathComponent("memory.wax").path,
+                sessionRootPath: root.appendingPathComponent("sessions").path,
+                noEmbedder: true,
+                embedderChoice: "auto",
+                requireVector: false,
+                orchestratorConfig: config
+            )
+        }
+
+        var service = try await openBroker()
+        let oldID = try memoryID(try await rememberDurable(service, text, project: project))
+        _ = try await rememberDurable(
+            service, "The Tapir importer now runs at four.", project: project, supersedes: oldID
+        )
+        try await service.close()
+
+        service = try await openBroker()
+        let response = await service.handle(.init(command: "recall", arguments: ["ids": .array([.string(oldID)])]))
+        let rows = response.payload?.objectValue?["results"]?.arrayValue ?? []
+        #expect(rows.first?.objectValue?["text"]?.stringValue?.hasPrefix(text.prefix(40)) == true, "\(rows)")
+        let frame = try #require(oldID.split(separator: ":").last.flatMap { UInt64($0) })
+        let stored = String(decoding: try await service.longTermMemory.wax.frameContent(frameId: frame), as: UTF8.self)
+        #expect(stored.trimmingCharacters(in: .whitespaces) == text.trimmingCharacters(in: .whitespaces))
+        try await service.close()
+    }
+
+    @Test
+    func aShortSupersededMemoryEmptiedByAnEarlierReleaseIsStillReadable() async throws {
+        try await withForgetBroker { service in
+            let wax = await service.longTermMemory.wax
+            let emptied = try await wax.put(
+                Data(), options: FrameMetaSubset(role: .document, searchText: "The Okapi job runs at two.")
+            )
+            let replacement = try await wax.put(Data("x".utf8), options: FrameMetaSubset(role: .document))
+            try await wax.supersede(supersededId: emptied, supersedingId: replacement)
+            try await service.longTermMemory.flush()
+
+            let response = await service.handle(.init(
+                command: "recall", arguments: ["ids": .array([.string("durable:\(emptied)")])]
+            ))
+            let rows = response.payload?.objectValue?["results"]?.arrayValue ?? []
+            #expect(rows.first?.objectValue?["text"]?.stringValue?.contains("at two") == true, "\(rows)")
+        }
     }
 
     @Test
