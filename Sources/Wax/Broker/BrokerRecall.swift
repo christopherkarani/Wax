@@ -182,7 +182,7 @@ package enum BrokerRecall {
         let topK = command.topK
         let parsedFilters = command.filters
 
-        let sessionExecution: MemoryOrchestrator.SearchExecution
+        var sessionExecution: MemoryOrchestrator.SearchExecution
         let sessionHits: [MemoryOrchestrator.MemorySearchHit]
         if let sessionID = parsedFilters.sessionId,
            let working = stores.workingLane(sessionID)?.memory {
@@ -193,6 +193,9 @@ package enum BrokerRecall {
                 frameFilter: parsedFilters.frameFilter,
                 timeRange: parsedFilters.timeRange
             )
+            await addMemoryIDs(to: &sessionExecution.hits, from: working) {
+                .working(sessionID: sessionID, frameID: $0)
+            }
             sessionHits = sessionExecution.hits
         } else if parsedFilters.sessionId != nil {
             sessionExecution = MemoryOrchestrator.SearchExecution(
@@ -211,6 +214,7 @@ package enum BrokerRecall {
                 frameFilter: parsedFilters.frameFilter,
                 timeRange: parsedFilters.timeRange
             )
+            await addMemoryIDs(to: &sessionExecution.hits, from: stores.longTermMemory) { .durable(frameID: $0) }
             sessionHits = []
         }
 
@@ -236,6 +240,7 @@ package enum BrokerRecall {
             durableExecution.hits = durableExecution.hits.filter {
                 allowsDurableSearchHit(metadata: $0.metadata, identity: identity)
             }
+            await addMemoryIDs(to: &durableExecution.hits, from: stores.longTermMemory) { .durable(frameID: $0) }
             execution = mergeSearchExecutions(
                 working: sessionExecution,
                 durable: durableExecution,
@@ -248,6 +253,17 @@ package enum BrokerRecall {
             sessionHits: sessionHits,
             preview: environment.preview
         )
+    }
+
+    private static func addMemoryIDs(
+        to hits: inout [MemoryOrchestrator.MemorySearchHit],
+        from memory: MemoryOrchestrator,
+        makeID: (UInt64) -> BrokerMemoryID
+    ) async {
+        let roots = await memory.rootFrames(ofFrames: hits.map(\.frameId))
+        for index in hits.indices {
+            hits[index].memoryID = roots[hits[index].frameId].map { makeID($0.id) }
+        }
     }
 
     /// Packed memory_search. `payload` is wire-ready; `hits` are fenced and
@@ -616,6 +632,7 @@ package enum BrokerRecall {
         let rows: [AgentBrokerValue] = execution.hits.enumerated().map { index, hit in
             .object([
                 "rank": .from(index + 1),
+                "memory_id": .from(hit.memoryID?.wire),
                 "frameId": .from(hit.frameId),
                 "score": .double(Double(hit.score)),
                 "sources": .array(hit.sources.map { .string($0.rawValue) }),

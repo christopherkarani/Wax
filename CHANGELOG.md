@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New `correct` tool in the MCP server and `wax-cli correct` / `wax-cli forget` commands, so Swift, MCP and the CLI share the verbs `remember`, `recall`, `correct` and `forget`. `correct` takes a `memory_id` and the full new text, and keeps the memory's type, project and files. `remember` with `supersedes` works as before.
+- `wax-cli remember`, `recall` and `search` now print each memory's `memory_id`, and `remember` takes `--memory-type`, `--project`, `--repo`, `--file` and `--cwd`. The `search` tool also returns `memory_id`.
+- The MCP server and CLI accept the `MemoryID` that the Swift API returns wherever they take a `memory_id`. `memory_get` returns it as `portable_id`.
+- The MCP server's default tool list is less than half its former size (10.4 KB to about 4.6 KB), which every connected agent carries in every conversation. Descriptions are shorter, and rarely used arguments (`mode`, `filters`, `session_id`, `metadata`, `verbosity` and others) are no longer listed there. They still work, and `WAX_MCP_TOOLS=full` lists them.
+- `limit` is now the name for the number of results in every search tool and command. `topK` and `--top-k` still work.
+- `wax-cli mcp doctor` now also checks for `correct` and `forget`.
 - Fixed the Foundation Models forget tool (`waxForget`, and `forget` in the combined tool) deleting the wrong memories. It deleted the top search hits, and one shared word makes a hit: asked to forget "Buy peanuts for the squirrels", it also deleted "Sam is allergic to peanuts." It now deletes only memories that contain every word of the query, and only the exact one when a memory's whole text is the query. When nothing matches it deletes nothing and shows the model the closest memories.
 - Fixed `Memory.delete(frameID:)` leaving most of a long memory behind when given the `frameId` of a search result. That ID names one chunk of the text, and only that chunk was deleted. It now deletes the whole memory, as it already did for the ID `save` returns.
 - Fixed `wax-cli recall` not finding what `wax-cli remember` had just saved in the same git repository. `remember` did not tell the broker its directory, so the memory got no project, and recall searches the current project. `remember`, `memory-append` and `knowledge-capture` now save to the current directory's project. Memories saved earlier without a project are still found with `--scope global`.

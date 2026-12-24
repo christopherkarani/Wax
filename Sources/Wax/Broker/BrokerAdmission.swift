@@ -21,7 +21,7 @@ package enum BrokerAdmission: Sendable, Equatable {
             return .rememberDrain
         }
         switch command {
-        case .remember:
+        case .remember, .correct:
             return .remember
         case .recall(let recall):
             if recall.mode == .textOnly {

@@ -151,11 +151,11 @@ struct MemorySearchCommand: AsyncParsableCommand {
     @OptionGroup var store: VectorStoreOptions
     @OptionGroup var forwarded: BrokerForwardOptions
     @Argument var query: String
-    @Option(name: .customLong("top-k")) var topK: Int?
+    @Option(name: [.customLong("limit"), .customLong("top-k")], help: "Maximum results to return (1-200, default 10)") var limit: Int?
     func runAsync() async throws {
         let values = try forwarded.values()
         var args: [String: AgentBrokerValue] = ["query": .string(query)]
-        if let topK { args["topK"] = .from(topK) }
+        if let limit { args["limit"] = .from(limit) }
         try await runBrokerForwardedCommand(
             "memory_search",
             store: store,
@@ -173,6 +173,40 @@ struct MemoryGetCommand: AsyncParsableCommand {
     @Argument var memoryID: String
     func runAsync() async throws {
         try await runBrokerForwardedCommand("memory_get", store: store, forwarded: forwarded, baseArguments: ["memory_id": .string(memoryID)])
+    }
+}
+
+struct CorrectCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "correct",
+        abstract: "Replace the text of a memory",
+        discussion: "Keeps the memory's type, project and files. The old text leaves recall, and the memory gets a new memory_id."
+    )
+    @OptionGroup var store: VectorStoreOptions
+    @OptionGroup var forwarded: BrokerForwardOptions
+    @Argument(help: "memory_id printed by remember, recall or search, e.g. durable:42") var memoryID: String
+    @Argument(help: "The full corrected text") var content: String
+    func runAsync() async throws {
+        try await runBrokerForwardedCommand(
+            "correct",
+            store: store,
+            forwarded: forwarded,
+            baseArguments: ["memory_id": .string(memoryID), "content": .string(content)],
+            stampsProject: true
+        )
+    }
+}
+
+struct ForgetCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "forget",
+        abstract: "Remove a memory from recall and search"
+    )
+    @OptionGroup var store: VectorStoreOptions
+    @OptionGroup var forwarded: BrokerForwardOptions
+    @Argument(help: "memory_id printed by remember, recall or search, e.g. durable:42") var memoryID: String
+    func runAsync() async throws {
+        try await runBrokerForwardedCommand("forget", store: store, forwarded: forwarded, baseArguments: ["memory_id": .string(memoryID)])
     }
 }
 
@@ -212,8 +246,11 @@ struct CorpusSearchCommand: AsyncParsableCommand {
     @OptionGroup var store: VectorStoreOptions
     @OptionGroup var forwarded: BrokerForwardOptions
     @Argument var query: String
+    @Option(name: .customLong("limit"), help: "Maximum results to return (1-200, default 10)") var limit: Int?
     func runAsync() async throws {
-        try await runBrokerForwardedCommand("corpus_search", store: store, forwarded: forwarded, baseArguments: ["query": .string(query)])
+        var args: [String: AgentBrokerValue] = ["query": .string(query)]
+        if let limit { args["limit"] = .from(limit) }
+        try await runBrokerForwardedCommand("corpus_search", store: store, forwarded: forwarded, baseArguments: args)
     }
 }
 
