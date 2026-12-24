@@ -467,7 +467,7 @@ package enum BrokerRecall {
             payload["scope_miss_message"] = .string(scopeMissMessage)
         }
         if result.projectMiss {
-            payload["next_action"] = .string("retry explicitly with scope=global")
+            payload["next_action"] = .string(RecallPresent.projectMissNextAction)
         }
         if let allProjectsNote {
             payload["scope_fallback"] = .string(allProjectsFallback)
