@@ -234,10 +234,7 @@ extension AgentBrokerService {
         var supersededAny = false
         for frameID in frameIDs {
             do {
-                try await memory.wax.supersede(
-                    supersededId: frameID,
-                    supersedingId: newFrameId
-                )
+                try await memory.supersedeDocument(frameID, by: newFrameId)
                 supersededAny = true
             } catch {
                 WaxDiagnostics.logSwallowed(

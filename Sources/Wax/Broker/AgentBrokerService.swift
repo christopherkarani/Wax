@@ -187,6 +187,15 @@ package actor AgentBrokerService {
         if automaticEmbeddingBackfill {
             await longTermMemory.enableAutomaticEmbeddingBackfill()
         }
+        do {
+            try await longTermMemory.supersedeLeftoverChunks()
+        } catch {
+            WaxDiagnostics.logSwallowed(
+                error,
+                context: "superseding leftover chunks of replaced memories",
+                fallback: "their old text can still appear in recall; retry on next open"
+            )
+        }
         // An expired broker lease does not end the agent's session. Idle daemon
         // restarts must leave active manifests available for the next request to rebind.
         do {
