@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxTestSupport
 
 /// Broker recall and search requests that name no hybrid weight use the long-term store's

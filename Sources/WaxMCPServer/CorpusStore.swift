@@ -1,6 +1,7 @@
 #if MCPServer
 import Foundation
 import Wax
+import WaxBroker
 import WaxCore
 
 enum CorpusMetadataKeys {

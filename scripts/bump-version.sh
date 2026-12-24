@@ -16,7 +16,8 @@ set -euo pipefail
 #   7. Resources/npm/waxmcp/homebrew-wax/Formula/wax.rb (Homebrew SHA256)
 #   8. .pi/extensions/wax-agents/package.json (optional local OpenCode/pi copy)
 #   9. Resources/hermes/README.md (Hermes MCP config reference)
-#  10. Swift package install snippets (README, locales, DocC, iOS docs)
+#  10. Swift package install snippets (README, locales, DocC, iOS docs): the newest
+#      published version, since this one has no tag yet
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -186,6 +187,7 @@ else
   # Real run: delegate to sync script, which bumps npm + Swift
   # It outputs the resolved version to stdout
   TARGET_VERSION=$("$SYNC_SCRIPT" "$VERSION_ARG")
+  "$ROOT/Resources/scripts/update-swift-install-version.sh" >/dev/null
 fi
 
 echo "📦 Target version: $TARGET_VERSION"

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 @Suite("PrivateContentFilter")
 struct PrivateContentFilterTests {
@@ -29,5 +30,42 @@ struct PrivateContentFilterTests {
     @Test func leavesOrdinaryTextAlone() {
         let text = "Run swift test --filter HostHookCaptureTests, then max_tokens stays 4096."
         #expect(PrivateContentFilter.scrub(text) == text)
+    }
+
+    /// The regex engine stops at a memory limit without saying so, and leaves the rest as it is.
+    @Test(arguments: ["x", #"\n"#, "it's "])
+    func redactsLongQuotedValuesAndWhatFollows(_ unit: String) {
+        let long = String(repeating: unit, count: 400_000)
+        let scrubbed = PrivateContentFilter.scrub("secret=\"\(long)\" password=hunter2")
+        #expect(!scrubbed.contains("hunter2"))
+        #expect(scrubbed.count < 100)
+    }
+
+    /// The Hermes plugin has the same filter in Python and runs the same cases.
+    struct Case: Decodable, Sendable, CustomTestStringConvertible {
+        var name: String
+        var input: String
+        var expected: String
+        var testDescription: String { name }
+
+        static let all: [Case] = {
+            let url = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Resources/hermes/wax-memory-plugin/tests/privacy_filter_cases.json")
+            guard let data = try? Data(contentsOf: url),
+                  let cases = try? JSONDecoder().decode([Case].self, from: data) else { return [] }
+            return cases
+        }()
+    }
+
+    @Test func theSharedCasesAreFound() {
+        #expect(Case.all.count > 20)
+    }
+
+    @Test(arguments: Case.all)
+    func scrubsLikeTheHermesPlugin(_ example: Case) {
+        let scrubbed = PrivateContentFilter.scrub(example.input)
+        #expect(scrubbed == example.expected)
+        #expect(PrivateContentFilter.scrub(scrubbed) == scrubbed)
     }
 }

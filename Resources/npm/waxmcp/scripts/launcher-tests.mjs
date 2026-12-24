@@ -106,6 +106,7 @@ test("install stages and idempotently upgrades the complete runtime", () => {
     assert.equal(fs.existsSync(path.join(installRoot, "skills", "wax-mcp", "SKILL.md")), true);
     assert.equal(fs.existsSync(path.join(installRoot, "plugins", "hermes", "hermes_wax_memory.py")), true);
     assert.equal(fs.existsSync(path.join(installRoot, "plugins", "hermes", "wax_memory_lifecycle.py")), true);
+    assert.equal(fs.existsSync(path.join(installRoot, "plugins", "hermes", "wax_memory_privacy.py")), true);
     assert.match(fs.readFileSync(httpLauncher, "utf8"), /--transport http/);
     assert.equal((fs.statSync(httpLauncher).mode & 0o111) !== 0, true);
     assert.equal(JSON.parse(fs.readFileSync(path.join(installRoot, "install.json"))).version, packageVersion);
@@ -1133,6 +1134,8 @@ function envWithoutWaxBinaries(extra) {
   return env;
 }
 
+// These two run a copy of the package without bundled binaries. In a checkout where they are
+// built, the launcher would start the real server on the real store.
 test("launcher never runs ./.build/debug binaries from the working directory", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "waxmcp-cwd-build-"));
   try {
@@ -1142,7 +1145,7 @@ test("launcher never runs ./.build/debug binaries from the working directory", (
     fs.mkdirSync(debugDir, { recursive: true });
     makeExecutable(path.join(debugDir, "wax-mcp"), `#!/bin/sh\necho ran > '${marker}'\n`);
 
-    const result = spawnSync(process.execPath, [launcher, "--transport", "stdio"], {
+    const result = spawnSync(process.execPath, [stagePackageCopy(path.join(root, "package")), "--transport", "stdio"], {
       cwd: checkout,
       env: envWithoutWaxBinaries({ WAX_MCP_INSTALL_ROOT: path.join(root, "installed") }),
       encoding: "utf8",
@@ -1167,7 +1170,7 @@ test("install without --build ignores ./.build/debug in the working directory", 
     );
     const installRoot = path.join(root, "installed");
 
-    const result = spawnSync(process.execPath, [launcher, "install"], {
+    const result = spawnSync(process.execPath, [stagePackageCopy(path.join(root, "package")), "install"], {
       cwd: checkout,
       env: envWithoutWaxBinaries({ WAX_MCP_INSTALL_ROOT: installRoot }),
       encoding: "utf8",
@@ -1181,7 +1184,7 @@ test("install without --build ignores ./.build/debug in the working directory", 
   }
 });
 
-function stagePackageCopy(directory, version, bundledServerContent) {
+function stagePackageCopy(directory, version = "0.0.0-test", bundledServerContent = undefined) {
   fs.mkdirSync(path.join(directory, "bin"), { recursive: true });
   fs.copyFileSync(launcher, path.join(directory, "bin", "waxmcp.js"));
   const packageInfo = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
@@ -1189,9 +1192,11 @@ function stagePackageCopy(directory, version, bundledServerContent) {
     path.join(directory, "package.json"),
     `${JSON.stringify({ ...packageInfo, version }, null, 2)}\n`
   );
-  const distDir = path.join(directory, "dist", `${os.platform()}-${os.arch()}`);
-  fs.mkdirSync(distDir, { recursive: true });
-  makeExecutable(path.join(distDir, "wax-mcp"), bundledServerContent);
+  if (bundledServerContent !== undefined) {
+    const distDir = path.join(directory, "dist", `${os.platform()}-${os.arch()}`);
+    fs.mkdirSync(distDir, { recursive: true });
+    makeExecutable(path.join(distDir, "wax-mcp"), bundledServerContent);
+  }
   return path.join(directory, "bin", "waxmcp.js");
 }
 

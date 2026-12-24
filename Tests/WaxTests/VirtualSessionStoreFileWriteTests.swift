@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Session manifest and event-log writes fsync. A request that writes one must not
 /// hold a cooperative thread, or the session state lock every lookup takes, while it does.

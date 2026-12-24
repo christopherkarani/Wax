@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 private func withBrokerSearchSeam<T>(
     project: String?,

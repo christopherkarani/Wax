@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 private struct UniqueTokenRankingEmbedder: EmbeddingProvider, Sendable {
     let dimensions = 4

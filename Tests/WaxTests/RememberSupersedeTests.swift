@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// 11/12 Jaccard on `MemorySemantics.similarity` (threshold is 0.88).
 private let originalDecision = "Prefer project-scoped recall and never auto-widen an empty project lane."

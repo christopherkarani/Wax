@@ -1,6 +1,7 @@
 #if MCPServer
 import MCP
 import Wax
+import WaxBroker
 
 func brokerValue(from value: Value) -> AgentBrokerValue {
     switch value {

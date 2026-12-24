@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 // Regressions for `try?` sites that turned a read failure into a clean-looking result.
 

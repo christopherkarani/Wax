@@ -4,6 +4,7 @@ import MCP
 import Testing
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 @Test
 func rememberAndRecallSchemasAdvertiseCWD() throws {

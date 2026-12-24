@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 
 struct HostHookStdinEvent: Equatable, Sendable {
     var eventName: String

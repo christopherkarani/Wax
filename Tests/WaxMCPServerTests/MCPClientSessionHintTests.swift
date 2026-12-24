@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 private func sessionPayload(_ id: UUID) -> AgentBrokerValue {
     .object(["session_id": .string(id.uuidString)])

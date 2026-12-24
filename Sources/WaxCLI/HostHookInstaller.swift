@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 
 enum HostHookHost: String, Sendable, CaseIterable {
     case claude

@@ -1,0 +1,8 @@
+# Added to the rules in the root .swiftlint.yml.
+disabled_rules:
+  - force_try
+  # Equality tests compare a value with itself on purpose.
+  - identical_operands
+
+file_length:
+  warning: 2500

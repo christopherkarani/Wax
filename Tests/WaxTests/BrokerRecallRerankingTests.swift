@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import WaxBroker
 import WaxCore
 @testable import Wax
 import WaxTestSupport

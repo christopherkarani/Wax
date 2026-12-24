@@ -23,7 +23,7 @@ extension MemoryOrchestrator {
         return frame
     }
 
-    func entryFrame(_ id: MemoryID) async -> FrameMeta? {
+    package func entryFrame(_ id: MemoryID) async -> FrameMeta? {
         let index = await currentEntryIndex()
         var frameId = index.storedFrameId(of: id)
         if frameId == nil, !index.framesWithoutStoredID.isEmpty {
@@ -106,19 +106,26 @@ extension MemoryOrchestrator {
     /// `user`'s live memories, newest first, without facts.
     package func memories(user: String?, limit: Int, before: MemoryID?) async throws -> [StoredMemory] {
         guard limit > 0 else { return [] }
-        func savedAt(_ frame: FrameMeta) -> Int64 {
-            frame.milliseconds(MemoryMetadataKeys.createdAtMs) ?? frame.timestamp
+        let index = await currentEntryIndex()
+        // Of two memories saved in one millisecond, the one stored first is older, also
+        // after a correction stored it again.
+        func position(_ frame: FrameMeta) -> (savedAtMs: Int64, firstFrameId: UInt64) {
+            (
+                frame.milliseconds(MemoryMetadataKeys.createdAtMs) ?? frame.timestamp,
+                index.firstFrameId(of: frame)
+            )
         }
         var frames = await wax.frameMetasIncludingPending()
             .filter { $0.isLive && $0.isEntryRoot && $0.role == .document && $0.kind == nil && $0.entryUser == user }
         if let before {
             guard let last = await entryFrame(before, user: user) else { throw Memory.EntryError.notFound(before) }
-            frames.removeAll { (savedAt($0), $0.id) >= (savedAt(last), last.id) }
+            let end = position(last)
+            frames.removeAll { position($0) >= end }
         }
-        frames.sort { (savedAt($0), $0.id) > (savedAt($1), $1.id) }
-        let index = await currentEntryIndex()
+        let positioned = frames.map { (frame: $0, position: position($0)) }
+            .sorted { $0.position > $1.position }
         var memories: [StoredMemory] = []
-        for frame in frames.prefix(limit) {
+        for (frame, position) in positioned.prefix(limit) {
             let stored = try await storedText(of: frame)
             let metadata = frame.metadata?.entries ?? [:]
             let id = MemoryID(document: frame)
@@ -126,7 +133,7 @@ extension MemoryOrchestrator {
             memories.append(StoredMemory(
                 id: id,
                 text: index.redactedRanges[id] == nil ? text : EntryText.closingGaps(in: text),
-                savedAtMs: savedAt(frame),
+                savedAtMs: position.savedAtMs,
                 metadata: metadata,
                 deviceOnly: frame.isDeviceOnly
             ))
