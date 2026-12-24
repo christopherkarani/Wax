@@ -39,7 +39,7 @@ struct AnswerRow: Encodable {
     /// Facts that answer the question, and the ones whose evidence the model saw.
     let gold: [String]
     var goldShown: [String] = []
-    /// 1-based position of each gold fact in a top-10 `Memory.search`; 0 when absent.
+    /// 1-based position of each gold fact in a top-10 `Memory.recall`; 0 when absent.
     var goldRanks: [Int] = []
     var searchMs = 0.0
     var totalMs = 0.0
@@ -226,7 +226,7 @@ struct FMBench {
             }
             var missing = 0
             for result in results where result.error == nil {
-                let hits = try await memory.search(result.marker, options: .init(topK: 20, mode: .textOnly))
+                let hits = try await memory.recall(result.marker, options: .init(limit: 20, mode: .textOnly))
                 if !hits.items.contains(where: { $0.text.contains(result.marker) }) { missing += 1 }
             }
             let errors = results.compactMap(\.error)
@@ -285,7 +285,7 @@ struct FMBench {
 
         if condition != .none {
             let started = ContinuousClock.now
-            let hits = (try? await memory.search(question.question, options: .init(topK: 10)))?.items ?? []
+            let hits = (try? await memory.recall(question.question, limit: 10))?.items ?? []
             row.searchMs = started.milliseconds
             row.goldRanks = gold.map { fact in
                 (hits.firstIndex { $0.text.contains(fact.evidence) } ?? -1) + 1
@@ -382,7 +382,7 @@ struct FMBench {
                 + (userOnly ? [] : [(text: turn.assistant, metadata: configuration.assistantMetadata)])
         }
         guard !documents.isEmpty else { return }
-        _ = try await memory.save(contentsOf: documents)
+        _ = try await memory.remember(contentsOf: documents)
     }
 
     // MARK: - Options

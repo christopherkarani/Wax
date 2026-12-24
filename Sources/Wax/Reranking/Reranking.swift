@@ -20,7 +20,7 @@ public struct RerankingOptions: Sendable, Equatable {
     /// How many of the top retrieval candidates are rescored. Candidates below this
     /// window keep their retrieval order, after the reranked ones. Clamped to
     /// ``candidateCountRange``. The search fetches at least this many candidates even when
-    /// ``Memory/SearchOptions/topK`` is smaller, so reranking can promote a candidate into
+    /// ``Memory/RecallOptions/limit`` is smaller, so reranking can promote a candidate into
     /// the returned results.
     public var candidateCount: Int {
         didSet { candidateCount = Self.clampCandidateCount(candidateCount) }

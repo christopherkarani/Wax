@@ -152,7 +152,7 @@ struct WaxMemoryTurnRecorder: Sendable {
 
     private func save(_ text: String, metadata: [String: String]) async {
         do {
-            try await memory.save(text, metadata: metadata)
+            try await memory.remember(text, metadata: metadata)
         } catch {
             report(error, doing: "save turn", fallback: "turn not saved")
         }

@@ -1,4 +1,4 @@
-/// Search mode for unified search and `Memory.search` / `MemoryOrchestrator` recall.
+/// Search mode for unified search and `Memory.recall` / `MemoryOrchestrator` recall.
 ///
 /// Apps keep writing ``Memory/RetrievalMode``, a public typealias of this type.
 ///

@@ -67,7 +67,7 @@ private enum SaveBatch {
         _ query: String,
         mode: Memory.RetrievalMode
     ) async throws -> [Hit] {
-        let results = try await memory.search(query, options: .init(topK: 5, mode: mode))
+        let results = try await memory.search(query, options: .init(limit: 5, mode: mode))
         return results.items.map { Hit(frameId: $0.frameId, text: $0.text) }
     }
 
@@ -167,7 +167,7 @@ private actor BatchCallCountingEmbedder: EmbeddingProvider {
             let ids = try await batched.save(contentsOf: texts, metadata: metadata)
 
             #expect(ids == expected)
-            let hit = try await batched.search(SaveBatch.passage(11), options: .init(topK: 1, mode: .vectorOnly))
+            let hit = try await batched.search(SaveBatch.passage(11), options: .init(limit: 1, mode: .vectorOnly))
             #expect(hit.items.first?.frameId == ids[1])
             #expect(hit.items.first?.metadata["source"] == "import")
             try await sequential.close()
@@ -254,7 +254,7 @@ private actor BatchCallCountingEmbedder: EmbeddingProvider {
             for mode: Memory.RetrievalMode in [.vectorOnly, .textOnly] {
                 let results = try await reopened.search(
                     SaveBatch.passage(index),
-                    options: .init(topK: 1, mode: mode)
+                    options: .init(limit: 1, mode: mode)
                 )
                 #expect(results.items.first?.frameId == ids[index])
                 #expect(results.items.first?.metadata["row"] == String(index))
