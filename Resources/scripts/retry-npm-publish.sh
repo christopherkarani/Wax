@@ -13,11 +13,19 @@ trap 'rm -f "$LOG"' EXIT
 NAME="$(node -p 'require("./package.json").name')"
 VERSION="$(node -p 'require("./package.json").version')"
 
+published() { [[ "$(npm view "$NAME@$VERSION" version 2>/dev/null || true)" == "$VERSION" ]]; }
+
+if published; then
+  echo "::error::$NAME@$VERSION is already on npm, and a version can't be replaced. Release a new version." >&2
+  exit 1
+fi
+
 for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
   if "$@" 2>&1 | tee "$LOG"; then exit 0; fi
 
-  # The registry may have taken the package although the answer was an error.
-  if [[ "$(npm view "$NAME@$VERSION" version 2>/dev/null || true)" == "$VERSION" ]]; then
+  # npm may have taken the package although the answer was an error. `npm view` can show that
+  # late, and then the next attempt is told that the version exists.
+  if published || { ((attempt > 1)) && grep -q 'previously published' "$LOG"; }; then
     echo "$NAME@$VERSION is on npm; ignoring the error above."
     exit 0
   fi
