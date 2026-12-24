@@ -14,7 +14,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.56"),
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54"),
 ]
 ```
 

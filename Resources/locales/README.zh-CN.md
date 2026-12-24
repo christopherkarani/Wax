@@ -51,16 +51,17 @@ Wax 是一款专为下一代 AI Agent 设计的 Swift 原生持久化引擎。�
 
 ## 性能
 
-Wax 针对 M 系列芯片架构进行了优化，即使在大规模本地索引下也能提供近乎瞬时的检索。
+Wax 针对 M 系列芯片架构进行了优化，关闭重排序时，可在数毫秒内检索本地的 100,000 个段落。
 
-### 检索延迟 (p95)
-*越低越好。以毫秒为单位。*
+### 检索延迟
 
-```text
-Wax (混合)    |██ 6.1ms
-SQLite (文本) |████ 12ms
-云端 RAG      |██████████████████████████████████████████████████ 150ms+
-```
+| 检索 | 语料 | p50 | p95 |
+|:---|:---|---:|---:|
+| 混合检索，启用重排序（默认） | LongMemEval-S | 232 ms | 331 ms |
+| 混合检索，关闭重排序 | 100,000 个段落 | 4.6 ms | 14.8 ms |
+| 仅向量 | 100,000 个段落 | 1.09 ms | 1.57 ms |
+
+在 M3 Max 上测得。启用重排序的一行是在同时运行四个任务的高负载机器上测得的；其他行使用预先计算的查询向量。测试方法：[2026-11-06-memory-benchmarks.md](../docs/benchmarks/2026-11-06-memory-benchmarks.md)
 
 ### 冷启动时间 (p95)
 *越低越好。以毫秒为单位。*
@@ -206,7 +207,7 @@ struct AgentMemory {
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.56")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
 ]
 ```
 

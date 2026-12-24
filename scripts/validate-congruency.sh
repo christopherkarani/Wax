@@ -163,13 +163,8 @@ PLUGIN_SURFACES+=(
   "openclaw-npm:$(read_pkg_version "$OPENCLAW_NPM_PKG")"
   "openclaw-npm-dep:$(node -p "require('$OPENCLAW_NPM_PKG/package.json').dependencies.waxmcp" 2>/dev/null || echo "NOT_FOUND")"
 )
-# Swift package install snippets (SwiftPM resolves the plain `<version>` tag).
-for doc in README.md Resources/locales/README.{es,fr,ja,ko,pt,zh-CN}.md \
-  Sources/Wax/Wax.docc/Articles/GettingStarted.md \
-  Resources/website/docs/ios/getting-started.md Resources/skills/public/wax/SKILL.md; do
-  PLUGIN_SURFACES+=("swiftpm-$doc:$(sed -nE 's|.*christopherkarani/Wax\.git", from: "([^"]+)".*|\1|p' "$ROOT/$doc" 2>/dev/null | head -n1 || true)")
-done
-PLUGIN_SURFACES+=("swiftpm-xcode-project:$(sed -nE 's|.*minimumVersion = ([0-9.]+);.*|\1|p' "$ROOT/Resources/skills/public/wax/references/xcode-project.md" | head -n1)")
+# The Swift install snippets name the newest published version instead, which
+# Resources/scripts/quality/swift_install_snippets_tests.sh checks.
 for surface in "${PLUGIN_SURFACES[@]}"; do
   if [[ "${surface#*:}" != "$CANONICAL" ]]; then
     CONGRUENT=false

@@ -49,7 +49,7 @@ are examples: any 24 hexadecimal digits that the file doesn't use yet.
 			repositoryURL = "https://github.com/christopherkarani/Wax.git";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 0.1.56;
+				minimumVersion = 0.1.54;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

@@ -25,7 +25,7 @@ Two products: `Wax`, and `WaxUI` for the ready-made memory screen.
 In a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.56")
+.package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
 // in the target's dependencies:
 .product(name: "Wax", package: "Wax"),
 .product(name: "WaxUI", package: "Wax"),

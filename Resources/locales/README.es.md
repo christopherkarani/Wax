@@ -51,16 +51,17 @@ La mayoría de los sistemas RAG requieren una base de datos, un almacén de vect
 
 ## Rendimiento
 
-Wax está optimizado para la arquitectura de la serie M, proporcionando una recuperación casi instantánea incluso con índices locales a gran escala.
+Wax está optimizado para la arquitectura de la serie M, y busca en 100.000 pasajes locales en milisegundos cuando el reranking está desactivado.
 
-### Latencia de recuperación (p95)
-*Menor es mejor. Medido en milisegundos.*
+### Latencia de búsqueda
 
-```text
-Wax (Híbrido) |██ 6.1ms
-SQLite (Texto) |████ 12ms
-RAG en la nube |██████████████████████████████████████████████████ 150ms+
-```
+| Búsqueda | Corpus | p50 | p95 |
+|:---|:---|---:|---:|
+| Híbrida con reranking (por defecto) | LongMemEval-S | 232 ms | 331 ms |
+| Híbrida sin reranking | 100.000 pasajes | 4.6 ms | 14.8 ms |
+| Solo vectorial | 100.000 pasajes | 1.09 ms | 1.57 ms |
+
+Medido en un M3 Max. La fila con reranking se midió en una máquina cargada con cuatro tareas a la vez; las demás usan vectores de consulta precalculados. Método: [2026-11-06-memory-benchmarks.md](../docs/benchmarks/2026-11-06-memory-benchmarks.md)
 
 ### Tiempo de apertura en frío (p95)
 *Menor es mejor. Medido en milisegundos.*
@@ -206,7 +207,7 @@ struct AgentMemory {
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.56")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
 ]
 ```
 

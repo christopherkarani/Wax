@@ -37,9 +37,34 @@ jobs:
       - name: Run Production Gate
         run: bash Resources/scripts/quality/production_readiness_gates.sh full
 
+  # npm tokens expire after 90 days at most, and publishing is the last step. Check the
+  # token first, so a dead one shows up before the build instead of after it.
+  npm-access:
+    name: Check npm access
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Check the npm token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            echo "::notice::NPM_TOKEN is not set; publishing relies on npm trusted publishing."
+            exit 0
+          fi
+          if ! npm whoami; then
+            echo "::error::npm rejects the NPM_TOKEN secret; it has probably expired. Replace it, or set up trusted publishing and delete it, then re-run the failed jobs."
+            exit 1
+          fi
+
   build:
     name: Build wax + wax-mcp (${{ matrix.platform }})
-    needs: gates
+    needs: [gates, npm-access]
     strategy:
       fail-fast: false
       matrix:
@@ -183,7 +208,7 @@ jobs:
 
   publish:
     name: Publish waxmcp to npm
-    needs: [gates, build]
+    needs: [gates, npm-access, build]
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'waxmcp-v') }}
     permissions:
@@ -270,13 +295,18 @@ jobs:
           # Ensures subsequent steps can authenticate with secrets.NPM_TOKEN
           # via NODE_AUTH_TOKEN (required by the registry-url .npmrc template).
 
+      # npm 11.5.1 and later can publish without a token, once waxmcp on npmjs.com names
+      # this workflow as its trusted publisher. Until then it falls back to NPM_TOKEN.
+      - name: Install npm with trusted publishing
+        run: npm install -g npm@11.21.3
+
       - name: Test launcher, installer, and MCP handshake
         working-directory: Resources/npm/waxmcp
         run: npm test
 
       - name: Publish package
         working-directory: Resources/npm/waxmcp
-        run: npm publish --access public --provenance
+        run: bash ../../scripts/retry-npm-publish.sh npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

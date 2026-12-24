@@ -51,16 +51,17 @@ A maioria dos sistemas RAG exige uma base de dados, um armazenamento vetorial e 
 
 ## Desempenho
 
-O Wax é otimizado para a arquitetura da série M, proporcionando recuperação quase instantânea, mesmo com índices locais de grande escala.
+O Wax é otimizado para a arquitetura da série M, e busca em 100.000 passagens locais em milissegundos quando o reranking está desativado.
 
-### Latência de recuperação (p95)
-*Quanto menor, melhor. Medido em milissegundos.*
+### Latência de busca
 
-```text
-Wax (Híbrido) |██ 6.1ms
-SQLite (Texto) |████ 12ms
-RAG na Nuvem  |██████████████████████████████████████████████████ 150ms+
-```
+| Busca | Corpus | p50 | p95 |
+|:---|:---|---:|---:|
+| Híbrida com reranking (padrão) | LongMemEval-S | 232 ms | 331 ms |
+| Híbrida sem reranking | 100.000 passagens | 4.6 ms | 14.8 ms |
+| Somente vetorial | 100.000 passagens | 1.09 ms | 1.57 ms |
+
+Medido em um M3 Max. A linha com reranking foi medida em uma máquina carregada com quatro tarefas ao mesmo tempo; as demais usam vetores de consulta pré-calculados. Método: [2026-11-06-memory-benchmarks.md](../docs/benchmarks/2026-11-06-memory-benchmarks.md)
 
 ### Tempo de abertura a frio (p95)
 *Quanto menor, melhor. Medido em milissegundos.*
@@ -206,7 +207,7 @@ Deseja armazenar fatos persistentes e raciocínio de longo prazo? Veja [Memória
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.56")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
 ]
 ```
 

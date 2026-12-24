@@ -56,6 +56,10 @@ jobs:
         run: bash Resources/scripts/quality/verify_public_snippets.sh
       - name: Release workflow contract
         run: bash Resources/scripts/quality/release_workflow_tests.sh
+      - name: npm publish retry
+        run: bash Resources/scripts/quality/npm_publish_retry_tests.sh
+      - name: Swift install snippets name a published version
+        run: bash Resources/scripts/quality/swift_install_snippets_tests.sh
       - name: Linux CI workflow contract
         run: bash Resources/scripts/quality/linux_ci_workflow_tests.sh
       - name: MiniLM test gating contract
