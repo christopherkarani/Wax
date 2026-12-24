@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Compaction no longer keeps a forgotten memory's title, tags, labels and metadata, which can repeat its words. It keeps only what sync needs to stop the memory coming back: links, kind and sync markers.
+- New stores can be read only by the account that created them (0600). They were 0644, so any account on the same machine could read the memories in them. The broker also tightens the stores it serves that still have the old default, and leaves a mode you set yourself alone. Compacting on Linux keeps a store's permissions.
+- Fixed a batch write larger than the store's write-ahead log failing with `capacityExceeded`, as did later writes to the open store.
+- Secrets are now also removed from captured text when they appear as a password in a URL (`https://user:password@host`), a command flag (`--password`, `curl -u`, `mysql -p`) or a JSON field.
+- Fixed the Hermes plugin saving turns, delegations, mirrored memory writes and handoffs as typed, including `<private>` spans and credentials. They now pass the same filter as the other hosts.
+- The install instructions name a version that exists. They named the one being prepared, which Xcode and SwiftPM could not find until its release finished. Speed figures in the README are now for the default configuration.
+- Releases check npm access before the tests and builds instead of after them, and retry a publish that fails for a passing reason. 0.1.52 to 0.1.55 never reached npm.
+- Apps that import `Wax` no longer compile the agent broker, 42% of the code in that target. It moved to its own target, which only `wax-mcp` and `wax-cli` use. No public API changed.
+- CI now lints Swift code, requires tests to run at least 85% of WaxCore's lines, and checks WaxCore for data races every night.
+
 ## 0.1.56 (2026-12-23)
 
 0.1.55 was tagged but never published. Its changes are included here.
