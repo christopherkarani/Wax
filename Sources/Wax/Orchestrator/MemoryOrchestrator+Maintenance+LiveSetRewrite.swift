@@ -234,10 +234,12 @@ package extension MemoryOrchestrator {
         )
     }
 
-    /// What a deleted frame keeps when its text is dropped: who it was, what it replaced, and
-    /// what syncing its removal needs.
+    /// What a deleted frame keeps when its text is dropped: whose it was, its place among the
+    /// others, what it replaced, and what syncing its removal needs.
     private static let metadataKeptWithoutText: Set<String> = [
         MemoryID.metadataKey,
+        EntryMetadata.user,
+        MemoryMetadataKeys.createdAtMs,
         EntryMetadata.replaces,
         EntryMetadata.factReplaces,
         EntryMetadata.redactionsApplied,
@@ -249,7 +251,11 @@ package extension MemoryOrchestrator {
     /// a deleted frame's content drops them too.
     private static func subsetForRewrite(from frame: FrameMeta, dropsDeletedText: Bool) -> FrameMetaSubset {
         if dropsDeletedText, frame.status == .deleted {
-            let kept = frame.metadata?.entries.filter { metadataKeptWithoutText.contains($0.key) } ?? [:]
+            var kept = frame.metadata?.entries.filter { metadataKeptWithoutText.contains($0.key) } ?? [:]
+            if frame.isEntryRoot, kept[MemoryID.metadataKey] == nil {
+                // Without a stored ID, the ID is a hash of all the metadata.
+                kept[MemoryID.metadataKey] = MemoryID(document: frame).description
+            }
             return FrameMetaSubset(
                 kind: frame.kind,
                 role: frame.role,

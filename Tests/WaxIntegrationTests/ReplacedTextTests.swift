@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
-import WaxCore
+@testable import WaxCore
 import WaxTestSupport
 
 /// Closing a store compacts it. What was replaced is history and keeps its text; what was
@@ -112,6 +112,55 @@ func forgottenWordsLeaveTheFileWhenItIsCompacted(text: String) async throws {
     }
 }
 
+/// A list on screen can end with a memory that was forgotten since, and ask for what follows it.
+@Test func aForgottenMemoryStillMarksItsPlaceInTheListAfterClosing() async throws {
+    try await TempFiles.withTempFile { url in
+        var ana = Memory(orchestrator: try await open(url)).user("ana")
+        let oldest = try await ana.remember("The first thing.")
+        let middle = try await ana.remember("The second thing.")
+        try await ana.remember("The third thing.")
+        try await ana.forget(middle)
+        try await ana.close()
+
+        let memory = Memory(orchestrator: try await open(url))
+        ana = memory.user("ana")
+        #expect(try await ana.entries(before: middle).map(\.id) == [oldest])
+        try await ana.forget(middle)
+        await #expect(throws: Memory.EntryError.notFound(middle)) {
+            try await memory.entries(before: middle)
+        }
+        try await memory.close()
+    }
+}
+
+/// A memory from before memories had IDs has one that is computed from its metadata.
+@Test func compactionKeepsTheIDOfADeletedFrameThatNeverStoredOne() async throws {
+    try await TempFiles.withTempFile { url in
+        let ids: [MemoryID]
+        do {
+            let wax = try await Wax.create(at: url)
+            let hashed = Metadata([RememberDedupIndex.contentHashKey: "abc", "app": "Zeppelin"])
+            for metadata in [hashed, Metadata(["app": "Zeppelin"]), nil] {
+                let frame = try await wax.put(Data("gone".utf8), options: FrameMetaSubset(metadata: metadata))
+                try await wax.delete(frameId: frame)
+            }
+            try await wax.commit()
+            ids = await wax.frameMetas().map(MemoryID.init(document:))
+            try await wax.close()
+        }
+        let compacted = url.deletingPathExtension().appendingPathExtension("compacted.wax")
+        defer { try? FileManager.default.removeItem(at: compacted) }
+        let store = try await open(url)
+        try await store.rewriteLiveSet(to: compacted)
+        try await store.close()
+
+        let rewritten = try await Wax.open(at: compacted)
+        #expect(await rewritten.frameMetas().map(MemoryID.init(document:)) == ids)
+        #expect(await rewritten.frameMetas().allSatisfy { $0.metadata?.entries["app"] == nil })
+        try await rewritten.close()
+    }
+}
+
 @Test func compactionKeepsOnlyWhatLinksADeletedFrameToOthers() async throws {
     try await TempFiles.withTempFile { url in
         let id = MemoryID(), older = MemoryID()
@@ -125,6 +174,8 @@ func forgottenWordsLeaveTheFileWhenItIsCompacted(text: String) async throws {
                     MemoryID.metadataKey: id.description,
                     EntryMetadata.replaces: older.description,
                     EntryMetadata.deviceOnly: "true",
+                    EntryMetadata.user: "ana",
+                    MemoryMetadataKeys.createdAtMs: "1700000000000",
                     MemoryMetadataKeys.files: "Zeppelin",
                     "app": "Zeppelin",
                 ])
@@ -148,6 +199,8 @@ func forgottenWordsLeaveTheFileWhenItIsCompacted(text: String) async throws {
             MemoryID.metadataKey: id.description,
             EntryMetadata.replaces: older.description,
             EntryMetadata.deviceOnly: "true",
+            EntryMetadata.user: "ana",
+            MemoryMetadataKeys.createdAtMs: "1700000000000",
         ])
         try await rewritten.close()
     }
