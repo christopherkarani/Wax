@@ -11,51 +11,31 @@ from typing import Any, List, Pattern, Tuple
 
 REDACTION_MARKER = "[redacted]"
 
-# A value after a key: scrubbed already, quoted, or up to the next space or quote.
-_VALUE = r"""(\[redacted\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|["']?[^\s"']+)"""
+# A quoted value, which may hold escaped quotes.
+_QUOTED = r"""(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^'\\]*(?:\\[\s\S][^'\\]*)*')"""
+# A value up to the next space. A quote ends it unless more of the value follows.
+_WORD = r"""[^\s"']+(?:["'](?![\s"',;:)}\]>]|$)[^\s"']+)*"""
+# A value after a key. One that is redacted already stays as it is.
+_VALUE = r"""(?:\[redacted\]|""" + _QUOTED + r"""|["']?""" + _WORD + ")"
+# What a credential is called, or what its name ends with.
+_NAME = (
+    r"(?:password|passwd|passphrase|secret|token|[_-](?:pass|pwd)"
+    r"|(?:api|auth|access|private|secret|encryption)[_-]?key)"
+)
+# Between a name and its value: `=`, `:`, `:=`, `==` or `=>`, but not the `::` of a scope.
+_ASSIGN = r"""\\*["']?\s*(?:[:=]={1,2}|=>|=|:(?!:))\s*"""
+# Space between the words of a command, which can go on after a backslash.
+_GAP = r"(?:\s|\\\n)+"
+# The rest of a command, up to where the same command starts again.
+_CURL = r"\bcurl\b(?:\\\n|(?!\bcurl\b)[^\n])*?\s(?:-[A-Za-z]{0,10}[uU]\s*|--(?:proxy-)?user(?:=|" + _GAP + "))"
+_MYSQL = r"\b(?:mysql|mariadb)(?:\\\n|(?!\b(?:mysql|mariadb))[^\n])*?\s-p"
 
 _PRIVATE_OPEN = re.compile(r"<private>", re.IGNORECASE)
 _PRIVATE_CLOSE = re.compile(r"</private>", re.IGNORECASE)
 
 # Each pattern with the text that replaces it.
 _SECRET_PATTERNS: List[Tuple[Pattern[str], str]] = [
-    # ENV_NAME=value where the uppercase name looks like a credential, also as a JSON key.
-    (
-        re.compile(
-            r"\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_]*)"
-            r"""(["']?\s*[=:]\s*)""" + _VALUE
-        ),
-        r"\1\2" + REDACTION_MARKER,
-    ),
-    # password=value / "api_key": "value" in any case (exact words only).
-    (
-        re.compile(
-            r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)"
-            r"""(["']?\s*[=:]\s*)""" + _VALUE
-        ),
-        r"\1\2" + REDACTION_MARKER,
-    ),
-    # --password value
-    (
-        re.compile(
-            r"(?i)(?<!\S)(--?(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s+)"
-            r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\-|&;<>][^\s"']*)"""
-        ),
-        r"\1" + REDACTION_MARKER,
-    ),
-    # scheme://user:password@host
-    (re.compile(r"""(://[^\s:/@"']*:)[^\s/"']+@"""), r"\1" + REDACTION_MARKER + "@"),
-    # curl -u user:password
-    (
-        re.compile(r"""(\bcurl\b[^\n]*?\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=))["']?[^\s:"']+:)[^\s"']+"""),
-        r"\1" + REDACTION_MARKER,
-    ),
-    # mysql -ppassword, sshpass -p password
-    (
-        re.compile(r"(\b(?:mysql|mariadb)[\w-]*\b[^\n]*?\s-p|\bsshpass\s+-p\s*)" + _VALUE),
-        r"\1" + REDACTION_MARKER,
-    ),
-    # Authorization headers.
+    # Authorization headers. First, because `token: Bearer abc` is also a name and a value.
     (
         re.compile(
             r"""(?i)\b(authorization["']?\s*:\s*["']?(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]+"""
@@ -63,6 +43,31 @@ _SECRET_PATTERNS: List[Tuple[Pattern[str], str]] = [
         r"\1" + REDACTION_MARKER,
     ),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}"), r"\1" + REDACTION_MARKER),
+    # ENV_NAME=value where the uppercase name looks like a credential, also as a JSON key.
+    (
+        re.compile(
+            r"\b((?=[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY"
+            r"|CREDENTIAL|_(?:PASS|PWD)(?![A-Z0-9_])))[A-Z0-9_]+" + _ASSIGN + ")" + _VALUE
+        ),
+        r"\1" + REDACTION_MARKER,
+    ),
+    # password=value / "api_key": "value" / dbPassword: value in any case.
+    (re.compile("(?i)(" + _NAME + _ASSIGN + ")" + _VALUE), r"\1" + REDACTION_MARKER),
+    # --password value
+    (
+        re.compile(r"(?i)(?<!\S)(--?[\w-]*?" + _NAME + _GAP + ")(?:" + _QUOTED + r"|(?![\-|&;<>\\])" + _WORD + ")"),
+        r"\1" + REDACTION_MARKER,
+    ),
+    # scheme://user:password@host, but not the port in http://host:80?mail=a@b
+    (
+        re.compile(r"""(://[^\s:/@"']*:)(?!\d{1,5}[?#,;<>()\[\]])[^\s/"']+@"""),
+        r"\1" + REDACTION_MARKER + "@",
+    ),
+    # curl -u 'user:password', then curl -u user:password
+    (re.compile("(" + _CURL + r"""(["'])[^\s:"']+:)[^\n]*?(?=\2)"""), r"\1" + REDACTION_MARKER),
+    (re.compile("(" + _CURL + r"""["']?[^\s:"']+:)""" + _VALUE), r"\1" + REDACTION_MARKER),
+    # mysql -ppassword, sshpass -p password
+    (re.compile("(" + _MYSQL + r"|\bsshpass\s+-p\s*)" + _VALUE), r"\1" + REDACTION_MARKER),
     # Well-known key prefixes.
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), REDACTION_MARKER),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), REDACTION_MARKER),

@@ -42,43 +42,53 @@ package enum PrivateContentFilter {
     }
 
     /// A quoted value, which may hold escaped quotes.
-    private static let quotedValue = #""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"#
-    /// A value after a key: scrubbed already, quoted, or up to the next space or quote.
-    private static let value = #"(\[redacted\]|"# + quotedValue + #"|["']?[^\s"']+)"#
+    private static let quoted = #"(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^'\\]*(?:\\[\s\S][^'\\]*)*')"#
+    /// A value up to the next space. A quote ends it unless more of the value follows.
+    private static let word = #"[^\s"']+(?:["'](?![\s"',;:)}\]>]|$)[^\s"']+)*"#
+    /// A value after a key. One that is redacted already stays as it is.
+    private static let value = #"(?:\[redacted\]|"# + quoted + #"|["']?"# + word + ")"
+    /// What a credential is called, or what its name ends with.
+    private static let name = #"(?:password|passwd|passphrase|secret|token|[_-](?:pass|pwd)"#
+        + #"|(?:api|auth|access|private|secret|encryption)[_-]?key)"#
+    /// Between a name and its value: `=`, `:`, `:=`, `==` or `=>`, but not the `::` of a scope.
+    private static let assign = #"\\*["']?\s*(?:[:=]={1,2}|=>|=|:(?!:))\s*"#
+    /// Space between the words of a command, which can go on after a backslash.
+    private static let gap = #"(?:\s|\\\n)+"#
+    /// The rest of a command, up to where the same command starts again.
+    private static let curl = #"\bcurl\b(?:\\\n|(?!\bcurl\b)[^\n])*?\s(?:-[A-Za-z]{0,10}[uU]\s*|--(?:proxy-)?user(?:=|"# + gap + "))"
+    private static let mysql = #"\b(?:mysql|mariadb)(?:\\\n|(?!\b(?:mysql|mariadb))[^\n])*?\s-p"#
 
     private static let secretPatterns: [(NSRegularExpression, String)] = {
         let specs: [(String, String)] = [
-            // ENV_NAME=value where the uppercase name looks like a credential, also as a JSON key.
-            (
-                #"\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_]*)(["']?\s*[=:]\s*)"# + value,
-                "$1$2" + redactionMarker
-            ),
-            // password=value / "api_key": "value" in any case (exact words only).
-            (
-                #"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(["']?\s*[=:]\s*)"# + value,
-                "$1$2" + redactionMarker
-            ),
-            // --password value
-            (
-                #"(?i)(?<!\S)(--?(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s+)("#
-                    + quotedValue + #"|[^\s"'\-|\&;<>][^\s"']*)"#,
-                "$1" + redactionMarker
-            ),
-            // scheme://user:password@host
-            (#"(://[^\s:/@"']*:)[^\s/"']+@"#, "$1" + redactionMarker + "@"),
-            // curl -u user:password
-            (
-                #"(\bcurl\b[^\n]*?\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=))["']?[^\s:"']+:)[^\s"']+"#,
-                "$1" + redactionMarker
-            ),
-            // mysql -ppassword, sshpass -p password
-            (#"(\b(?:mysql|mariadb)[\w-]*\b[^\n]*?\s-p|\bsshpass\s+-p\s*)"# + value, "$1" + redactionMarker),
-            // Authorization headers.
+            // Authorization headers. First, because `token: Bearer abc` is also a name and a value.
             (
                 #"(?i)\b(authorization["']?\s*:\s*["']?(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]+"#,
                 "$1" + redactionMarker
             ),
             (#"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}"#, "$1" + redactionMarker),
+            // ENV_NAME=value where the uppercase name looks like a credential, also as a JSON key.
+            (
+                #"\b((?=[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY"#
+                    + #"|CREDENTIAL|_(?:PASS|PWD)(?![A-Z0-9_])))[A-Z0-9_]+"# + assign + ")" + value,
+                "$1" + redactionMarker
+            ),
+            // password=value / "api_key": "value" / dbPassword: value in any case.
+            ("(?i)(" + name + assign + ")" + value, "$1" + redactionMarker),
+            // --password value
+            (
+                #"(?i)(?<!\S)(--?[\w-]*?"# + name + gap + ")(?:" + quoted + #"|(?![\-|\&;<>\\])"# + word + ")",
+                "$1" + redactionMarker
+            ),
+            // scheme://user:password@host, but not the port in http://host:80?mail=a@b
+            (
+                #"(://[^\s:/@"']*:)(?!\d{1,5}[?#,;<>()\[\]])[^\s/"']+@"#,
+                "$1" + redactionMarker + "@"
+            ),
+            // curl -u 'user:password', then curl -u user:password
+            ("(" + curl + #"(["'])[^\s:"']+:)[^\n]*?(?=\2)"#, "$1" + redactionMarker),
+            ("(" + curl + #"["']?[^\s:"']+:)"# + value, "$1" + redactionMarker),
+            // mysql -ppassword, sshpass -p password
+            ("(" + mysql + #"|\bsshpass\s+-p\s*)"# + value, "$1" + redactionMarker),
             // Well-known key prefixes.
             (#"\bsk-[A-Za-z0-9_-]{16,}"#, redactionMarker),
             (#"\bgh[pousr]_[A-Za-z0-9]{20,}"#, redactionMarker),
@@ -94,11 +104,21 @@ package enum PrivateContentFilter {
     }()
 
     /// Replace obvious credentials with ``redactionMarker``.
+    ///
+    /// The regex engine gives up on some very long values. What it did not read could hold a
+    /// credential, so the marker then replaces the whole text.
     package static func redactSecrets(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         var current = text
         for (regex, template) in secretPatterns {
             let range = NSRange(current.startIndex..<current.endIndex, in: current)
+            var found = false, gaveUp = false
+            regex.enumerateMatches(in: current, options: .reportCompletion, range: range) { match, flags, _ in
+                found = found || match != nil
+                gaveUp = gaveUp || flags.contains(.internalError)
+            }
+            guard !gaveUp else { return redactionMarker }
+            guard found else { continue }
             current = regex.stringByReplacingMatches(
                 in: current,
                 options: [],

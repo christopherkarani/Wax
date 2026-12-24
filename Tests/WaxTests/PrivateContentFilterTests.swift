@@ -32,6 +32,15 @@ struct PrivateContentFilterTests {
         #expect(PrivateContentFilter.scrub(text) == text)
     }
 
+    /// The regex engine stops at a memory limit without saying so, and leaves the rest as it is.
+    @Test(arguments: ["x", #"\n"#, "it's "])
+    func redactsLongQuotedValuesAndWhatFollows(_ unit: String) {
+        let long = String(repeating: unit, count: 400_000)
+        let scrubbed = PrivateContentFilter.scrub("secret=\"\(long)\" password=hunter2")
+        #expect(!scrubbed.contains("hunter2"))
+        #expect(scrubbed.count < 100)
+    }
+
     /// The Hermes plugin has the same filter in Python and runs the same cases.
     struct Case: Decodable, Sendable, CustomTestStringConvertible {
         var name: String

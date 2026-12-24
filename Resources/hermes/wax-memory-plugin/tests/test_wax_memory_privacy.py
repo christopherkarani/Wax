@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -30,6 +31,15 @@ class PrivacyFilterTests(unittest.TestCase):
     def test_missing_text(self) -> None:
         self.assertEqual(scrub(None), "")
         self.assertEqual(scrub(""), "")
+
+    def test_long_text_takes_time_in_proportion(self) -> None:
+        # Twice the text may take twice as long, not four times: these took up to 26 seconds.
+        for unit in ("TOKEN", "curl ", "curl -u ", "mysql ", "mysql-", "-uuuu", "--a-", "password ", "password=\""):
+            with self.subTest(unit):
+                text = unit * (100_000 // len(unit))
+                started = time.process_time()
+                scrub(text)
+                self.assertLess(time.process_time() - started, 5)
 
 
 if __name__ == "__main__":
