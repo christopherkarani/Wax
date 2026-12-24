@@ -161,7 +161,7 @@ package final class FileLock {
             let openFlags = flags | O_CLOEXEC | (createIfMissing ? O_CREAT : 0)
             let descriptor: Int32
             if createIfMissing {
-                descriptor = open(path, openFlags, mode_t(0o644))
+                descriptor = open(path, openFlags, mode_t(StoreFilePermissions.ownerOnly))
             } else {
                 descriptor = open(path, openFlags)
             }

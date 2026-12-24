@@ -101,12 +101,10 @@ package struct FrameMeta: Equatable, Sendable {
     }
 
     /// Whether compaction must keep the frame's content. A replaced memory is history, not
-    /// garbage: it is still listed, dated and synced. Other replaced frames, such as an older
-    /// access-stats snapshot, are garbage.
+    /// garbage: it is still listed, read and synced. Deleted frames are garbage, and so are
+    /// replaced system frames, such as an older access-stats snapshot.
     package var needsPayload: Bool {
-        guard status == .active else { return false }
-        return supersededBy == nil
-            || (role == .document && metadata?.entries[RememberDedupIndex.contentHashKey] != nil)
+        status == .active && (supersededBy == nil || role == .document || role == .chunk)
     }
 }
 

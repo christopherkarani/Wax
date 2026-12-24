@@ -36,7 +36,7 @@ package enum AsyncTimeout {
     ///   nanoseconds never fire.
     package static func run<T: Sendable>(
         timeout: Duration,
-        operation name: StaticString,
+        operation name: String,
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         try await run(timeout: timeout, operation: name, startingWith: { body in Task { await body() } }, operation)
@@ -47,7 +47,7 @@ package enum AsyncTimeout {
     /// a plain `Task`.
     static func run<T: Sendable>(
         timeout: Duration,
-        operation name: StaticString,
+        operation name: String,
         startingWith launch: (@escaping @Sendable () async -> Void) -> Task<Void, Never>,
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
@@ -74,7 +74,7 @@ package enum AsyncTimeout {
             )
             timer.schedule(deadline: dispatchDeadline(after: timeout))
             timer.setEventHandler {
-                finish(.failure(TimeoutError(operation: String(describing: name), timeout: timeout)))
+                finish(.failure(TimeoutError(operation: name, timeout: timeout)))
             }
             deadline.install(timer)
             timer.resume()

@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 import WaxCore
 
 enum AgentBrokerPolicy {

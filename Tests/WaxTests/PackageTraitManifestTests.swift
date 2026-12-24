@@ -35,7 +35,7 @@ import Testing
 }
 
 @Test func brokerStartTimeoutDefaultAllowsParallelProcessTests() throws {
-    let source = try PackageSource.load("Sources/Wax/Broker/AgentBrokerClient.swift")
+    let source = try PackageSource.load("Sources/WaxBroker/AgentBrokerClient.swift")
 
     #expect(source.contains("envKey: \"WAX_BROKER_START_TIMEOUT_SECS\""))
     #expect(source.contains("defaultValue: 10.0"))
@@ -43,7 +43,7 @@ import Testing
 }
 
 @Test func brokerAutostartUsesIndependentNullDeviceDescriptors() throws {
-    let source = try PackageSource.load("Sources/Wax/Broker/AgentBrokerClient.swift")
+    let source = try PackageSource.load("Sources/WaxBroker/AgentBrokerClient.swift")
 
     #expect(source.contains("FileHandle(forReadingAtPath: \"/dev/null\")"))
     #expect(source.contains("FileHandle(forWritingAtPath: \"/dev/null\")"))
@@ -53,7 +53,7 @@ import Testing
 }
 
 @Test func brokerCorpusStoreBuildDoesNotDeleteExistingCorpusBeforeReplacement() throws {
-    let source = try PackageSource.load("Sources/Wax/Broker/BrokerCorpusStore.swift")
+    let source = try PackageSource.load("Sources/WaxBroker/BrokerCorpusStore.swift")
 
     #expect(source.contains("try replaceExistingCorpusStore("))
     #expect(!source.contains("try fileManager.removeItem(at: standardizedTarget)\n        try fileManager.moveItem(at: buildURL, to: standardizedTarget)"))

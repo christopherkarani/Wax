@@ -27,6 +27,7 @@ grep -Fq 'from .hermes_wax_memory import' "$CANONICAL/cli.py" \
 runtime_files=(
   hermes_wax_memory.py
   wax_memory_lifecycle.py
+  wax_memory_privacy.py
   wax_memory_schemas.py
   __init__.py
   plugin.yaml

@@ -4,6 +4,7 @@ import MCP
 import Testing
 @testable import wax_mcp
 @testable import Wax
+@testable import WaxBroker
 
 @Suite(.serialized)
 struct MCPConnectionRecoveryTests {

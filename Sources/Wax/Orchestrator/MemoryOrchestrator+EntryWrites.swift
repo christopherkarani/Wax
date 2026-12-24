@@ -20,7 +20,7 @@ extension MemoryOrchestrator {
     private func performSerialized(_ operation: EntryOperation) async throws -> [FactOutcome] {
         lastWriteActivityAt = .now
         try await openFrameImport()
-        let attached = readyEmbedderSnapshot
+        let attached = await embedderSnapshotForWrite()
         var plan = EntryPlan(
             nowMs: nowProvider(),
             embedderIsAttached: attached != nil,
@@ -461,7 +461,7 @@ extension MemoryOrchestrator {
     }
 
     /// The metadata a new version of `frame` keeps: everything but what describes the old one.
-    static func callerEntries(of frame: FrameMeta) -> [String: String] {
+    package static func callerEntries(of frame: FrameMeta) -> [String: String] {
         var entries = frame.metadata?.entries ?? [:]
         for key in [
             MemoryID.metadataKey, contentHashMetadataKey,

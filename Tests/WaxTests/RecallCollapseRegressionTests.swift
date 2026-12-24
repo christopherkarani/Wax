@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Regression cases from the waxmcp 0.1.52 stress test. Recall folded memories that
 /// shared a subject or template into one row (`collapsed` > 0) and dropped the rest,

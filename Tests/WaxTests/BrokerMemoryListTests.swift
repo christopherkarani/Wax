@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// `memory_list`: the local viewer browses every active durable memory with
 /// its provenance, and stops showing one once it is forgotten.

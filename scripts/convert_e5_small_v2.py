@@ -4,7 +4,7 @@ Convert intfloat/e5-small-v2 (MIT) to CoreML (.mlpackage -> .mlmodelc).
 
 Mirrors scripts/convert_arctic_embed.py so both opt-in embedders share one runtime contract:
   - Flexible shapes: batch 1...64 x sequence 32...512. Wax's BertTokenizer pads to the
-    sequenceLengthBuckets in E5Embeddings.swift: [32, 64, 128, 256, 384, 512]
+    sequenceLengthBuckets in SentenceEmbeddings.swift: [32, 64, 128, 256, 384, 512]
   - FP16 compute, INT8 per-channel symmetric weights (~32 MB)
   - Mean pooling over the attention mask + L2 normalization baked into the graph, matching
     sentence-transformers' e5-small-v2 pooling. The graph takes token ids; E5Embedder adds

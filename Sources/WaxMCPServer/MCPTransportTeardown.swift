@@ -1,6 +1,7 @@
 #if MCPServer
 import Foundation
 import Wax
+import WaxBroker
 
 enum MCPTeardownReason: String, Sendable, Equatable {
     case httpDelete

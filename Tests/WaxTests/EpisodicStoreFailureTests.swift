@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// One ended-session store that cannot be opened (corrupt, or locked past the
 /// wait) must cost only its own hits: `compact_context` and episodic

@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 @Suite("Global recall relevance")
 struct GlobalRecallRelevanceTests {
