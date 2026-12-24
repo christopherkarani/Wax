@@ -125,10 +125,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. メモリを保存
-try await memory.save("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
+try await memory.remember("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
 
 // 3. ハイブリッドリコール（テキスト + ベクトル）で検索
-let results = try await memory.search("ユーザーは何を構築していますか？")
+let results = try await memory.recall("ユーザーは何を構築していますか？")
 
 if let best = results.items.first {
     print("検索結果: \(best.text)")
@@ -155,8 +155,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
-                    let context = try await memory.search("ユーザーは何を構築していますか？")
+                    try await memory.remember("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
+                    let context = try await memory.recall("ユーザーは何を構築していますか？")
 
                     result = context.items.first?.text ?? "見つかりませんでした"
                     try await memory.close()
@@ -182,9 +182,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
+        try await memory.remember("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
 
-        let results = try await memory.search("ユーザーは何を構築していますか？")
+        let results = try await memory.recall("ユーザーは何を構築していますか？")
         if let best = results.items.first {
             print("検索結果: \(best.text)")
         }

@@ -429,7 +429,7 @@ func runIngest(_ options: PerfOptions, dataset: PerfDataset, embedder: Precomput
     let texts = dataset.corpusTexts
     if options.importAll {
         let saveStart = ContinuousClock.now
-        try await memory.importDocuments(texts.indices.map { (texts[$0], ["doc_id": String($0)]) })
+        try await memory.remember(importing: texts.indices.map { (texts[$0], ["doc_id": String($0)]) })
         saveMs.append(elapsedMs(since: saveStart))
         let seconds = elapsedMs(since: start) / 1_000
         perfLog("import \(texts.count)/\(options.count) (\(Int(Double(texts.count) / seconds)) docs/s)")
@@ -438,9 +438,9 @@ func runIngest(_ options: PerfOptions, dataset: PerfDataset, embedder: Precomput
         let upper = min(lower + options.saveBatch, texts.count)
         let saveStart = ContinuousClock.now
         if options.saveBatch == 1 {
-            try await memory.save(texts[lower], metadata: ["doc_id": String(lower)])
+            try await memory.remember(texts[lower], metadata: ["doc_id": String(lower)])
         } else {
-            try await memory.save(contentsOf: (lower..<upper).map { (texts[$0], ["doc_id": String($0)]) })
+            try await memory.remember(contentsOf: (lower..<upper).map { (texts[$0], ["doc_id": String($0)]) })
         }
         saveMs.append(elapsedMs(since: saveStart))
         if options.flushEvery > 0, upper / options.flushEvery > lower / options.flushEvery, upper < options.count {
@@ -486,17 +486,17 @@ func runIngest(_ options: PerfOptions, dataset: PerfDataset, embedder: Precomput
     )
 }
 
-func searchOptions(mode: String, topK: Int) -> Memory.SearchOptions {
+func searchOptions(mode: String, topK: Int) -> Memory.RecallOptions {
     let retrievalMode: Memory.RetrievalMode = switch mode {
     case "vector": .vectorOnly
     case "text": .textOnly
     default: .hybrid()
     }
-    return Memory.SearchOptions(
-        topK: topK,
+    return Memory.RecallOptions(
+        limit: topK,
         mode: retrievalMode,
         // Large budget so the context builder never trims results below topK.
-        maxContextTokens: Memory.SearchOptions.maxContextTokensRange.upperBound,
+        maxContextTokens: Memory.RecallOptions.maxContextTokensRange.upperBound,
         inferTimeRange: false
     )
 }
@@ -563,7 +563,7 @@ func runQueries(_ options: PerfOptions, dataset: PerfDataset, embedder: Precompu
     // of the cold start.
     let firstMode = options.modes.first ?? "vector"
     let firstStart = ContinuousClock.now
-    _ = try await memory.search(dataset.queryTexts[0], options: searchOptions(mode: firstMode, topK: options.topK))
+    _ = try await memory.recall(dataset.queryTexts[0], options: searchOptions(mode: firstMode, topK: options.topK))
     let firstSearchMs = elapsedMs(since: firstStart)
     perfLog("open \(Int(openMs)) ms, first \(firstMode) search \(Int(firstSearchMs)) ms")
 
@@ -582,7 +582,7 @@ func runQueries(_ options: PerfOptions, dataset: PerfDataset, embedder: Precompu
     for mode in options.modes {
         let searchOptions = searchOptions(mode: mode, topK: options.topK)
         for index in 0..<min(options.warmupCount, options.queryCount) {
-            _ = try await memory.search(dataset.queryTexts[index], options: searchOptions)
+            _ = try await memory.recall(dataset.queryTexts[index], options: searchOptions)
         }
         var latencies: [Double] = []
         latencies.reserveCapacity(options.queryCount)
@@ -591,7 +591,7 @@ func runQueries(_ options: PerfOptions, dataset: PerfDataset, embedder: Precompu
         var returnedSum = 0
         for (index, query) in dataset.queryTexts.enumerated() {
             let start = ContinuousClock.now
-            let results = try await memory.search(query, options: searchOptions)
+            let results = try await memory.recall(query, options: searchOptions)
             latencies.append(elapsedMs(since: start))
             if let dump {
                 var line = try dumpEncoder.encode(DumpedResults(mode: mode, query: index, results: results))

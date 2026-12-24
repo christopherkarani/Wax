@@ -10,14 +10,14 @@ This site is aimed at people adding Wax to **iOS and iPadOS** apps, especially a
 
 ## What you get
 
-- **`Memory`** — public API: open a store, `save`, `search`, `flush`, `close`
+- **`Memory`** — public API: open a store, `remember`, `recall`, `correct`, `forget`, `flush`, `close`
 - **`PhotoMemory` / `VideoMemory`** — experimental Darwin facades for photo and video RAG; build the embedder with `BuiltInMultimodalEmbeddings`
 - **Built-in e5 embeddings** on iOS 18+ (default package trait) so hybrid text + vector search works without wiring your own model
 - **Foundation Models adapters** on iOS 26+ — prompt injection, memory tools, and turn persistence around `LanguageModelSession`
 
 ## Start here
 
-1. [Get started on iOS](./ios/getting-started) — add the package in Xcode, open a store, save and search
+1. [Get started on iOS](./ios/getting-started) — add the package in Xcode, open a store, remember and recall
 2. [Foundation Models](./ios/foundation-models) — give an on-device model durable memory
 3. [Memory API](./ios/memory-api) — config, retrieval modes, embeddings, diagnostics
 

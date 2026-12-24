@@ -241,6 +241,18 @@ def _jsonrpc_error_message(data: Dict[str, Any]) -> str:
     return "Unknown MCP error"
 
 
+def _recall_count(text: Optional[str]) -> int:
+    """How many memories a recall reply holds. Wax replies with JSON even when it found nothing."""
+    if not text or not text.strip():
+        return 0
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return text.count("\n") + 1
+    results = payload.get("results") if isinstance(payload, dict) else None
+    return len(results) if isinstance(results, list) else 1
+
+
 class WaxMCPError(Exception):
     """Raised when the Wax MCP server returns an error."""
 
@@ -271,7 +283,8 @@ class _WaxHTTPClient:
         return headers
 
     def _parse_sse_or_json(self, body: str) -> Dict[str, Any]:
-        for line in body.splitlines():
+        # Not splitlines(): it also splits on characters JSON strings may hold raw, such as U+2028.
+        for line in body.split("\n"):
             if line.startswith("data: "):
                 data_str = line[6:]
                 if data_str.strip():
@@ -293,6 +306,8 @@ class _WaxHTTPClient:
                 self._session_id = session
             if not expect_body:
                 return {}
+            # The server sends UTF-8 without naming it; requests then assumes Latin-1 for text/*.
+            resp.encoding = "utf-8"
             return self._parse_sse_or_json(resp.text or "")
 
     def _ensure_initialized(self) -> None:
@@ -763,8 +778,8 @@ class WaxMemoryProvider(MemoryProvider):
             return self._generation
 
     def _set_prefetch(self, query: str, text: str, generation: Optional[int] = None) -> str:
-        formatted = f"\n[Wax Memory Context]\n{text}\n" if text else ""
-        count = max(1, text.count("\n") + 1) if text and text.strip() else 0
+        count = _recall_count(text)
+        formatted = f"\n[Wax Memory Context]\n{text}\n" if count else ""
         with self._prefetch_lock:
             if generation is not None and generation != self._generation:
                 return ""

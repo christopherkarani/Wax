@@ -357,7 +357,7 @@ func foundationModelsToolConfigBuildsSearchOptionsFromEmbeddingPolicy() {
     let neverOptions = never.searchOptions()
     let alwaysOptions = always.searchOptions()
 
-    #expect(automaticOptions.topK == 5)
+    #expect(automaticOptions.limit == 5)
     #expect(automaticOptions.mode == Memory.RetrievalMode.hybrid(alpha: 0.7))
     #expect(neverOptions.mode == Memory.RetrievalMode.textOnly)
     #expect(alwaysOptions.mode == Memory.RetrievalMode.vectorOnly)
@@ -386,10 +386,10 @@ func foundationModelsPromptBuilderMemoryBlockLeavesOutThePromptAndEscapesItems()
 func memorySearchReturnsSnippetsWithoutHighlightMarkers() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("Giraffes are tall.")
-        try await memory.save("Tell me about giraffes.")
+        try await memory.remember("Giraffes are tall.")
+        try await memory.remember("Tell me about giraffes.")
 
-        let texts = try await memory.search("giraffes").items.map(\.text)
+        let texts = try await memory.recall("giraffes").items.map(\.text)
 
         #expect(Set(texts) == ["Giraffes are tall.", "Tell me about giraffes."])
         try await memory.close()

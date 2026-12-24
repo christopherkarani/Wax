@@ -58,11 +58,11 @@ func aStoreFromAnEarlierReleaseKeepsEveryMemory(release: String) async throws {
     #expect(entries[0].metadata["topic"] == "ferry to Texel")
     #expect(entries[0].metadata["wax.host"] == "app")
     for index in 0..<100 where index != 7 {
-        let hits = try await memory.search("K\(1000 + index)").items
+        let hits = try await memory.recall("K\(1000 + index)").items
         #expect(hits.first?.text == OldStore.note(index))
         #expect(hits.first?.memoryID == entries.first { $0.text == OldStore.note(index) }?.id)
     }
-    #expect(try await memory.search("K1007").items.allSatisfy { !$0.text.contains("K1007") })
+    #expect(try await memory.recall("K1007").items.allSatisfy { !$0.text.contains("K1007") })
     try await memory.close()
 
     // Opening and reading changed nothing that was stored.
@@ -124,7 +124,7 @@ func aTextOnlyStoreFromAnEarlierReleaseGainsVectors(release: String) async throw
     _ = try await memory.backfillUnembedded()
     #expect(await memory.stats().framesWithoutVectors == 0)
     #expect(Array(try await memory.entries(limit: 1_000).reversed()).map(\.text) == OldStore.texts)
-    let hit = try await memory.search(OldStore.note(42), options: .init(topK: 1, mode: .vectorOnly)).items.first
+    let hit = try await memory.recall(OldStore.note(42), options: .init(limit: 1, mode: .vectorOnly)).items.first
     #expect(hit?.text == OldStore.note(42))
     try await memory.close()
 }
