@@ -135,6 +135,32 @@ func batchDeleteWithUnknownIDLeavesNothingPending() async throws {
     }
 }
 
+@Test
+func deletingASearchHitDeletesTheWholeLongMemory() async throws {
+    try await TempFiles.withTempFile { url in
+        let memory = try await Memory(at: url, config: .init(enableVectorSearch: false))
+        let filler = String(
+            repeating: "The survey crew logged stake heights, snow depth and meltwater flow at camp. ",
+            count: 60
+        )
+        let documentID = try await memory.save("Zirconium sample notes. " + filler + "Final vault code is heliotrope.")
+        let keep = try await memory.save("Zirconium card kept")
+
+        let hits = try await memory.search("heliotrope vault code", options: .init(mode: .textOnly))
+        let hit = try #require(hits.items.first)
+        // A chunk, not the document: otherwise this proves nothing.
+        try #require(hit.frameId != documentID)
+        try await memory.delete(frameID: hit.frameId)
+
+        for query in ["heliotrope", "meltwater stake heights", "zirconium"] {
+            let left = try await memory.search(query, options: .init(mode: .textOnly)).items.map(\.frameId)
+            #expect(left.allSatisfy { $0 == keep }, "\(query) still finds \(left)")
+        }
+        #expect(try await memory.entries().count == 1)
+        try await memory.close()
+    }
+}
+
 // MARK: - Forget reports what a failed batch actually deleted
 
 private struct InjectedDeleteFailure: Error {}

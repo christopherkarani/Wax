@@ -447,11 +447,13 @@ public actor Memory {
         return try await reranker.rerank(query: query, results: results)
     }
 
-    /// Soft-delete a memory frame and remove it from enabled search indexes.
+    /// Soft-delete a memory and remove it from enabled search indexes.
     ///
-    /// Deleting a document frame (the ID ``save(_:metadata:)`` returns) also
-    /// deletes the chunk frames a long text was split into, and frames derived
-    /// from those chunks. This holds even when the document was already deleted.
+    /// `frameID` is the ID ``save(_:metadata:)`` returned or the `frameId` of a search
+    /// result. A long text is stored as a document split into chunks, and a search result
+    /// is one of those chunks. Either ID deletes the whole memory: the document, all its
+    /// chunks, and frames derived from them. This holds even when the document was
+    /// already deleted.
     ///
     /// Used by forget tooling and callers that need to retract a specific frame ID
     /// returned from ``search(_:options:)``.
@@ -459,15 +461,17 @@ public actor Memory {
         try await delete(frameIDs: [frameID])
     }
 
-    /// Deletes several frames (and their chunk frames) in one commit. An
-    /// unknown ID throws before anything is deleted.
+    /// Deletes the memories that several frames are, or are parts of, in one commit.
+    /// An unknown ID throws before anything is deleted.
     package func delete(frameIDs: [UInt64]) async throws {
         let user = try checkedUserID()
         try await lease.use { orchestrator in
             if let user, let other = await orchestrator.firstFrame(in: frameIDs, notOf: user) {
                 throw WaxError.frameNotFound(frameId: other)
             }
-            try await orchestrator.delete(frameIds: frameIDs)
+            let roots = await orchestrator.rootFrames(ofFrames: frameIDs)
+            // An unknown ID has no root; passing it on makes the delete throw.
+            try await orchestrator.delete(frameIds: frameIDs.map { roots[$0]?.id ?? $0 })
         }
     }
 

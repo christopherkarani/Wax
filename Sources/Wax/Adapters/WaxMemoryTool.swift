@@ -62,7 +62,7 @@ Manage persistent on-device memory in Wax.
 - action=remember (aliases: store, save): store durable facts, preferences, decisions.
 - action=recall (aliases: get, lookup): retrieve the best context for a query.
 - action=search (aliases: find, query): ranked memory hits with optional topK and hybrid alpha.
-- action=forget (aliases: delete, remove, erase): delete matching memory frames for a query.
+- action=forget (aliases: delete, remove, erase): delete the memories that contain every word of the query.
 Do not store secrets or one-off ephemeral chatter.
 """
     public let includesSchemaInInstructions: Bool = true
@@ -272,8 +272,9 @@ Use when you need broader retrieval or want to control result count via topK.
 public struct WaxForgetTool: Tool, Sendable {
     public let name: String = "waxForget"
     public let description: String = """
-Forget durable Wax memory matching a query by deleting up to topK frames.
+Forget durable Wax memory: deletes up to topK memories that contain every word of the query.
 Use when the user asks to forget, delete, remove, or erase prior stored facts.
+Copy the words from the memory itself. If nothing matches, the result lists the closest memories.
 """
     public let includesSchemaInInstructions: Bool = true
 
@@ -282,10 +283,10 @@ Use when the user asks to forget, delete, remove, or erase prior stored facts.
 
     @Generable(description: "Forget arguments.")
     public struct Arguments: Sendable {
-        @Guide(description: "Query describing what to forget.")
+        @Guide(description: "Words copied from the memory to forget. Every word must appear in it.")
         public var query: String
 
-        @Guide(description: "Optional max frames to delete (clamped by tool config forgetTopK/maxSearchTopK).")
+        @Guide(description: "Optional max memories to delete (clamped by tool config forgetTopK/maxSearchTopK).")
         public var topK: Int?
 
         public init(query: String = "", topK: Int? = nil) {
