@@ -166,9 +166,15 @@ private func entry(_ id: UUID, _ text: String, _ metadata: [String: String] = [:
                 .redact(SyncRedaction(target: secret, range: 0..<2)),
             ])
             try await phone.pass(server)
-            // Forgetting must not send even the ID, also once the frames are compacted away.
+            // Forgetting must not send even the ID.
             try await phone.memory.mergeSyncRecords([.forget(secret), .forget(fact)])
             try await settle([phone], server)
+            #expect(await Set(server.rows.keys) == ["entry-\(MemoryID(uuid: shared))"])
+
+            let compacted = folder.appendingPathComponent("compacted")
+            try FileManager.default.createDirectory(at: compacted, withIntermediateDirectories: true)
+            _ = try await phone.memory.rewriteLiveSet(to: compacted.appendingPathComponent("memory.wax"), options: .init())
+            try await settle([Device(folder: compacted)], server)
             #expect(await Set(server.rows.keys) == ["entry-\(MemoryID(uuid: shared))"])
         }
     }

@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 import WaxCore
 
 struct FactAssertCommand: AsyncParsableCommand {

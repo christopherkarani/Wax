@@ -30,7 +30,11 @@ package enum SyncFormat {
     /// from one, or another store type's document.
     static func isEntry(_ frame: FrameMeta) -> Bool {
         guard frame.role == .document, frame.parentId == nil else { return false }
-        return frame.metadata?.entries[contentHashKey] != nil || frame.kind == factKind
+        if frame.kind == factKind { return true }
+        let metadata = frame.metadata?.entries ?? [:]
+        // Compaction drops the hash of a deleted memory and leaves its ID.
+        return metadata[contentHashKey] != nil
+            || (frame.status == .deleted && frame.kind == nil && metadata[idKey] != nil)
     }
 
     static func id(of frame: FrameMeta) -> UUID {

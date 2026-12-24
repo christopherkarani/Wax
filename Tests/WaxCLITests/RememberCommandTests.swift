@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import Wax
+import WaxBroker
 @testable import wax_cli
 
 @Suite("RememberCommand")

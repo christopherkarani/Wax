@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 private let dayMs: Int64 = 86_400_000
 private let nowMs: Int64 = 1_800_000_000_000

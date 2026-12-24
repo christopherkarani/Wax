@@ -212,9 +212,10 @@ extension Wax {
                     return try wal.append(payload: walPayload)
                 }
                 appendPendingMutation(sequence: seq, entry: entry)
+                // Per entry: the commit that empties a full log skips a store that isn't dirty.
+                dirty = true
                 frameIds.append(putFrame.frameId)
             }
-            dirty = true
             return frameIds
         }
 

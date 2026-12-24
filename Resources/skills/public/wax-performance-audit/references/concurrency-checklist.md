@@ -16,7 +16,7 @@ Inspect these areas first:
 
 - `Sources/WaxCore/Wax.swift` for core actor boundaries and lock usage
 - `Sources/WaxCLI/StoreSession.swift` for async command orchestration
-- `Sources/WaxVectorSearchMiniLM/MiniLMEmbedder.swift` and `Sources/WaxVectorSearchArctic/ArcticEmbedder.swift` for CoreML wrapper safety
+- `Sources/WaxVectorSearchMiniLM/MiniLMEmbedder.swift` and `Sources/WaxSentenceEmbedding/SentenceEmbeddings.swift` for CoreML wrapper safety
 - `Sources/WaxVectorSearch/MetalVectorEngine.swift` for buffer pooling and lock boundaries
 - `Sources/Wax/RAG/TokenCounter.swift` and `Sources/Wax/RAG/NativeBpeTokenizer.swift` for task groups and tokenizer caching
 - `Sources/WaxTextSearch/FTS5SearchEngine.swift` for batching and persistence work

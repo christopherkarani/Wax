@@ -2,6 +2,7 @@
 import Foundation
 import MCP
 import Wax
+import WaxBroker
 import WaxCore
 import WaxVectorSearch
 

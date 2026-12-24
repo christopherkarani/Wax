@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// W3-b: daily remember/recall tool summaries must not teach `session_open`.
 /// Absence checks throw — Swift Testing 0.99 can pass `#expect(contains == false)`.

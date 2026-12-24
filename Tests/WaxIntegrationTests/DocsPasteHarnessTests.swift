@@ -282,12 +282,13 @@ func iosDocsSnippetsAreCompleteFunctionsNotBareTopLevelAwait() throws {
 }
 
 @Test
-func iosDocsPinCurrentRelease() throws {
+func iosDocsPinAPublishedRelease() throws {
     let gettingStarted = try String(
         contentsOf: DocumentationPaths.websiteDocs.appendingPathComponent("ios/getting-started.md"),
         encoding: .utf8
     )
-    #expect(gettingStarted.contains("from: \"\(WaxReleaseInfo.version)\""))
+    let pinned = try #require(DocumentationPaths.pinnedWaxVersion(in: gettingStarted))
+    #expect(pinned.compare(WaxReleaseInfo.version, options: .numeric) != .orderedDescending)
     #expect(!gettingStarted.contains("branch: \"main\""))
 
     let fm = try String(

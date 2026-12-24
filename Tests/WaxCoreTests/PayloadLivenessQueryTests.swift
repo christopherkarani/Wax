@@ -41,7 +41,8 @@ func committedPayloadLivenessBytesCountsCommittedDeadAndLivePayloadsOnly() async
     let stats = await wax.committedPayloadLivenessBytes()
 
     #expect(stats.totalPayloadBytes == 393_234)
-    #expect(stats.deadPayloadBytes == 393_216)
+    // The replaced document is history, not garbage: only the deleted one counts.
+    #expect(stats.deadPayloadBytes == 196_608)
 
     try await wax.close()
 }

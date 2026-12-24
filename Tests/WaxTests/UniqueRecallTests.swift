@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Remaining-holes paraphrases share C01/C02/C03 + PascalCase names and stay
 /// under the 0.88 write Jaccard so identifier overlap / recall clustering

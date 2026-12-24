@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 private struct ExactIntentTestEmbedder: EmbeddingProvider, Sendable {
     let dimensions = 4

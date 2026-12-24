@@ -270,7 +270,7 @@ Same engine inside an iOS or macOS app. No MCP process required.
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.55")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
 ]
 ```
 
@@ -363,7 +363,7 @@ swift run WaxDemo --mode fm --keep --store /tmp/wax-demo.wax
 | Markdown MCP | Basic Memory and similar | Binary store with FTS5 + CoreML vectors + WAL. AirDrop the file. Same MCP session loop. |
 | Knowledge graph platform | Graphiti, Cognee | Different product: those want Neo4j/Postgres and an LLM for ingest. Wax is a local file plus an agent session loop. |
 | Single-file RAG | Memvid `.mv2` and similar | Wax adds MCP `remember` / `recall` / `stats`, a native Hermes provider, and Foundation Models tools. |
-| Cloud vector DB | Pinecone, hosted Qdrant | Hybrid text + vector on Apple Silicon. p95 hybrid recall **6.1 ms** on the 2026-03-06 M-series sweep. |
+| Cloud vector DB | Pinecone, hosted Qdrant | Hybrid text + vector search on your own machine, with no network round trip or per-query bill. Measured times are under [Performance](#performance). |
 
 Wax is the shared local store. It does not replace a temporal knowledge graph, and it does not claim LoCoMo numbers it has not published.
 
@@ -371,15 +371,17 @@ Wax is the shared local store. It does not replace a temporal knowledge graph, a
 
 ## Performance
 
-Measured on Apple Silicon, 2026-03-06. Full report: [Resources/docs/benchmarks/2026-03-06-performance-results.md](Resources/docs/benchmarks/2026-03-06-performance-results.md).
+Measured on an Apple M3 Max. Method, accuracy and comparisons: [Resources/docs/benchmarks/2026-11-06-memory-benchmarks.md](Resources/docs/benchmarks/2026-11-06-memory-benchmarks.md).
 
-```text
-Hybrid recall p95     6.1 ms
-Hybrid recall p99     6.5 ms
-Cold open p95         9.2 ms
-```
+| Search | Corpus | p50 | p95 |
+|:-------|:-------|----:|----:|
+| Hybrid with reranking (the default) | LongMemEval-S | 232 ms | 331 ms |
+| Hybrid without reranking | 100,000 passages | 4.6 ms | 14.8 ms |
+| Vector only | 100,000 passages | 1.09 ms | 1.57 ms |
 
-Cold open is store open only. The built-in embedder's first CoreML compile is a separate one-time cost; later launches reuse the cached compiled model.
+Reranking rescores the top 20 matches with a small model on the CPU. It finds more of the right memories (0.938 against 0.905 recall@5 on LongMemEval-S) but is slower. Set `reranking = .disabled` in `Memory.Config` when speed matters more. The reranked row was measured on a loaded machine with four jobs at once; the other rows use precomputed query vectors, so they leave out embedding the query.
+
+Opening a store of 100,000 passages and running the first search takes 121 ms. The built-in embedder's first CoreML compile is a separate one-time cost; later launches reuse the cached compiled model.
 
 Text search works with no embedder. Semantic search auto-configures a built-in embedder (e5 for new stores) on iOS 18 / macOS 15+. The CLI and MCP server fail loud when hybrid/vector is requested without an embedder. The Swift SDK reports the mode that ran via `results.diagnostics`.
 

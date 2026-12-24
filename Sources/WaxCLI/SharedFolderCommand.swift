@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 /// Shares chosen memories with other apps. These are the person's choices, so agents have no
 /// tool for them.

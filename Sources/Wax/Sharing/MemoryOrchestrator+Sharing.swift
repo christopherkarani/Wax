@@ -23,6 +23,11 @@ extension MemoryOrchestrator {
         var repeatsClaim = false
     }
 
+    /// The text of a shared entry as other apps read it.
+    package func sharedText(of id: MemoryID) async throws -> String? {
+        try await shareableEntry(id).facts.first?.text
+    }
+
     /// The default person's entry with this ID, and its versions.
     func shareableEntry(_ id: MemoryID) async throws -> ShareableEntry {
         guard let frame = await entryFrame(id) else {

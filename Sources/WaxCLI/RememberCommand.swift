@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 struct RememberCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(

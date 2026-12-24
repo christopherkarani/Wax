@@ -1,5 +1,6 @@
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 @Suite("MCPHostRegistry")
 struct MCPHostRegistryTests {

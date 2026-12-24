@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 #if canImport(Darwin)
 import Darwin
 #endif

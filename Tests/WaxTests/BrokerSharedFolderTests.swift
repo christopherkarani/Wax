@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Coding agents and an app sharing one folder: `shared-folder`, `shared_claims` in recall, and
 /// `forget` of either side's memories.

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxCore
 
 /// A newer client that finds the store locked by another broker decides from that
