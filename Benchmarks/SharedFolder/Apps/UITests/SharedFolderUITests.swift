@@ -142,6 +142,8 @@ final class SharedFolderUITests: XCTestCase {
         if !item.waitForExistence(timeout: 5) {
             app.buttons["More"].firstMatch.tap()
             app.buttons["New Folder"].firstMatch.tap()
+            // The name field is ready when the keyboard is up.
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
             app.typeText(folder + "\n")
             XCTAssertTrue(item.waitForExistence(timeout: 10))
         }
