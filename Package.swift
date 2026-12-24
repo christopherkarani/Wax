@@ -218,11 +218,20 @@ let package = Package(
                 .copy("Resources/all-MiniLM-L6-v2.mlmodelc"),
             ]
         ),
+        // Loads the sentence models whose Core ML graph outputs the finished vector: E5 and Arctic.
+        .target(
+            name: "WaxSentenceEmbedding",
+            dependencies: [
+                "WaxCore",
+                "WaxVectorSearch",
+                "WaxBertTokenizer",
+            ]
+        ),
         .target(
             name: "WaxVectorSearchArctic",
             dependencies: [
                 "WaxVectorSearch",
-                "WaxBertTokenizer",
+                "WaxSentenceEmbedding",
             ],
             resources: [
                 .copy("Resources/snowflake-arctic-embed-s.mlmodelc"),
@@ -232,7 +241,7 @@ let package = Package(
             name: "WaxVectorSearchE5",
             dependencies: [
                 "WaxVectorSearch",
-                "WaxBertTokenizer",
+                "WaxSentenceEmbedding",
             ],
             resources: [
                 .copy("Resources/e5-small-v2.mlmodelc"),

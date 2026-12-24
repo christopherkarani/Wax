@@ -3,7 +3,7 @@ import CoreML
 import Foundation
 import Testing
 import WaxVectorSearch
-@_spi(Testing) @testable import WaxVectorSearchE5
+@testable import WaxVectorSearchE5
 
 /// Real Core ML inference against the bundled e5-small-v2 model. Guarded by WAX_TEST_E5=1,
 /// like the Arctic and MiniLM inference suites.
@@ -165,7 +165,7 @@ struct E5EmbedderTests {
         let inputIds = try MLMultiArray(shape: [1, 16], dataType: .int32)
         let attentionMask = try MLMultiArray(shape: [1, 16], dataType: .int32)
         await #expect(throws: (any Error).self) {
-            _ = try await model._predictForTesting(inputIds: inputIds, attentionMask: attentionMask, batchSize: 1)
+            _ = try await model.batchPredictionOffPool(inputIds: inputIds, attentionMask: attentionMask, batchSize: 1)
         }
     }
 
