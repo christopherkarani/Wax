@@ -199,7 +199,7 @@ public struct WaxMemoryToolConfig: Sendable, Equatable {
     public func searchOptions(
         topK requestedTopK: Int? = nil,
         alpha requestedAlpha: Float? = nil
-    ) -> Memory.SearchOptions {
+    ) -> Memory.RecallOptions {
         // No requested or configured weight leaves the mode unset: hybrid at the store's default.
         let mode: Memory.RetrievalMode? = switch embeddingPolicy {
         case .never:
@@ -211,17 +211,17 @@ public struct WaxMemoryToolConfig: Sendable, Equatable {
                 .hybrid(alpha: alpha(weight))
             }
         }
-        return Memory.SearchOptions(
-            topK: topK(requestedTopK),
+        return Memory.RecallOptions(
+            limit: topK(requestedTopK),
             includeSurrogates: false,
             timeRange: nil,
             mode: mode
         )
     }
 
-    public func textOnlySearchOptions(topK requestedTopK: Int? = nil) -> Memory.SearchOptions {
-        Memory.SearchOptions(
-            topK: topK(requestedTopK),
+    public func textOnlySearchOptions(topK requestedTopK: Int? = nil) -> Memory.RecallOptions {
+        Memory.RecallOptions(
+            limit: topK(requestedTopK),
             includeSurrogates: false,
             timeRange: nil,
             mode: .textOnly
@@ -522,7 +522,7 @@ public enum WaxMemoryToolExecutor: Sendable {
                 message: "content exceeds maxContentCharacters (\(config.maxContentCharacters))."
             )
         }
-        try await memory.save(content, metadata: config.rememberMetadata)
+        try await memory.remember(content, metadata: config.rememberMetadata)
         return .ok(
             action: .remember,
             message: WaxMemoryToolRenderer.renderRemember(contentLength: content.count)
@@ -600,7 +600,7 @@ public enum WaxMemoryToolExecutor: Sendable {
         // `ForgetMatcher` choose: a hit that shares one word with the query is not a match.
         var options = config.textOnlySearchOptions(topK: config.maxSearchTopK)
         options.inferTimeRange = false
-        let hits = try await memory.search(query, options: options).items
+        let hits = try await memory.recall(query, options: options).items
         let candidates = try await memory.forgetCandidates(for: hits)
         let frameIDs = ForgetMatcher(query: query)
             .matches(in: candidates)
@@ -686,12 +686,12 @@ public enum WaxMemoryToolExecutor: Sendable {
         }
         let primary = effective.searchOptions(topK: topK, alpha: alpha)
         do {
-            return try await memory.search(query, options: primary)
+            return try await memory.recall(query, options: primary)
         } catch {
             guard effective.fallbackToTextOnVectorFailure else { throw error }
             switch effective.embeddingPolicy {
             case .always, .automatic:
-                return try await memory.search(
+                return try await memory.recall(
                     query,
                     options: effective.textOnlySearchOptions(topK: topK)
                 )

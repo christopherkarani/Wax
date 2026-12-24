@@ -129,7 +129,7 @@ func batchDeleteWithUnknownIDLeavesNothingPending() async throws {
         }
         try await memory.flush()
 
-        let hits = try await memory.search("obsidian tray", options: .init(mode: .textOnly))
+        let hits = try await memory.recall("obsidian tray", options: .init(mode: .textOnly))
         #expect(hits.items.map(\.frameId).contains(keep))
         try await memory.close()
     }
@@ -146,14 +146,14 @@ func deletingASearchHitDeletesTheWholeLongMemory() async throws {
         let documentID = try await memory.save("Zirconium sample notes. " + filler + "Final vault code is heliotrope.")
         let keep = try await memory.save("Zirconium card kept")
 
-        let hits = try await memory.search("heliotrope vault code", options: .init(mode: .textOnly))
+        let hits = try await memory.recall("heliotrope vault code", options: .init(mode: .textOnly))
         let hit = try #require(hits.items.first)
         // A chunk, not the document: otherwise this proves nothing.
         try #require(hit.frameId != documentID)
         try await memory.delete(frameID: hit.frameId)
 
         for query in ["heliotrope", "meltwater stake heights", "zirconium"] {
-            let left = try await memory.search(query, options: .init(mode: .textOnly)).items.map(\.frameId)
+            let left = try await memory.recall(query, options: .init(mode: .textOnly)).items.map(\.frameId)
             #expect(left.allSatisfy { $0 == keep }, "\(query) still finds \(left)")
         }
         #expect(try await memory.entries().count == 1)

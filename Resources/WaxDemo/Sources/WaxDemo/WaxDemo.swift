@@ -103,21 +103,6 @@ private func containsFact(_ haystack: String, _ needle: String) -> Bool {
     haystack.localizedCaseInsensitiveContains(needle)
 }
 
-// MARK: - Strategies / Rerankers (exercise public protocols)
-
-private struct TextOnlyStrategy: SearchStrategy {
-    func configure(_ options: inout Memory.SearchOptions) {
-        options.mode = .textOnly
-        options.topK = 5
-    }
-}
-
-private struct IdentityReranker: ResultReranker {
-    func rerank(query: String, results: Memory.Results) async throws -> Memory.Results {
-        Memory.Results(query: query, items: results.items, totalTokens: results.totalTokens)
-    }
-}
-
 // MARK: - Memory durable path
 
 private func runMemory(storeURL: URL, runID: String) async throws {
@@ -136,12 +121,12 @@ private func runMemory(storeURL: URL, runID: String) async throws {
             config.requireOnDeviceProviders = false
         }
 
-        try await memory.save(factA, metadata: ["surface": "memory", "run": runID])
-        try await memory.save(factB)
-        try await memory.save("Secondary note about \(uniqueToken) pipeline.")
+        try await memory.remember(factA, metadata: ["surface": "memory", "run": runID])
+        try await memory.remember(factB)
+        try await memory.remember("Secondary note about \(uniqueToken) pipeline.")
 
-        let textHits = try await memory.search("preferred editor Helix") { options in
-            options.topK = 5
+        let textHits = try await memory.recall("preferred editor Helix") { options in
+            options.limit = 5
             options.mode = .textOnly
         }
         try require(!textHits.items.isEmpty, "memory search returned empty after save")
@@ -156,17 +141,12 @@ private func runMemory(storeURL: URL, runID: String) async throws {
             print("RAG_KIND \(String(describing: first.kind))")
         }
 
-        let strategyHits = try await memory.search(
-            "deploy target macOS",
-            strategy: TextOnlyStrategy(),
-            options: .default,
-            reranker: IdentityReranker()
-        )
+        let deployHits = try await memory.recall("deploy target macOS", limit: 5)
         try require(
-            strategyHits.items.contains(where: { containsFact($0.text, "macOS") || containsFact($0.text, uniqueToken) }),
-            "strategy/reranker search missed deploy fact"
+            deployHits.items.contains(where: { containsFact($0.text, "macOS") || containsFact($0.text, uniqueToken) }),
+            "recall missed deploy fact"
         )
-        print("STRATEGY_HIT_COUNT \(strategyHits.items.count)")
+        print("DEPLOY_HIT_COUNT \(deployHits.items.count)")
 
         try await memory.flush()
         try await memory.close()
@@ -181,9 +161,9 @@ private func runMemory(storeURL: URL, runID: String) async throws {
             requireOnDeviceProviders: false
         ))
 
-        let reopenHits = try await memory.search(
+        let reopenHits = try await memory.recall(
             uniqueToken,
-            options: Memory.SearchOptions(topK: 10, mode: .textOnly)
+            options: Memory.RecallOptions(limit: 10, mode: .textOnly)
         )
         try require(!reopenHits.items.isEmpty, "reopen search returned empty — durability failed")
         let joined = reopenHits.items.map(\.text).joined(separator: "\n")
@@ -258,19 +238,19 @@ private func runEmbeddings(storeURL: URL) async throws {
         config: Memory.Config(enableVectorSearch: true, requireOnDeviceProviders: true, embedding: .builtIn(.e5))
     )
 
-    try await memory.save(fact, metadata: ["surface": "embeddings"])
+    try await memory.remember(fact, metadata: ["surface": "embeddings"])
     try await memory.flush()
 
-    let text = try await memory.search("constellation CoreML", options: .init(topK: 5, mode: .textOnly))
+    let text = try await memory.recall("constellation CoreML", options: .init(limit: 5, mode: .textOnly))
     try require(
         text.items.contains(where: { containsFact($0.text, "e5") || containsFact($0.text, "constellation") }),
         "text search missed embedding fact"
     )
     print("TEXT_HIT_OK")
 
-    let hybrid = try await memory.search(
+    let hybrid = try await memory.recall(
         "hybrid CoreML embedding constellation",
-        options: .init(topK: 5, mode: .hybrid(alpha: 0.4))
+        options: .init(limit: 5, mode: .hybrid(alpha: 0.4))
     )
     try require(!hybrid.items.isEmpty, "hybrid search returned empty")
     let hybridJoined = hybrid.items.map(\.text).joined(separator: "\n")
@@ -323,7 +303,7 @@ private func runFoundationModelsAvailable(storeURL: URL, logPath: URL?) async th
     }
 
     let secretFact = "User's favorite onboard color code is cerulean-77 for the Wax stress app."
-    try await memory.save(secretFact, metadata: ["surface": "fm"])
+    try await memory.remember(secretFact, metadata: ["surface": "fm"])
     try await memory.flush()
 
     let toolConfig = WaxMemoryToolConfig(
@@ -418,7 +398,7 @@ private func runFoundationModelsAvailable(storeURL: URL, logPath: URL?) async th
 
     case .unavailable(let reason):
         print("FM_UNAVAILABLE \(String(describing: reason))")
-        let hits = try await memory.search("cerulean", options: .init(topK: 3, mode: .textOnly))
+        let hits = try await memory.recall("cerulean", options: .init(limit: 3, mode: .textOnly))
         try require(
             hits.items.contains(where: { containsFact($0.text, "cerulean") }),
             "memory path failed while FM unavailable"
@@ -447,9 +427,9 @@ private func runMemoryOnlyFMFallback(storeURL: URL) async throws {
         $0.enableVectorSearch = false
         $0.requireOnDeviceProviders = false
     }
-    try await memory.save("FM-fallback fact: cerulean-77 still searchable.")
+    try await memory.remember("FM-fallback fact: cerulean-77 still searchable.")
     try await memory.flush()
-    let hits = try await memory.search("cerulean", options: .init(mode: .textOnly))
+    let hits = try await memory.recall("cerulean", options: .init(mode: .textOnly))
     try require(!hits.items.isEmpty, "fallback memory empty")
     try await memory.close()
     print("FM_FALLBACK_MEMORY_OK")
@@ -476,9 +456,9 @@ private func runErrors(baseDir: URL) async throws {
             config.enableVectorSearch = false
             config.requireOnDeviceProviders = false
         }
-        try await memory.save("plain text only")
+        try await memory.remember("plain text only")
         do {
-            _ = try await memory.search("plain", options: .init(mode: .vectorOnly))
+            _ = try await memory.recall("plain", options: .init(mode: .vectorOnly))
             try await memory.close()
             throw DemoError.assertion("vectorOnly without embedder should throw")
         } catch is DemoError {
@@ -496,7 +476,7 @@ private func runErrors(baseDir: URL) async throws {
         $0.requireOnDeviceProviders = false
     }
     do {
-        try await memory.save("   ")
+        try await memory.remember("   ")
         print("ERROR_EMPTY_SAVE accepted")
     } catch {
         print("ERROR_EMPTY_SAVE rejected \(error)")

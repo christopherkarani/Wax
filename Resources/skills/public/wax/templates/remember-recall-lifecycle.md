@@ -1,4 +1,4 @@
-Template: Save / Search Lifecycle
+Template: Remember / Recall Lifecycle
 Goal: Ingest content, retrieve context, then persist and close.
 
 Placeholders:
@@ -9,8 +9,8 @@ Placeholders:
 
 Steps:
 1. Open Memory.
-2. Save content with metadata.
-3. Search with a query.
+2. Remember content with metadata.
+3. Recall with a query.
 4. Flush and close when done.
 
 Swift Skeleton:
@@ -21,12 +21,12 @@ import Wax
 let storeURL = <STORE_URL>
 let memory = try await Memory(at: storeURL)
 
-try await memory.save(
+try await memory.remember(
     <CONTENT>,
     metadata: <METADATA>
 )
 
-let results = try await memory.search(<QUERY>)
+let results = try await memory.recall(<QUERY>)
 _ = results.items
 _ = results.diagnostics  // requested vs. effective retrieval mode
 

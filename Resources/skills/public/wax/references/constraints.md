@@ -28,5 +28,6 @@
 - Deterministic retrieval and strict token budgets (cl100k_base) are documented. Source: `README.md`.
 
 ## Persistence Lifecycle
-- `Memory.save(...)` writes to the WAL; `Memory.flush()` commits pending writes to durable storage; `Memory.close()` flushes and closes. Source: `Sources/Wax/Memory.swift`.
-- `Memory.delete(frameID:)` soft-deletes the whole memory that the frame is, or is a chunk of, and removes it from the text and vector indexes, committed immediately. Source: `Sources/Wax/Memory.swift`.
+- `Memory.remember(...)` writes to the WAL, which survives the app being killed. `Memory.flush()` commits and syncs to disk, which also survives a power failure. `Memory.close()` flushes and closes. Source: `Sources/Wax/Memory.swift`.
+- `Memory.forget(_:)` takes the `MemoryID` that `remember` returned or a result's `memoryID`. It forgets the whole memory with its earlier versions, committed immediately. Source: `Sources/Wax/Memory+Entries.swift`.
+- `save`, `search`, `importDocuments`, `delete(frameID:)` and `topK` are deprecated names and go away in 1.0. Write new code with `remember`, `recall`, `forget` and `limit`. Source: `Sources/Wax/Memory+Deprecated.swift`.

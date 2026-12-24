@@ -12,16 +12,8 @@ Source: `Sources/Wax/Memory.swift`
   - Opening waits for another process's lock on the store file for at most 30 seconds, then throws `WaxError.lockUnavailable`. Earlier releases waited indefinitely. Share one process (for example the MCP HTTP server) per store instead of opening it from several, or let app and extension take turns with `config.fileLocking`.
   - `Memory` owns the store it opens: if the text index is missing frames (after a crash, or frames written without one), opening indexes them and `close()` commits that. A store opened only to read can therefore still be written once on close.
 - `public init(at url: URL, configure: (inout Memory.Config) -> Void) async throws` — convenience closure form of the above.
-- `@discardableResult public func save(_ text: String, metadata: [String: String] = [:]) async throws -> UInt64` — returns the saved document's frame ID (pass it to `delete(frameID:)`). Re-saving identical text and metadata returns the existing ID. Text longer than one chunk is also indexed as chunk frames, whose IDs appear in search results.
-- `@discardableResult public func save(contentsOf texts: some Sequence<String>, metadata: [String: String] = [:]) async throws -> [UInt64]` — saves many texts with shared metadata, embedding and writing them in batches. Returns one frame ID per text, in input order: what `save(_:metadata:)` would return for each in turn, including the existing ID for a text already stored or repeated earlier in the batch. **Not atomic**: if it throws, earlier texts may already be saved.
-- `@discardableResult public func save(contentsOf documents: some Sequence<(text: String, metadata: [String: String])>) async throws -> [UInt64]` — the same with per-document metadata.
-- `public func save<each S: StringProtocol>(_ texts: repeat each S) async throws` — saves each text in order. **Not atomic**: if one save throws, earlier texts stay saved.
-- `public func search(_ query: String, options: Memory.SearchOptions = .default) async throws -> Memory.Results`
-- `public func search(_ query: String, configure: (inout Memory.SearchOptions) -> Void) async throws -> Memory.Results`
-- `public func search(_ query: String, strategy: (any SearchStrategy)?, reranker: (any ResultReranker)? = nil, options: Memory.SearchOptions = .default) async throws -> Memory.Results`
-- Deprecated aliases: `search(_:strategy:options:)` and `search(_:strategy:options:reranker:)` (generic shims; use the existential form)
-- `public func delete(frameID: UInt64) async throws` — soft-deletes a memory and removes it from enabled text and vector indexes (committed). Takes the ID `save` returned or the `frameId` of a search result. A result from a long text is one chunk of it; either ID deletes the whole memory, with all its chunks and anything derived from them, even when the document itself was already deleted.
-- `public func flush() async throws` — commits pending writes (WAL, FTS, vector index) to durable storage.
+- `remember`, `recall`, `correct`, `forget` and the rest are under [Memories, facts and users](#memories-facts-and-users).
+- `public func flush() async throws` — commits pending writes (WAL, FTS, vector index) and syncs them to disk. A memory survives the app being killed without it, but not a power failure.
 - `public func backfillUnembedded() async throws -> UInt64` — embeds live searchable frames that have no vectors using the attached provider. Idempotent. Throws `WaxError.missingEmbedder` when no provider is attached; never invents vectors. Call `flush()` to commit.
 - `public func close() async throws` — flushes, then closes.
 - `public func stats() async -> Memory.Stats`
@@ -45,6 +37,9 @@ let home = try await memory.learn(
     from: [.init(said, quote: "I live in Utrecht now")]
 )
 
+// Look something up. Each item has the memoryID that correct and forget take.
+let found = try await memory.recall("Where do they live?", limit: 5)
+
 // Read, fix and delete.
 let facts = try await memory.facts()
 let entries = try await memory.entries(limit: 50)
@@ -56,14 +51,21 @@ let ana = memory.user("ana")
 try await ana.remember("I'm allergic to nuts.")
 ```
 
-- `@discardableResult public func remember(_ text: String, metadata: [String: String] = [:], keepOnDevice: Bool = false) async throws -> MemoryID` — saves text as `save` does and returns an ID that is the same on every device. Remembering the same text and metadata again returns the existing ID. `keepOnDevice` marks the memory, and every fact learned from it, as never to be synced.
+- `@discardableResult public func remember(_ text: String, metadata: [String: String] = [:], keepOnDevice: Bool = false) async throws -> MemoryID` — saves text and returns an ID that is the same on every device. Remembering the same text and metadata again returns the existing ID. Empty text throws `emptyText`. `keepOnDevice` marks the memory, and every fact learned from it, as never to be synced.
+- `@discardableResult public func remember(contentsOf texts: some Sequence<String>, metadata: [String: String] = [:], keepOnDevice: Bool = false) async throws -> [MemoryID]` — many texts with shared metadata, embedded and written in batches. Returns one ID per text, in order: what `remember(_:metadata:keepOnDevice:)` would return for each in turn. **Not atomic**: if it throws, earlier texts may already be saved.
+- `@discardableResult public func remember(contentsOf documents: some Sequence<(text: String, metadata: [String: String])>, keepOnDevice: Bool = false) async throws -> [MemoryID]` — the same with per-document metadata.
+- `@discardableResult public func remember(importing documents: some Sequence<(text: String, metadata: [String: String])>, keepOnDevice: Bool = false) async throws -> [MemoryID]` — the fast way to load a large corpus, as **one atomic commit**: nothing is visible or durable until it returns, and a throw leaves the store as it was. Other writes wait for it. It holds every new record and vector in memory until the commit, so split a very large corpus into several calls.
+- `public func recall(_ query: String, limit: Int) async throws -> Memory.Results` — at most `limit` memories, best match first.
+- `public func recall(_ query: String, options: Memory.RecallOptions = .default) async throws -> Memory.Results`
+- `public func recall(_ query: String, configure: (inout Memory.RecallOptions) -> Void) async throws -> Memory.Results`
 - `@discardableResult public func learn(_ fact: String, key: String? = nil, from sources: [Memory.Source] = [], since: Date? = nil) async throws -> MemoryID` — keeps a fact. One fact per key is current: a newer one closes the old one, and one older than the current fact is kept as outdated. Leave `key` out for facts that can be true together. `since` defaults to when the newest source was saved, or now. Throws `quoteNotFound` when a quote is not in its source.
 - `public func facts(key: String? = nil, includeOutdated: Bool = false) async throws -> [Memory.Fact]` — facts that are true now, oldest first. `includeOutdated` adds past facts and corrected versions.
-- `public func entries(limit: Int = 50, before: MemoryID? = nil) async throws -> [Memory.Entry]` — remembered and saved texts, newest first, without facts. Pass the last ID of a page as `before` for the next one.
+- `public func entries(limit: Int = 50, before: MemoryID? = nil) async throws -> [Memory.Entry]` — what was remembered, newest first, without facts. Pass the last ID of a page as `before` for the next one.
 - `@discardableResult public func correct(_ id: MemoryID, to text: String) async throws -> MemoryID` — replaces the text of a memory or fact and returns the new version's ID. Older IDs of the entry keep working. The old version leaves search and lists; a corrected fact stays in `facts(includeOutdated: true)`.
 - `public func forget(_ id: MemoryID) async throws` — forgets a memory or fact with all its versions. Forgetting a memory also forgets facts that came from nothing else. Forgetting a fact also removes its quoted words from the memory they came from, or the whole memory when it was learned without a quote. Its bytes stay in the store file until the file is next compacted. Forgetting twice does nothing; an unknown ID throws `notFound`.
+- `public func memoryID(forFrameID frameID: UInt64) async throws -> MemoryID?` — for apps that stored frame IDs from `save`: the ID of the memory that frame is, or is a part of. `nil` when this user has none.
 - `public func forgetEverything() async throws` — forgets everything of this user and nobody else.
-- `public nonisolated func user(_ id: String) -> Memory` — one person's memory in an app that several people use. It finds and changes only that person's entries, through every call including `save` and `search`. A `Memory` without a user sees only entries saved without one. Both share one open store, so closing either closes it for both. An empty ID makes every call throw `emptyUserID`.
+- `public nonisolated func user(_ id: String) -> Memory` — one person's memory in an app that several people use. It finds and changes only that person's entries, through every call including `remember` and `recall`. A `Memory` without a user sees only entries saved without one. Both share one open store, so closing either closes it for both. An empty ID makes every call throw `emptyUserID`.
 
 ### MemoryScreen
 
@@ -73,7 +75,7 @@ Source: `Sources/WaxUI/MemoryScreen.swift`. Product `WaxUI`, `import WaxUI`.
 
 Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if the app stops partway, the store is as it was before the call.
 
-- `public struct MemoryID: Hashable, Comparable, Codable, Sendable, LosslessStringConvertible` — wraps a `uuid: UUID`. New ones are UUID version 7. Entries saved by earlier Wax versions, or with `save`, get an ID calculated from their time, content and metadata, so nothing in an old store is rewritten. Frame IDs stay valid for existing code but mean something only inside one file.
+- `public struct MemoryID: Hashable, Comparable, Codable, Sendable, LosslessStringConvertible` — wraps a `uuid: UUID`. New ones are UUID version 7. Entries saved by earlier Wax versions, or with the deprecated `save`, get an ID calculated from their time, content and metadata, so nothing in an old store is rewritten. Frame IDs stay valid for existing code but mean something only inside one file.
 - `Memory.Entry`: `id`, `text`, `savedAt`, `metadata`, `isKeptOnDevice`.
 - `Memory.Fact`: `id`, `text`, `key`, `validFrom`, `validTo`, `learnedAt`, `sources`, `isCurrent`, `isCorrectedByPerson`, `isKeptOnDevice`.
 - `Memory.Source`: `init(_ id: MemoryID, quote: String? = nil)`, `id`, `quote`.
@@ -94,7 +96,7 @@ Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if th
 
 - `.automatic` (default) uses `.whileInUse()` for a store in an iOS app group container, otherwise `.whileOpen`.
 - `.whileOpen` holds it until `close()`.
-- `.whileInUse(idle: Duration = .seconds(1))` commits and releases it `idle` after the last call, and reopens on the next one, so an app, its widgets and its App Intents can take turns on one store. iOS terminates an app suspended while it holds a lock on an app group file (`0xdead10cc`); this mode asks iOS for time to release it first. If a reopen fails, `stats()` reports 0 frames and `embeddingStatus` `.unavailable` with the reason. A single call that outlasts the background time iOS grants (such as a large `importDocuments`) can still be suspended while it holds the lock.
+- `.whileInUse(idle: Duration = .seconds(1))` commits and releases it `idle` after the last call, and reopens on the next one, so an app, its widgets and its App Intents can take turns on one store. iOS terminates an app suspended while it holds a lock on an app group file (`0xdead10cc`); this mode asks iOS for time to release it first. If a reopen fails, `stats()` reports 0 frames and `embeddingStatus` `.unavailable` with the reason. A single call that outlasts the background time iOS grants (such as a large `remember(importing:)`) can still be suspended while it holds the lock.
 
 `FrameStore`, `PhotoMemory` and `VideoMemory` do not take these options: they use `.complete` and hold the lock until `close()`.
 
@@ -115,13 +117,13 @@ Each of `learn`, `correct`, `forget` and `forgetEverything` is one commit: if th
 - `.builtIn(BuiltInReranker, RerankingOptions = .default)` — a built-in reranker on the CPU; store creation throws `BuiltInRerankerError.unavailable` when its trait is not enabled or the OS is older than iOS 18/macOS 15.
 - `.custom(any RerankingProvider, RerankingOptions = .default)` — your own reranker, or one from `BuiltInRerankers.make(_:computeUnit:timeoutSeconds:)` to run a built-in one on another compute unit.
 
-The reranker scores the full frame text of the first `candidateCount` candidates (a chunk frame's chunk, otherwise the saved text). The search fetches at least `candidateCount` candidates even when `topK` is smaller, so reranking can promote a candidate into the results; candidates below the window keep their order after it. Item scores stay the retrieval scores (the order changes) and each reranked item gains a `rerank:` explanation. With `.builtIn` or `.custom`, every search mode is reranked, and a reranker error, a score count that differs from the document count, or a non-finite score makes `search` throw.
+The reranker scores the full frame text of the first `candidateCount` candidates (a chunk frame's chunk, otherwise the saved text). The search fetches at least `candidateCount` candidates even when `limit` is smaller, so reranking can promote a candidate into the results; candidates below the window keep their order after it. Item scores stay the retrieval scores (the order changes) and each reranked item gains a `rerank:` explanation. With `.builtIn` or `.custom`, every search mode is reranked, and a reranker error, a score count that differs from the document count, or a non-finite score makes `recall` throw.
 
-### Memory.SearchOptions / RetrievalMode / TimeRange
+### Memory.RecallOptions / RetrievalMode / TimeRange
 
-- `public struct SearchOptions` with `topK` (10), `includeSurrogates` (false), `timeRange: TimeRange?` (nil), `mode: Memory.RetrievalMode` (unset), `maxContextTokens: Int?` (nil), `inferTimeRange: Bool` (true). The initializer takes `mode: Memory.RetrievalMode? = nil`.
+- `public struct RecallOptions` with `limit` (10), `includeSurrogates` (false), `timeRange: TimeRange?` (nil), `mode: Memory.RetrievalMode` (unset), `maxContextTokens: Int?` (nil), `inferTimeRange: Bool` (true). The initializer takes `mode: Memory.RetrievalMode? = nil`.
   - `mode` — unset searches hybrid at the store's default text weight: 0.4 when the store's embedder is e5-small-v2, 0.5 otherwise. Reading an unset `mode` returns `.hybrid()`. A mode passed to the initializer or assigned to `mode` (`.hybrid()` included) is used as given. `RAGContext.Diagnostics` reports the weight that ran.
-  - `maxContextTokens` — token budget for the returned `RAGContext`. `nil` uses the store default (1,500). Values are clamped to `Memory.SearchOptions.maxContextTokensRange` (`64...32_768`). Raise it when a large `topK` returns fewer items than requested.
+  - `maxContextTokens` — token budget for the returned `RAGContext`. `nil` uses the store default (1,500). Values are clamped to `Memory.RecallOptions.maxContextTokensRange` (`64...32_768`). Raise it when a large `limit` returns fewer items than requested.
   - `inferTimeRange` — when `true` and `timeRange` is `nil`, a past-looking phrase in the query ("yesterday", "last week", "last month") filters results to memories saved in that window. Future-looking phrases ("tomorrow", "next week") never filter, because they describe event time, not save time; a past phrase elsewhere in the same query still can. The applied window is reported in `RAGContext.Diagnostics.inferredTimeRange`. Set `false` to search all time.
 - `public enum SearchMode: Sendable, Equatable, CustomStringConvertible { case textOnly, vectorOnly, hybrid(alpha: Float = 0.5) }` — module-scope canonical lane type. `Memory.RetrievalMode` is a public typealias of `SearchMode`; both names are valid in app code. `diagnosticsSummary` / `CustomStringConvertible` yield the stable `"text"` / `"vector"` / `"hybrid(alpha=0.500)"` form used by docs, MCP, and broker.
   - `.hybrid` degrades to the text lane when no embedder is available; `.vectorOnly` throws when vector search is unavailable. Check `RAGContext.diagnostics` for what actually ran.
@@ -135,10 +137,10 @@ Source: `Sources/Wax/RAG/RAGContext.swift`
 - `public struct RAGContext: Sendable, Equatable`
   - `public var query: String`, `public var items: [Item]`, `public var totalTokens: Int`
   - `public var diagnostics: RAGContext.Diagnostics?` — requested vs. effective retrieval mode plus query-embedding state. `nil` only for contexts built outside the retrieval pipeline.
-- `RAGContext.Diagnostics`: closed retrieval record. Read computed `requestedMode: SearchMode`, `effectiveMode: SearchMode`, `queryEmbeddingState: QueryEmbeddingState`. There is no public memberwise init that accepts an arbitrary requested×effective×state triple — hybrid/vector **effective** retrieval always implies `queryEmbeddingState == .available`. `Memory.search` produces this value. Use `SearchMode.diagnosticsSummary` (or `String(describing:)`) for the historical wire/docs strings (`"text"`, `"vector"`, `"hybrid(alpha=…)"`). MCP JSON keys stay those strings via `diagnosticsSummary` / `QueryEmbeddingState.rawValue`.
-- `RAGContext.Diagnostics.inferredTimeRange: Memory.TimeRange?` — the save-time window Wax inferred from the query and applied (see `SearchOptions.inferTimeRange`). `nil` when nothing was inferred, inference is off, or the caller passed `timeRange`.
+- `RAGContext.Diagnostics`: closed retrieval record. Read computed `requestedMode: SearchMode`, `effectiveMode: SearchMode`, `queryEmbeddingState: QueryEmbeddingState`. There is no public memberwise init that accepts an arbitrary requested×effective×state triple — hybrid/vector **effective** retrieval always implies `queryEmbeddingState == .available`. `Memory.recall` produces this value. Use `SearchMode.diagnosticsSummary` (or `String(describing:)`) for the historical wire/docs strings (`"text"`, `"vector"`, `"hybrid(alpha=…)"`). MCP JSON keys stay those strings via `diagnosticsSummary` / `QueryEmbeddingState.rawValue`.
+- `RAGContext.Diagnostics.inferredTimeRange: Memory.TimeRange?` — the save-time window Wax inferred from the query and applied (see `RecallOptions.inferTimeRange`). `nil` when nothing was inferred, inference is off, or the caller passed `timeRange`.
 - `RAGContext.QueryEmbeddingState`: `.notRequested`, `.available`, `.timeout`, `.circuitOpen`, `.noEmbedder`, `.vectorDisabled`, `.failed`, `.vectorsRebuilding` (stored vectors come from a superseded model revision and are being re-embedded; the text lane was used, and vector-only search throws `WaxError.vectorsRebuilding` until it finishes).
-- `RAGContext.Item`: `kind` (`.snippet`/`.expanded`/`.surrogate`), `frameId`, `score`, `sources` (`.text`/`.vector`/`.timeline`/`.structured`/`.unknown`), `text`, `metadata`, `explanations`, `memoryID: MemoryID?` (pass it to `correct` or `forget`; `Memory.search` always sets it).
+- `RAGContext.Item`: `kind` (`.snippet`/`.expanded`/`.surrogate`), `frameId`, `score`, `sources` (`.text`/`.vector`/`.timeline`/`.structured`/`.unknown`), `text`, `metadata`, `explanations`, `memoryID: MemoryID?` (pass it to `correct` or `forget`; `Memory.recall` always sets it).
   - `score` is the rank key used to order hits. It is not a probability. Hybrid fusion may scale fused ranks to `0...1`; intent or semantic rerank may then write an unbounded composite onto the same field.
 
 ### Memory.Stats
@@ -196,7 +198,7 @@ Source: `Sources/Wax/Reranking/Reranking.swift`
 - `public enum BuiltInRerankerError: LocalizedError { case unavailable(BuiltInReranker), timedOut(BuiltInReranker) }`
 - `public protocol RerankingProvider: Sendable` (WaxVectorSearch, `Sources/WaxVectorSearch/Reranking/RerankingProvider.swift`) — `func scores(query: String, documents: [String]) async throws -> [Float]`: one finite score per document, higher is more relevant, comparable within one call.
 
-`Memory.search(_:strategy:reranker:options:)` and `ResultReranker` are a different hook: they reorder the finished `RAGContext` (its snippet text and `topK` items), after context assembly.
+To reorder a finished `RAGContext` yourself, sort the `items` that `recall` returns.
 
 ## Embedding Protocols (public, via WaxVectorSearch)
 
@@ -260,8 +262,20 @@ Video does not transcribe and does not store media bytes. The host supplies tran
 
 - `OrchestratorConfig.useMetalVectorSearch` is a deprecated `package` shim. Use `vectorEnginePreference` (`true` → `.auto`, `false` → `.cpuOnly`).
 - Hybrid search may run as text-only; compare `RAGContext.diagnostics.requestedMode` with `effectiveMode` (and `queryEmbeddingState`).
-- `RAGContext.Diagnostics(requestedMode:effectiveMode:queryEmbeddingState:)` is unavailable. Apps read diagnostics from `Memory.search`; they must not construct illegal triples such as hybrid/vector effective with `queryEmbeddingState == .notRequested`.
-- `Memory.search(_:strategy:options:)` and `Memory.search(_:strategy:options:reranker:)` are deprecated shims. Use `search(_:strategy:reranker:options:)` with `any SearchStrategy` / `any ResultReranker`.
+- `RAGContext.Diagnostics(requestedMode:effectiveMode:queryEmbeddingState:)` is unavailable. Apps read diagnostics from `Memory.recall`; they must not construct illegal triples such as hybrid/vector effective with `queryEmbeddingState == .notRequested`.
+- These names are deprecated and go away in 1.0. Do not write new code with them:
+
+| Deprecated | Use |
+|---|---|
+| `save(_:metadata:)` → `UInt64` | `remember(_:metadata:keepOnDevice:)` → `MemoryID` |
+| `save(contentsOf:metadata:)`, `save(contentsOf:)`, `save("a", "b")` | `remember(contentsOf:)` |
+| `importDocuments(_:)` | `remember(importing:)` |
+| `search(_:options:)`, `search(_:configure:)` | `recall(_:options:)`, `recall(_:configure:)`, `recall(_:limit:)` |
+| `search(_:strategy:…)`, `SearchStrategy`, `ResultReranker` | options in `recall(_:configure:)`, then reorder the returned `items`; or `config.reranking` |
+| `SearchOptions`, `topK` | `RecallOptions`, `limit` |
+| `delete(frameID:)` | `forget(_:)` with the result's `memoryID` |
+
+  `remember` refuses empty text, which `save` accepted. If your app stored frame IDs from `save`, turn each into a `MemoryID` once with `memoryID(forFrameID:)`.
 
 ## Package-only (NOT public API)
 

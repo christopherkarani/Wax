@@ -20,8 +20,8 @@ private func texts(_ memory: Memory) async throws -> Set<String> {
 func forgetLeavesMemoriesThatShareOnlyAWord() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("Sam is allergic to peanuts.")
-        try await memory.save("Buy peanuts for the squirrels.")
+        try await memory.remember("Sam is allergic to peanuts.")
+        try await memory.remember("Buy peanuts for the squirrels.")
 
         let result = await forget("Buy peanuts for the squirrels", in: memory)
         #expect(result.isSuccess)
@@ -35,7 +35,7 @@ func forgetLeavesMemoriesThatShareOnlyAWord() async throws {
 func forgetWithoutAMatchDeletesNothingAndShowsTheClosest() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("Sam is allergic to peanuts.")
+        try await memory.remember("Sam is allergic to peanuts.")
 
         let result = await forget("the peanuts for the birds", in: memory)
         #expect(result.isSuccess)
@@ -52,7 +52,7 @@ func forgetHonorsTopKAndIgnoresDateWords() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
         for label in ["one", "two", "three"] {
-            try await memory.save("Feldspar card \(label) from last week")
+            try await memory.remember("Feldspar card \(label) from last week")
         }
         let result = await forget("feldspar card from last week", topK: 2, in: memory)
         #expect(result.itemCount == 2)
@@ -66,8 +66,8 @@ func forgetRemovesEveryPartOfALongMemoryAndCountsItOnce() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
         let filler = String(repeating: "The survey crew logged stake heights and meltwater flow at camp. ", count: 80)
-        try await memory.save(filler + "The vault code is heliotrope.")
-        try await memory.save("Meltwater is cold.")
+        try await memory.remember(filler + "The vault code is heliotrope.")
+        try await memory.remember("Meltwater is cold.")
 
         let result = await forget("meltwater stake heights", in: memory)
         #expect(result.itemCount == 1)

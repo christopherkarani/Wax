@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Swift API now has one set of names, the same as MCP and the CLI: `remember`, `recall`, `correct` and `forget`. New in `Memory`: `recall(_:limit:)`, `recall(_:options:)` and `recall(_:configure:)`, with `Memory.RecallOptions`, whose number of results is `limit`; `remember(contentsOf:)` and the atomic `remember(importing:)`, which return `MemoryID`s; and `memoryID(forFrameID:)`, for apps that stored frame IDs.
+- Deprecated, to be removed in 1.0: `Memory.save`, `search`, `importDocuments` and `delete(frameID:)`, `Memory.SearchOptions` and its `topK`, `SearchStrategy` and `ResultReranker`. They work as before and the compiler names each replacement. `public-api.md` has the full table.
+- The Foundation Models session now throws `Memory.EntryError.emptyText` when asked to remember empty text, instead of saving it.
 - New `correct` tool in the MCP server and `wax-cli correct` / `wax-cli forget` commands, so Swift, MCP and the CLI share the verbs `remember`, `recall`, `correct` and `forget`. `correct` takes a `memory_id` and the full new text, and keeps the memory's type, project and files. `remember` with `supersedes` works as before.
 - `wax-cli remember`, `recall` and `search` now print each memory's `memory_id`, and `remember` takes `--memory-type`, `--project`, `--repo`, `--file` and `--cwd`. The `search` tool also returns `memory_id`.
 - The MCP server and CLI accept the `MemoryID` that the Swift API returns wherever they take a `memory_id`. `memory_get` returns it as `portable_id`.

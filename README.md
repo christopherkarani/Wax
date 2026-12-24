@@ -283,8 +283,8 @@ import Wax
 let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
-try await memory.save("The user is building a habit tracker in SwiftUI.")
-let results = try await memory.search("What is the user building?")
+try await memory.remember("The user is building a habit tracker in SwiftUI.")
+let results = try await memory.recall("What is the user building?")
 if let best = results.items.first {
     print("Found: \(best.text)")
 }
@@ -313,8 +313,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("The user is building a habit tracker in SwiftUI.")
-                    let context = try await memory.search("What is the user building?")
+                    try await memory.remember("The user is building a habit tracker in SwiftUI.")
+                    let context = try await memory.recall("What is the user building?")
 
                     result = context.items.first?.text ?? "Nothing found"
                     try await memory.close()
@@ -334,7 +334,7 @@ Public surface: [public-api.md](Resources/skills/public/wax/references/public-ap
 
 ### Run the demo
 
-`Resources/WaxDemo` stress-tests `Memory` (save/search durability, embeddings, Foundation Models, errors). **macOS 26** for the demo package; Foundation Models mode needs Apple Intelligence.
+`Resources/WaxDemo` stress-tests `Memory` (remember/recall durability, embeddings, Foundation Models, errors). **macOS 26** for the demo package; Foundation Models mode needs Apple Intelligence.
 
 ```bash
 cd Resources/WaxDemo
