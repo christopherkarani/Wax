@@ -74,11 +74,11 @@ func memoryAutomaticOpensWhileLoadingThenLiveAttaches() async throws {
         }
         try await waitForEmbeddingReady(memory, timeout: .seconds(10))
 
-        try await memory.save("live attach should embed this needle")
+        try await memory.remember("live attach should embed this needle")
         try await memory.flush()
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "needle",
-            options: .init(topK: 1, mode: .vectorOnly)
+            options: .init(limit: 1, mode: .vectorOnly)
         )
         #expect(results.items.first?.text.contains("needle") == true)
         #expect(results.diagnostics?.queryEmbeddingState == .available)
@@ -137,7 +137,7 @@ func memoryUnavailableKeepsIndexAndThrowsVectorOnly() async throws {
                 at: url,
                 config: .init(requireOnDeviceProviders: false, embedding: .custom(provider))
             )
-            try await seeded.save("index remains when the next process has no provider")
+            try await seeded.remember("index remains when the next process has no provider")
             try await seeded.flush()
             try await seeded.close()
         }
@@ -160,12 +160,12 @@ func memoryUnavailableKeepsIndexAndThrowsVectorOnly() async throws {
             return
         }
 
-        let hybrid = try await memory.search("index remains", options: .init(mode: .hybrid()))
+        let hybrid = try await memory.recall("index remains", options: .init(mode: .hybrid()))
         #expect(hybrid.diagnostics?.effectiveMode == .textOnly)
         #expect(hybrid.diagnostics?.queryEmbeddingState == .noEmbedder)
 
         do {
-            _ = try await memory.search("index remains", options: .init(mode: .vectorOnly))
+            _ = try await memory.recall("index remains", options: .init(mode: .vectorOnly))
             Issue.record("vectorOnly must throw when the embedder is unavailable")
         } catch let error as WaxError {
             guard case .missingEmbedder = error else {
@@ -204,7 +204,7 @@ func memorySaveDuringLoadingBecomesDegradedAfterAttach() async throws {
             try await factory()
         }
 
-        try await memory.save("saved before the provider attached")
+        try await memory.remember("saved before the provider attached")
         await gate.open()
         let compileResult = await readinessSession.waitUntilCompileFinished()
         guard case .success = compileResult else {
@@ -234,7 +234,7 @@ func memoryReopenWithIndexAndTextOnlyFramesIsDegraded() async throws {
                 at: url,
                 config: .init(requireOnDeviceProviders: false, embedding: .custom(provider))
             )
-            try await seeded.save("embedded first")
+            try await seeded.remember("embedded first")
             try await seeded.flush()
             try await seeded.close()
         }
@@ -250,7 +250,7 @@ func memoryReopenWithIndexAndTextOnlyFramesIsDegraded() async throws {
                 await gate.wait()
                 return DeterministicTextEmbedder()
             }
-            try await loading.save("text only after the index already existed")
+            try await loading.remember("text only after the index already existed")
             try await loading.flush()
             try await loading.close()
             await gate.open()
@@ -399,10 +399,10 @@ func memorySearchKeepsLoadingSnapshotForTheWholeCall() async throws {
             await gate.wait()
             return DeterministicTextEmbedder()
         }
-        try await memory.save("snapshot query should stay text for this call")
+        try await memory.remember("snapshot query should stay text for this call")
         await memory.setSearchSnapshotHoldForTesting(.milliseconds(150))
 
-        async let search = memory.search("snapshot", options: .init(mode: .hybrid()))
+        async let search = memory.recall("snapshot", options: .init(mode: .hybrid()))
         await gate.open()
         let results = try await search
         #expect(results.diagnostics?.effectiveMode == .textOnly)
@@ -410,7 +410,7 @@ func memorySearchKeepsLoadingSnapshotForTheWholeCall() async throws {
 
         try await waitForEmbeddingReady(memory, allowDegraded: true)
         await memory.setSearchSnapshotHoldForTesting(nil)
-        let later = try await memory.search("snapshot", options: .init(mode: .hybrid()))
+        let later = try await memory.recall("snapshot", options: .init(mode: .hybrid()))
         #expect(later.diagnostics?.queryEmbeddingState == .available)
 
         try await memory.close()
@@ -579,7 +579,7 @@ func framesWithoutVectorsCountsUnembeddedSourceFramesNotChunks() async throws {
                     embedding: .custom(provider)
                 )
             )
-            try await seeded.save(staleText)
+            try await seeded.remember(staleText)
             try await seeded.flush()
             try await seeded.close()
         }
@@ -592,9 +592,9 @@ func framesWithoutVectorsCountsUnembeddedSourceFramesNotChunks() async throws {
                     requireOnDeviceProviders: false
                 )
             )
-            let staleResults = try await textOnly.search(
+            let staleResults = try await textOnly.recall(
                 staleText,
-                options: .init(topK: 1, mode: .textOnly)
+                options: .init(limit: 1, mode: .textOnly)
             )
             guard let staleFrameId = staleResults.items.first?.frameId else {
                 Issue.record("setup: expected the vectorized source frame to be searchable")
@@ -602,7 +602,7 @@ func framesWithoutVectorsCountsUnembeddedSourceFramesNotChunks() async throws {
                 return
             }
             try await textOnly.delete(frameID: staleFrameId)
-            try await textOnly.save(currentText)
+            try await textOnly.remember(currentText)
             try await textOnly.flush()
             try await textOnly.close()
         }
@@ -638,10 +638,10 @@ func memoryAutomaticUnavailableSavesTextOnly() async throws {
         }
         try await waitForEmbeddingUnavailable(memory)
 
-        try await memory.save("hello from a store whose provider failed to load")
-        let results = try await memory.search(
+        try await memory.remember("hello from a store whose provider failed to load")
+        let results = try await memory.recall(
             "hello from a store whose provider failed to load",
-            options: .init(topK: 1, mode: .textOnly)
+            options: .init(limit: 1, mode: .textOnly)
         )
         #expect(results.items.first?.text == "hello from a store whose provider failed to load")
 

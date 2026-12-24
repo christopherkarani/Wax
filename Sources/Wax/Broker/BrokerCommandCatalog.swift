@@ -24,7 +24,7 @@ package enum BrokerCommandCatalog {
         package var toolNames: [String] {
             switch self {
             case .daily:
-                return ["remember", "recall", "forget", "stats"]
+                return ["remember", "recall", "correct", "forget", "stats"]
             case .legacy:
                 return [
                     "session_open",
@@ -69,6 +69,9 @@ package enum BrokerCommandCatalog {
         package let maxLength: Int?
         /// `maxItems` for array arguments.
         package let maxItems: Int?
+        /// Accepted everywhere, but left out of the daily listing: every connected agent
+        /// pays for those schemas in every conversation.
+        package let advanced: Bool
 
         package init(
             _ name: String,
@@ -81,7 +84,8 @@ package enum BrokerCommandCatalog {
             minimumDouble: Double? = nil,
             maximumDouble: Double? = nil,
             maxLength: Int? = nil,
-            maxItems: Int? = nil
+            maxItems: Int? = nil,
+            advanced: Bool = false
         ) {
             self.name = name
             self.kind = kind
@@ -94,6 +98,7 @@ package enum BrokerCommandCatalog {
             self.maximumDouble = maximumDouble
             self.maxLength = maxLength
             self.maxItems = maxItems
+            self.advanced = advanced
         }
     }
 
@@ -157,34 +162,38 @@ package enum BrokerCommandCatalog {
 
     private static let sessionID = Argument(
         "session_id", .string,
-        description: "Optional session UUID to scope this write explicitly. metadata.session_id is rejected."
+        description: "Session UUID for this write. Filled in from the connection; do not invent one. metadata.session_id is rejected.",
+        advanced: true
     )
 
     private static let cwd = Argument(
         "cwd", .string,
-        description: "Optional client working directory used to infer project/repo when not explicit. Never the MCP server process cwd."
+        description: "Your working directory. Infers project and repo when they are not given."
     )
 
     private static let project = Argument(
         "project", .string,
-        description: "Optional explicit project scope. Defaults to inferred repo/project when available."
+        description: "Project name. Default: inferred from cwd."
     )
 
     private static let repo = Argument(
         "repo", .string,
-        description: "Optional explicit repo scope. Defaults to the current repo when available."
+        description: "Repo name. Default: inferred from cwd.",
+        advanced: true
     )
 
     private static let hybridAlpha = Argument(
         "alpha", .number,
-        description: "Optional hybrid alpha in [0,1]. Only valid when mode=hybrid.",
-        minimumDouble: 0.0, maximumDouble: 1.0
+        description: "Hybrid weight in [0,1]. Only with mode=hybrid.",
+        minimumDouble: 0.0, maximumDouble: 1.0,
+        advanced: true
     )
 
     private static let retrievalMode = Argument(
         "mode", .string,
-        description: "Optional search mode override for recall retrieval.",
-        enumValues: ["text", "vector", "hybrid"]
+        description: "Search mode override. Omit it unless you need one.",
+        enumValues: ["text", "vector", "hybrid"],
+        advanced: true
     )
 
     private static let bareRetrievalMode = Argument("mode", .string, enumValues: ["text", "vector", "hybrid"])
@@ -192,8 +201,9 @@ package enum BrokerCommandCatalog {
 
     private static let confidence = Argument(
         "confidence", .number,
-        description: "Optional confidence score in [0,1] for this memory.",
-        minimumDouble: 0.0, maximumDouble: 1.0
+        description: "Confidence in [0,1].",
+        minimumDouble: 0.0, maximumDouble: 1.0,
+        advanced: true
     )
 
     private static let bareConfidence = Argument(
@@ -202,7 +212,7 @@ package enum BrokerCommandCatalog {
 
     private static let expiresInDays = Argument(
         "expires_in_days", .integer,
-        description: "Optional relative expiry for ephemeral/working memories.",
+        description: "Forget it after this many days.",
         minimumInt: 1, maximumInt: 3650
     )
 
@@ -212,15 +222,27 @@ package enum BrokerCommandCatalog {
 
     private static let memoryTypeArg = Argument(
         "memory_type", .string,
-        description: "Optional first-class memory type.",
+        description: "What kind of memory this is. In a session, note and task_state stay in the session unless scope=durable; the others are kept for good.",
         enumValues: MemoryType.allCases.map(\.rawValue)
     )
 
     private static let durabilityArg = Argument(
         "durability", .string,
-        description: "Optional durability policy.",
-        enumValues: MemoryDurability.allCases.map(\.rawValue)
+        description: "Durability override. Default: from memory_type.",
+        enumValues: MemoryDurability.allCases.map(\.rawValue),
+        advanced: true
     )
+
+    private static let memoryIDArg = Argument(
+        "memory_id", .string, required: true,
+        description: "memory_id from remember, or id from recall, e.g. durable:42. Durable memories only.",
+        maxLength: BrokerLimits.maxMemoryIDBytes
+    )
+
+    private static let hitLimits = [
+        Argument("limit", .integer, description: "Max hits. Default: 10.", minimumInt: 1, maximumInt: BrokerLimits.maxTopK),
+        Argument("topK", .integer, description: "Older name for limit.", minimumInt: 1, maximumInt: BrokerLimits.maxTopK),
+    ]
 
     private static let pendingTasks = Argument(
         "pending_tasks", .stringArray,
@@ -291,22 +313,23 @@ package enum BrokerCommandCatalog {
         Entry(
             canonicalName: "remember",
             aliases: ["memory_append"],
-            summary: "Store concise text memory. memory_type selects working or durable storage. The connection may supply session_id; explicit IDs belong at the top level, never in metadata.",
+            summary: "Save one concise memory. memory_type decides whether it lasts beyond this session. Returns its memory_id. To change a saved memory, use correct.",
             arguments: [
                 Argument(
                     "content", .string, required: true,
-                    description: "Text content to store in memory.",
+                    description: "The memory, as text that makes sense on its own.",
                     maxLength: AgentBrokerService.maxContentBytes
                 ),
                 sessionID,
                 Argument(
                     "scope", .string,
-                    description: "Write horizon. session requires session_id (inherited from the connection session); durable forbids session_id. When omitted, memory_type selects the horizon and the connection session supplies project attribution.",
+                    description: "Overrides memory_type: durable keeps it for good; session keeps it only in this session (inherited from the connection session).",
                     enumValues: ["session", "durable"]
                 ),
                 Argument(
                     "metadata", .metadataMap,
-                    description: "Optional metadata map. Scalar values are coerced to strings."
+                    description: "Extra key-value pairs. Values are stored as strings.",
+                    advanced: true
                 ),
                 memoryTypeArg,
                 durabilityArg,
@@ -314,46 +337,57 @@ package enum BrokerCommandCatalog {
                 repo,
                 confidence,
                 expiresInDays,
-                Argument("reviewed", .boolean, description: "Mark this durable memory as reviewed. This is the review mark: reviewed decisions/constraints leave the stats review_queue_depth count."),
-                Argument("locked", .boolean, description: "Lock this memory as durable and protected from freshness decay."),
+                Argument("reviewed", .boolean, description: "A person has reviewed this. Takes it off stats review_queue_depth."),
+                Argument("locked", .boolean, description: "Keep for good and refuse later corrections and forgetting."),
                 Argument(
                     "checkout_status", .string,
-                    description: "Checkout honesty. intent (default for decision/constraint) is not shipped on this tree. landed only when the named type exists on this HEAD.",
+                    description: "intent (default for decision and constraint): not in this checkout yet. landed: the code it describes exists at HEAD.",
                     enumValues: ["intent", "landed"]
                 ),
                 Argument(
                     "supersedes", .string,
-                    description: "Optional durable memory_id (from recall) that this memory corrects or replaces. The old memory leaves recall once this one commits. Durable writes only; locked memories are refused.",
-                    maxLength: BrokerLimits.maxMemoryIDBytes
+                    description: "memory_id of a durable memory this one replaces. Use correct to keep its type and project. Durable writes only; locked memories are refused.",
+                    maxLength: BrokerLimits.maxMemoryIDBytes,
+                    advanced: true
                 ),
                 cwd,
                 Argument(
                     "files", .stringArray,
-                    description: "Optional file paths this memory is about (repo-relative or absolute). recall(file:) and the Read hook surface it when that file is opened."
+                    description: "Paths of the files this is about. recall with file finds it."
                 ),
                 Argument(
                     "host", .string,
-                    description: "Optional writer label stored as provenance (claude-code, codex, cursor). The MCP server fills it from the client name."
+                    description: "Writer label (claude-code, codex, cursor). The MCP server fills it in.",
+                    advanced: true
                 ),
             ]
         ),
         Entry(
-            canonicalName: "forget",
-            summary: "Retire one durable memory by memory_id when it is wrong, obsolete, or the user asks to forget it. Every agent sharing this store stops seeing it in recall and search. To replace it with a corrected version, call remember with supersedes instead. Locked memories are refused.",
+            canonicalName: "correct",
+            summary: "Replace the text of a durable memory that is wrong or out of date. Keeps its type, project and files. The old text leaves recall. Returns the new memory_id. Locked memories are refused.",
             arguments: [
+                memoryIDArg,
                 Argument(
-                    "memory_id", .string, required: true,
-                    description: "Durable memory_id from recall or remember, e.g. durable:42.",
-                    maxLength: BrokerLimits.maxMemoryIDBytes
+                    "content", .string, required: true,
+                    description: "The full corrected text, not just the change.",
+                    maxLength: AgentBrokerService.maxContentBytes
                 ),
+                cwd,
+                Argument("host", .string, description: "Writer label. The MCP server fills it in.", advanced: true),
             ]
+        ),
+        Entry(
+            canonicalName: "forget",
+            summary: "Remove one durable memory from recall and search, for every agent sharing this store. Use it when a memory is obsolete or the user asks; use correct when it should say something else. Locked memories are refused.",
+            arguments: [memoryIDArg]
         ),
         Entry(
             canonicalName: "memory_search",
             summary: "Search working, episodic, and durable memory horizons with stable memory IDs for follow-up reads.",
             arguments: [
                 Argument("query", .string, required: true, description: "Search query text."),
-                Argument("topK", .integer, description: "Max hit count. Default: 10.", minimumInt: 1, maximumInt: 200),
+                hitLimits[0],
+                hitLimits[1],
                 Argument("session_id", .string, description: "Optional active session UUID for current working-memory retrieval."),
                 bareRetrievalMode,
                 bareAlpha,
@@ -364,78 +398,83 @@ package enum BrokerCommandCatalog {
         ),
         Entry(
             canonicalName: "memory_get",
-            summary: "Read a specific memory item by stable memory_id returned from memory_search or compact_context.",
+            summary: "Read one memory in full by memory_id.",
             arguments: [
                 Argument(
                     "memory_id", .string, required: true,
-                    description: "Stable memory reference returned by memory_search or compact_context."
+                    description: "memory_id from recall, search or compact_context."
                 ),
             ]
         ),
         Entry(
             canonicalName: "recall",
-            summary: "Preferred read path: assemble RAG context for a query. Omit mode unless you need an override. Default scope is the current project after project/repo resolution; pass scope=global only for intentional cross-project retrieval. Optional session_id resolves project identity; the working lane joins only with scope=session or include_working=true. format=index returns one short line per hit; pass ids to read full text, or file to list memories about a file.",
+            summary: "Preferred read path: find memories by query, by ids, or by file. Default scope is the current project; pass scope=global only for intentional cross-project retrieval.",
             arguments: [
-                Argument("query", .string, description: "Recall query text. Required unless ids or file is set."),
+                Argument("query", .string, description: "What to look for. Required unless ids or file is set."),
                 Argument(
                     "format", .string,
-                    description: "full (default) returns hit text. index returns one short line per hit (id, type, age, writer, summary) for scanning; then pass ids for the ones you need.",
+                    description: "full (default) returns text. index returns one short line per hit; then pass ids for the ones you need.",
                     enumValues: RecallFormat.allCases.map(\.rawValue)
                 ),
                 Argument(
                     "ids", .stringArray,
-                    description: "Up to \(BrokerLimits.maxRecallFetchIDs) memory ids from an earlier recall result. Returns their full text; query is not needed. Forgotten ids come back under missing; superseded ones come back marked superseded_by.",
+                    description: "Up to \(BrokerLimits.maxRecallFetchIDs) memory_ids to read in full. Forgotten ones come back under missing.",
                     maxItems: BrokerLimits.maxRecallFetchIDs
                 ),
                 Argument(
                     "file", .string,
-                    description: "File path. Returns memories tagged with that file (remember files), newest first; query is not needed."
+                    description: "File path. Lists memories saved with that file, newest first."
                 ),
                 Argument(
                     "limit", .integer,
-                    description: "Max context items to include. Default: 5.",
+                    description: "Max memories. Default: 5.",
                     minimumInt: 1, maximumInt: 100
                 ),
                 Argument(
                     "session_id", .string,
-                    description: "Optional session UUID. Resolves project identity; merges that session's working lane only with scope=session or include_working=true. Omit it unless you already have a broker-issued value — do not invent one."
+                    description: "Session UUID. Filled in from the connection; do not invent one.",
+                    advanced: true
                 ),
                 Argument(
                     "project", .string,
-                    description: "Optional project hard-filter. Default scope=project keeps only frames with matching wax.project."
+                    description: "Only this project. Default: inferred from cwd."
                 ),
                 Argument(
                     "repo", .string,
-                    description: "Optional exact wax.repo hard-filter. When project is also set, both filters must match."
+                    description: "Only this repo. With project, both must match.",
+                    advanced: true
                 ),
                 Argument(
                     "scope", .string,
-                    description: "Recall scope. project (default) hard-filters to the resolved project/repo; session skips durable merge when a session_id is supplied; global searches the complete trusted local store without current-project boost (it is not an authorization boundary).",
+                    description: "project (default): the current project. session: only this session. global searches the complete trusted local store (not an authorization boundary).",
                     enumValues: ["project", "session", "global"]
                 ),
                 Argument(
                     "include_working", .boolean,
-                    description: "Include the bound session working lane in project/global recall. Default: false; scope=session always reads the working lane."
+                    description: "Also search this session's own notes. Default: false; scope=session always does.",
+                    advanced: true
                 ),
                 Argument(
                     "memory_types", .stringArray,
-                    description: "Optional hard-filter to these memory_type values (e.g. user_preference for person-lane global recall).",
+                    description: "Only these types.",
                     enumValues: MemoryType.allCases.map(\.rawValue)
                 ),
                 retrievalMode,
                 hybridAlpha,
                 Argument(
                     "search_top_k", .integer,
-                    description: "Optional retrieval top-k for recall search stage. Defaults to limit; values below limit are floored at limit. Legacy alias: topK.",
-                    minimumInt: 1, maximumInt: 200
+                    description: "Candidates to search before limit applies. Default: limit.",
+                    minimumInt: 1, maximumInt: 200,
+                    advanced: true
                 ),
                 Argument(
                     "topK", .integer,
-                    description: "Deprecated legacy alias for search_top_k.",
-                    minimumInt: 1, maximumInt: 200
+                    description: "Older name for search_top_k.",
+                    minimumInt: 1, maximumInt: 200,
+                    advanced: true
                 ),
                 cwd,
-                Argument("filters", .filters),
+                Argument("filters", .filters, advanced: true),
             ]
         ),
         Entry(
@@ -444,7 +483,8 @@ package enum BrokerCommandCatalog {
             arguments: [
                 Argument("query", .string, required: true, description: "Search query text."),
                 Argument("mode", .string, description: "Search mode.", enumValues: ["text", "vector", "hybrid"]),
-                Argument("topK", .integer, description: "Max hit count. Default: 10.", minimumInt: 1, maximumInt: 200),
+                hitLimits[0],
+                hitLimits[1],
                 Argument(
                     "session_id", .string,
                     description: "Optional session UUID. When set, search merges that session's working store with durable long-term memory in the session's project (same default merge as recall). Omit it to search long-term only."
@@ -541,7 +581,8 @@ package enum BrokerCommandCatalog {
                     enumValues: ["text", "vector", "hybrid"]
                 ),
                 hybridAlpha,
-                Argument("topK", .integer, description: "Max hit count. Default: 10.", minimumInt: 1, maximumInt: 200),
+                hitLimits[0],
+                hitLimits[1],
                 Argument(
                     "expand", .boolean,
                     description: "When true, include full text for every hit. Default: false (top 3 include text; remaining hits keep preview)."
@@ -554,11 +595,12 @@ package enum BrokerCommandCatalog {
         ),
         Entry(
             canonicalName: "stats",
-            summary: "Return Wax runtime and storage stats (health check, embedder identity, vector search status). Includes review_queue_depth (unreviewed durable decisions/constraints); remember(reviewed:true) clears entries.",
+            summary: "Wax health check: store size, embedder, vector search status, and review_queue_depth (durable decisions and constraints nobody has reviewed).",
             arguments: [
                 Argument(
                     "session_id", .string,
-                    description: "Optional session UUID. When omitted, stdio/HTTP inject the calling client session if this connection started one."
+                    description: "Session UUID. Filled in from the connection.",
+                    advanced: true
                 ),
             ]
         ),
@@ -922,6 +964,7 @@ package enum BrokerCommandCatalog {
             row("memory_get"),
             row("remember"),
             row("recall"),
+            row("correct"),
             row("forget"),
             row("search"),
             row("session_synthesize"),
@@ -972,20 +1015,34 @@ package enum BrokerCommandCatalog {
 
     // MARK: - Schema derivation (target-neutral trees)
 
+    /// The schema of every argument `entry` accepts.
     package static func schema(for entry: Entry) -> AgentBrokerValue {
+        schema(for: entry, includingAdvanced: true)
+    }
+
+    /// The schema `profile` publishes in `tools/list`. The daily one lists only everyday
+    /// arguments. It stays open to others (no `additionalProperties: false`), because hosts
+    /// may check a call against it and the unlisted arguments still work; the server itself
+    /// refuses unknown ones.
+    package static func schema(for entry: Entry, listedIn profile: Profile) -> AgentBrokerValue {
+        schema(for: entry, includingAdvanced: profile != .daily)
+    }
+
+    private static func schema(for entry: Entry, includingAdvanced: Bool) -> AgentBrokerValue {
         var properties: [String: AgentBrokerValue] = [:]
-        for argument in entry.arguments {
+        for argument in entry.arguments where includingAdvanced || !argument.advanced {
             properties[argument.name] = schemaFragment(for: argument)
         }
-        if entry.exposure == .publicCommand {
+        if includingAdvanced, entry.exposure == .publicCommand {
             properties["verbosity"] = responseVerbosity
         }
-        return .object([
+        var schema: [String: AgentBrokerValue] = [
             "type": .string("object"),
             "properties": .object(properties),
             "required": .array(entry.requiredArgumentNames.map(AgentBrokerValue.string)),
-            "additionalProperties": .bool(false),
-        ])
+        ]
+        if includingAdvanced { schema["additionalProperties"] = .bool(false) }
+        return .object(schema)
     }
 
     /// Shared filters fragment, exposed for the schema contract tests.
@@ -1082,7 +1139,7 @@ package enum BrokerCommandCatalog {
 
     package static let responseVerbosity: AgentBrokerValue = .object([
         "type": .string("string"),
-        "description": .string("Response verbosity. compact (default) returns one JSON text block and omits host store paths. verbose includes operator diagnostics and host store paths in both the JSON text block and structuredContent. Hosts that ignore structuredContent still receive the payload."),
+        "description": .string("compact (default), or verbose to add diagnostics and store paths."),
         "enum": .array([.string("compact"), .string("verbose")]),
     ])
 

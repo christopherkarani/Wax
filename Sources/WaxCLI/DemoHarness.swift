@@ -116,7 +116,7 @@ struct DemoReport: Sendable, Equatable {
     }
 }
 
-/// Accumulates every successful `Memory.search` so the dashboard can show
+/// Accumulates every successful `Memory.recall` so the dashboard can show
 /// last / p50 / p95 retrieval time as the run progresses.
 private final class RetrievalSamples: @unchecked Sendable {
     private let lock = NSLock()
@@ -288,12 +288,12 @@ struct DemoHarness: Sendable {
         for round in 1...config.rounds {
             let memory = try await openTextMemory(at: storeURL)
             for index in 0..<config.items {
-                try await memory.save(
+                try await memory.remember(
                     "Round \(round) item \(index) prefers Helix for \(token).",
                     metadata: ["surface": "demo", "round": "\(round)"]
                 )
             }
-            try await memory.save("Deploy target is Linux cloud for project \(token).")
+            try await memory.remember("Deploy target is Linux cloud for project \(token).")
             let hits = try await timedSearch(memory, token, topK: 8, record: record)
             try require(!hits.items.isEmpty, "memory search empty after save in round \(round)")
             let joined = hits.items.map(\.text).joined(separator: "\n")
@@ -363,7 +363,7 @@ struct DemoHarness: Sendable {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for worker in 0..<config.concurrency {
                 group.addTask {
-                    try await memory.save(
+                    try await memory.remember(
                         "Worker \(worker) indexed cloud stress token \(token).",
                         metadata: ["worker": "\(worker)"]
                     )
@@ -392,7 +392,7 @@ struct DemoHarness: Sendable {
         let token = "WAX_VOL_\(UUID().uuidString.prefix(8))"
         let memory = try await openTextMemory(at: storeURL)
         for index in 0..<config.volume {
-            try await memory.save("Volume fact \(index) serial \(token) lives on-device.")
+            try await memory.remember("Volume fact \(index) serial \(token) lives on-device.")
         }
         try await memory.flush()
 
@@ -400,8 +400,8 @@ struct DemoHarness: Sendable {
         latencies.reserveCapacity(12)
         for probe in 0..<12 {
             let started = ContinuousClock.now
-            let hits = try await memory.search("\(token) \(probe % 3)") { options in
-                options.topK = 5
+            let hits = try await memory.recall("\(token) \(probe % 3)") { options in
+                options.limit = 5
                 options.mode = .textOnly
             }
             let milliseconds = elapsedMs(since: started)
@@ -426,8 +426,8 @@ struct DemoHarness: Sendable {
         record: @Sendable (Double) async -> Void
     ) async throws -> Memory.Results {
         let started = ContinuousClock.now
-        let hits = try await memory.search(query) { options in
-            options.topK = topK
+        let hits = try await memory.recall(query) { options in
+            options.limit = topK
             options.mode = .textOnly
         }
         await record(elapsedMs(since: started))
@@ -447,9 +447,9 @@ struct DemoHarness: Sendable {
 
         let vectorStore = workDir.appendingPathComponent("error-vector-\(UUID().uuidString).wax")
         let memory = try await openTextMemory(at: vectorStore)
-        try await memory.save("plain text only")
+        try await memory.remember("plain text only")
         do {
-            _ = try await memory.search("plain", options: .init(topK: 3, mode: .vectorOnly))
+            _ = try await memory.recall("plain", options: .init(limit: 3, mode: .vectorOnly))
             try await memory.close()
             throw CLIError("vectorOnly without embedder should throw")
         } catch is CLIError {

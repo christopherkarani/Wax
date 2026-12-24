@@ -406,7 +406,7 @@ package struct FastRAGContextBuilder: Sendable {
         // private-use highlight markers (user brackets are preserved).
         // Short durable memories (preferences, tokens, mission codes) often lose their
         // trailing identifiers in secondary hits. Expand to full frame content whenever
-        // the preview shows truncation so Memory.search returns complete short texts.
+        // the preview shows truncation so Memory.recall returns complete short texts.
         if containsEllipsis(preview) {
             return true
         }

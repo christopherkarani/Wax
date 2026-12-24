@@ -109,11 +109,11 @@ func waxMemoryToolConfigSearchOptionsMapEmbeddingPolicies() {
     let always = WaxMemoryToolConfig(embeddingPolicy: .always)
 
     #expect(automatic.searchOptions().mode == Memory.RetrievalMode.hybrid(alpha: 0.7))
-    #expect(automatic.searchOptions().topK == 5)
+    #expect(automatic.searchOptions().limit == 5)
     #expect(never.searchOptions().mode == Memory.RetrievalMode.textOnly)
     #expect(always.searchOptions().mode == Memory.RetrievalMode.vectorOnly)
     #expect(always.textOnlySearchOptions(topK: 3).mode == Memory.RetrievalMode.textOnly)
-    #expect(always.textOnlySearchOptions(topK: 3).topK == 3)
+    #expect(always.textOnlySearchOptions(topK: 3).limit == 3)
 }
 
 // MARK: - Renderer
@@ -423,7 +423,7 @@ func waxMemoryToolExecutorNormalizedTextHelper() {
 func waxMemoryToolExecutorRecallMaxItemsZeroReturnsNoItemsMessage() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("alpha beta gamma")
+        try await memory.remember("alpha beta gamma")
         let config = WaxMemoryToolConfig(recallMaxItems: 0, embeddingPolicy: .never)
 
         let result = await WaxMemoryToolExecutor.execute(
@@ -460,7 +460,7 @@ func waxMemoryToolExecutorVectorAlwaysFallsBackToTextWhenConfigured() async thro
             await gate.wait()
             throw ToolEmbeddingError.unavailable
         }
-        try await memory.save("User likes Vim keybindings.")
+        try await memory.remember("User likes Vim keybindings.")
         await gate.open()
         try await memory.flush()
 
@@ -577,20 +577,20 @@ func waxMemoryToolExecutorForgetRequiresQueryAndDeletesMatchingFrames() async th
 func memoryDeleteFrameRemovesFromTextSearch() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("Unique forgettable phrase ZetaPhoenix.")
+        try await memory.remember("Unique forgettable phrase ZetaPhoenix.")
 
-        let hits = try await memory.search(
+        let hits = try await memory.recall(
             "ZetaPhoenix",
-            options: .init(topK: 5, mode: .textOnly)
+            options: .init(limit: 5, mode: .textOnly)
         )
         #expect(!hits.items.isEmpty)
 
         let frameId = hits.items[0].frameId
         try await memory.delete(frameID: frameId)
 
-        let after = try await memory.search(
+        let after = try await memory.recall(
             "ZetaPhoenix",
-            options: .init(topK: 5, mode: .textOnly)
+            options: .init(limit: 5, mode: .textOnly)
         )
         #expect(after.items.isEmpty)
 
