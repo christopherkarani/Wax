@@ -30,4 +30,32 @@ struct PrivateContentFilterTests {
         let text = "Run swift test --filter HostHookCaptureTests, then max_tokens stays 4096."
         #expect(PrivateContentFilter.scrub(text) == text)
     }
+
+    /// The Hermes plugin has the same filter in Python and runs the same cases.
+    struct Case: Decodable, Sendable, CustomTestStringConvertible {
+        var name: String
+        var input: String
+        var expected: String
+        var testDescription: String { name }
+
+        static let all: [Case] = {
+            let url = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Resources/hermes/wax-memory-plugin/tests/privacy_filter_cases.json")
+            guard let data = try? Data(contentsOf: url),
+                  let cases = try? JSONDecoder().decode([Case].self, from: data) else { return [] }
+            return cases
+        }()
+    }
+
+    @Test func theSharedCasesAreFound() {
+        #expect(Case.all.count > 20)
+    }
+
+    @Test(arguments: Case.all)
+    func scrubsLikeTheHermesPlugin(_ example: Case) {
+        let scrubbed = PrivateContentFilter.scrub(example.input)
+        #expect(scrubbed == example.expected)
+        #expect(PrivateContentFilter.scrub(scrubbed) == scrubbed)
+    }
 }

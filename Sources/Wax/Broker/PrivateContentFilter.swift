@@ -8,10 +8,12 @@ import Foundation
 /// - `<private>…</private>` spans are removed, tags included. An unclosed
 ///   `<private>` drops everything after it, so a missing close tag can never
 ///   leak the tail.
-/// - Obvious secrets (`TOKEN=…`, `Authorization: Bearer …`, well-known key
-///   prefixes) are replaced with `[redacted]`.
+/// - Obvious secrets (`TOKEN=…`, `--password …`, `scheme://user:password@host`,
+///   `Authorization: Bearer …`, well-known key prefixes) are replaced with `[redacted]`.
 ///
-/// Pure and deterministic; no I/O.
+/// Pure and deterministic; no I/O. Hermes captures with the same filter in Python,
+/// `wax_memory_privacy.py`. Both run the cases in the plugin's
+/// `tests/privacy_filter_cases.json`: change a pattern in both, and add a case.
 package enum PrivateContentFilter {
     package static let redactionMarker = "[redacted]"
 
@@ -39,20 +41,43 @@ package enum PrivateContentFilter {
         return output
     }
 
+    /// A quoted value, which may hold escaped quotes.
+    private static let quotedValue = #""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"#
+    /// A value after a key: scrubbed already, quoted, or up to the next space or quote.
+    private static let value = #"(\[redacted\]|"# + quotedValue + #"|["']?[^\s"']+)"#
+
     private static let secretPatterns: [(NSRegularExpression, String)] = {
         let specs: [(String, String)] = [
-            // ENV_NAME=value where the uppercase name looks like a credential.
+            // ENV_NAME=value where the uppercase name looks like a credential, also as a JSON key.
             (
-                #"\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"']+)"#,
+                #"\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_]*)(["']?\s*[=:]\s*)"# + value,
                 "$1$2" + redactionMarker
             ),
-            // password=value / api_key: value in any case (exact words only).
+            // password=value / "api_key": "value" in any case (exact words only).
             (
-                #"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"']+)"#,
+                #"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(["']?\s*[=:]\s*)"# + value,
                 "$1$2" + redactionMarker
             ),
+            // --password value
+            (
+                #"(?i)(?<!\S)(--?(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s+)("#
+                    + quotedValue + #"|[^\s"'\-|\&;<>][^\s"']*)"#,
+                "$1" + redactionMarker
+            ),
+            // scheme://user:password@host
+            (#"(://[^\s:/@"']*:)[^\s/"']+@"#, "$1" + redactionMarker + "@"),
+            // curl -u user:password
+            (
+                #"(\bcurl\b[^\n]*?\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=))["']?[^\s:"']+:)[^\s"']+"#,
+                "$1" + redactionMarker
+            ),
+            // mysql -ppassword, sshpass -p password
+            (#"(\b(?:mysql|mariadb)[\w-]*\b[^\n]*?\s-p|\bsshpass\s+-p\s*)"# + value, "$1" + redactionMarker),
             // Authorization headers.
-            (#"(?i)\b(authorization\s*:\s*(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]+"#, "$1" + redactionMarker),
+            (
+                #"(?i)\b(authorization["']?\s*:\s*["']?(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]+"#,
+                "$1" + redactionMarker
+            ),
             (#"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}"#, "$1" + redactionMarker),
             // Well-known key prefixes.
             (#"\bsk-[A-Za-z0-9_-]{16,}"#, redactionMarker),
