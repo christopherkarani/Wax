@@ -117,6 +117,72 @@ func attachDuringConcurrentTextOnlyRememberReportsDegraded() async throws {
     }
 }
 
+/// An embedder that finishes loading while a write is under way must not fail that write,
+/// nor leave it without a vector while the status says active.
+@Test(arguments: ["remember", "learn", "import", "import again"])
+func anEmbedderThatFinishesLoadingDuringAWriteKeepsIt(write: String) async throws {
+    try await TempFiles.withTempFile { url in
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = true
+        config.requireOnDeviceProviders = false
+        let orchestrator = try await MemoryOrchestrator(
+            at: url,
+            config: config,
+            embedder: nil,
+            initialEmbeddingStatus: .loading
+        )
+        let text = "The spare key is under the blue flowerpot."
+        if write == "import again" {
+            try await orchestrator.importDocuments([(text: text, metadata: [:])])
+        }
+        await orchestrator.setWriteEmbedderSnapshotHookForTesting {
+            await orchestrator.setWriteEmbedderSnapshotHookForTesting(nil)
+            await orchestrator.attachEmbedder(DeterministicTextEmbedder())
+        }
+        switch write {
+        case "remember": try await orchestrator.remember(text)
+        case "learn": try await orchestrator.perform(.learn(FactDraft(statement: text, writer: "test")))
+        default: try await orchestrator.importDocuments([(text: text, metadata: [:])])
+        }
+
+        let missing = try await orchestrator.unembeddedLiveSources().count
+        #expect(missing == (write == "remember" ? 0 : 1))
+        let status = await orchestrator.runtimeStats().embeddingStatus
+        if case .degraded = status {
+            #expect(missing > 0)
+        } else {
+            #expect(missing == 0, "\(missing) frames without vectors, but the status is \(status)")
+        }
+        try await orchestrator.backfillUnembedded()
+        #expect(try await orchestrator.unembeddedLiveSources().isEmpty)
+        guard case .active = await orchestrator.runtimeStats().embeddingStatus else {
+            Issue.record("expected active once the vectors are filled in")
+            return try await orchestrator.close()
+        }
+        try await orchestrator.close()
+    }
+}
+
+/// Importing a stored document again while the embedder loads is a repeat, not an error.
+@Test
+func importingADocumentAgainWhileTheEmbedderLoadsKeepsItsID() async throws {
+    try await TempFiles.withTempFile { url in
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = true
+        config.requireOnDeviceProviders = false
+        let orchestrator = try await MemoryOrchestrator(
+            at: url,
+            config: config,
+            embedder: nil,
+            initialEmbeddingStatus: .loading
+        )
+        let first = try await orchestrator.importDocuments([(text: "Bins go out on Tuesday.", metadata: [:])])
+        let second = try await orchestrator.importDocuments([(text: "Bins go out on Tuesday.", metadata: [:])])
+        #expect(first == second)
+        try await orchestrator.close()
+    }
+}
+
 // MARK: - Inferred time range: reported, past-only, and opt-out
 
 @Test

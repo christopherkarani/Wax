@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// The newer text only adds "now", so it subsumes the original.
 private let originalDecision = "Prefer project-scoped recall and never auto-widen an empty project lane."

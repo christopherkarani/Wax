@@ -54,14 +54,7 @@ CLAUDE_PLUGIN="$ROOT/Resources/claude-plugin/wax"
 perl -0pi -e 's/"version": "[^"]+"/"version": "'"$RELEASE_VERSION"'"/' "$CLAUDE_PLUGIN/.claude-plugin/plugin.json"
 perl -pi -e 's/^WAX_PLUGIN_VERSION="[^"]+"$/WAX_PLUGIN_VERSION="'"$RELEASE_VERSION"'"/' "$CLAUDE_PLUGIN/scripts/wax-plugin"
 
-# Swift package install snippets. SwiftPM resolves the plain `<version>` tag that
-# release-waxmcp.yml creates next to `waxmcp-v<version>`.
-for doc in "$ROOT/README.md" "$ROOT"/Resources/locales/README.*.md \
-  "$ROOT/Sources/Wax/Wax.docc/Articles/GettingStarted.md" \
-  "$ROOT/Resources/website/docs/ios/getting-started.md" "$ROOT/Resources/skills/public/wax/SKILL.md"; do
-  perl -pi -e 's|(christopherkarani/Wax\.git", from: ")[^"]+"|${1}'"$RELEASE_VERSION"'"|' "$doc"
-done
-perl -pi -e 's|(minimumVersion = )[0-9.]+;|${1}'"$RELEASE_VERSION"';|' \
-  "$ROOT/Resources/skills/public/wax/references/xcode-project.md"
+# The Swift install snippets are not touched: this version can't be installed until its
+# tag exists. update-swift-install-version.sh points them at the newest published one.
 
 echo "$RELEASE_VERSION"

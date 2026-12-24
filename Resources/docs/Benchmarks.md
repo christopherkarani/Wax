@@ -1,10 +1,12 @@
 # Wax Benchmark Results
 
-> Latest full benchmark report: [2026-03-06 Performance Results](benchmarks/2026-03-06-performance-results.md)
+> Latest report: [2026-11-06 memory benchmarks](benchmarks/2026-11-06-memory-benchmarks.md) (accuracy, and speed at 100,000 passages)
+>
+> Earlier report: [2026-03-06 Performance Results](benchmarks/2026-03-06-performance-results.md)
 >
 > Engine comparison: [MetalANNS 0.3.0 vs legacy Metal](benchmarks/metal-anns-comparison/)
 >
-> Highlights:
+> Highlights of the earlier report, measured on 1,000 synthetic documents, before reranking was on by default:
 > - Cold open p95: **9.2 ms**
 > - Warm hybrid with previews p95 / p99: **6.1 ms / 6.5 ms**
 > - MemoryOrchestrator ingest: **0.339 s avg**

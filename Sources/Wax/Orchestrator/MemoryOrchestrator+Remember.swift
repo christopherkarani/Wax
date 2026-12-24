@@ -30,7 +30,7 @@ extension MemoryOrchestrator {
         let contentData = Data(content.utf8)
         let contentHash = ContentHasher.hash(contentData).hexString
         let chunks = await ingestChunks(for: content)
-        let attached = readyEmbedderSnapshot
+        let attached = await embedderSnapshotForWrite()
         let localEmbedder = attached
 
         let docMeta = rememberDocumentMetadata(metadata, contentHash: contentHash)
@@ -97,6 +97,10 @@ extension MemoryOrchestrator {
         }
 
         if useVectorSearch, localEmbedder == nil {
+            // The provider finished loading since the snapshot above: start over with it.
+            if readyEmbedderSnapshot != nil {
+                return try await rememberAdmitted(content, metadata: metadata)
+            }
             if requiresEmbedderForSave {
                 throw WaxError.missingEmbedder
             }

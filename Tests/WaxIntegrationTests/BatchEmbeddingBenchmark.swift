@@ -26,7 +26,7 @@ final class BatchEmbeddingBenchmark: XCTestCase {
     }
 
     private func withBenchmarkTimeout<T: Sendable>(
-        _ operation: StaticString,
+        _ operation: String,
         _ body: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         try await AsyncTimeout.run(timeout: timeoutDuration, operation: operation, body)

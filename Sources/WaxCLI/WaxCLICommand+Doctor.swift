@@ -2,6 +2,7 @@ import ArgumentParser
 import Dispatch
 import Foundation
 import Wax
+import WaxBroker
 import WaxCore
 
 extension WaxCLI.MCP {

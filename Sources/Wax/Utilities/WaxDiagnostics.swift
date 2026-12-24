@@ -3,8 +3,8 @@ import Foundation
 import os
 #endif
 
-enum WaxDiagnostics {
-    static func logSwallowed(
+package enum WaxDiagnostics {
+    package static func logSwallowed(
         _ error: any Error,
         context: StaticString,
         fallback: StaticString,

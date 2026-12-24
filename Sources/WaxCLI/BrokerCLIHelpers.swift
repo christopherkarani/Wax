@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 
 func brokerPayloadObject(_ response: AgentBrokerResponse) throws -> [String: AgentBrokerValue] {
     guard let payload = response.payload, let object = payload.objectValue else {

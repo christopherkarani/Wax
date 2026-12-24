@@ -4,6 +4,7 @@ import MCP
 import Testing
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 @Suite struct MCPCompactBudgetTests {
     @Test func compactCheckpointDoesNotRepeatUnbudgetedMemoryBodies() throws {

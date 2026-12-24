@@ -3,7 +3,7 @@ import CoreML
 import Foundation
 import Testing
 import WaxCore
-@_spi(Testing) @testable import WaxVectorSearchArctic
+@testable import WaxVectorSearchArctic
 
 @available(macOS 15.0, iOS 18.0, *)
 @Test func arcticDefaultsToCPUComputeUnitsUnlessConfigured() {
@@ -59,7 +59,7 @@ import WaxCore
     ptr[3] = 0.5
 
     #expect(throws: ArcticEmbeddings.OutputError.nonFiniteValue) {
-        try ArcticEmbeddings._decodeEmbeddingsForTesting(array, batchSize: 1, outputDimension: 4)
+        try ArcticEmbeddings.decodeEmbeddings(array, batchSize: 1, outputDimension: 4)
     }
 }
 
@@ -67,7 +67,7 @@ import WaxCore
 @Test func arcticDecodingRejectsTokenEmbeddingShapedOutput() throws {
     let array = try MLMultiArray(shape: [1, 3, 4], dataType: .float32)
     #expect(throws: ArcticEmbeddings.OutputError.unexpectedShape(shape: [1, 3, 4], batchSize: 1, outputDimension: 4)) {
-        try ArcticEmbeddings._decodeEmbeddingsForTesting(array, batchSize: 1, outputDimension: 4)
+        try ArcticEmbeddings.decodeEmbeddings(array, batchSize: 1, outputDimension: 4)
     }
 }
 
@@ -78,7 +78,7 @@ import WaxCore
     for index in 0..<4 {
         ptr[index] = Float(index)
     }
-    let decoded = try ArcticEmbeddings._decodeEmbeddingsForTesting(array, batchSize: 2, outputDimension: 2)
+    let decoded = try ArcticEmbeddings.decodeEmbeddings(array, batchSize: 2, outputDimension: 2)
     #expect(decoded == [[0, 1], [2, 3]])
 }
 
@@ -94,7 +94,7 @@ struct ArcticPredictionErrorTests {
         let attentionMask = try MLMultiArray(shape: [1, 16], dataType: .int32)
 
         await #expect(throws: (any Error).self) {
-            _ = try await model._predictForTesting(
+            _ = try await model.batchPredictionOffPool(
                 inputIds: inputIds,
                 attentionMask: attentionMask,
                 batchSize: 1

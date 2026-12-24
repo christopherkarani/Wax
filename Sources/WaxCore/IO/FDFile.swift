@@ -206,13 +206,13 @@ package final class FDFile {
 
     // MARK: - Factory
 
-    /// Create a new file (truncates if exists).
+    /// Create a new file (truncates if exists). Only the owner can read a new one.
     package static func create(at url: URL) throws -> FDFile {
         try create(at: url, ioChunkLimit: defaultIOChunkLimit)
     }
 
     static func create(at url: URL, ioChunkLimit: Int) throws -> FDFile {
-        let fd = try openFile(at: url, flags: O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, mode: mode_t(0o644))
+        let fd = try openFile(at: url, flags: O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, mode: mode_t(StoreFilePermissions.ownerOnly))
         return FDFile(fd: fd, url: url, ioChunkLimit: ioChunkLimit)
     }
 

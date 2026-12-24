@@ -4,6 +4,7 @@ import Dispatch
 import Foundation
 import MCP
 import Wax
+import WaxBroker
 import WaxCore
 
 #if canImport(Darwin)

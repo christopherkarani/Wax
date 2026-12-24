@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Two `wax-mcp` servers started with the same `--store-path` must find the
 /// same broker socket, whether or not the store file existed when each started.
