@@ -40,7 +40,7 @@ private func withMemory(
             at: url,
             config: .init(enableTextSearch: true, enableVectorSearch: true, embedding: .custom(embedder))
         )
-        try await memory.save("Wax hybrid search weighs text against vectors.")
+        try await memory.remember("Wax hybrid search weighs text against vectors.")
         try await memory.flush()
         do {
             try await body(memory)
@@ -62,8 +62,8 @@ private func hybridWeights(_ results: Memory.Results) throws -> HybridWeights {
     return HybridWeights(requested: diagnostics.requestedMode, effective: diagnostics.effectiveMode)
 }
 
-private func search(_ memory: Memory, options: Memory.SearchOptions) async throws -> HybridWeights {
-    let results: Memory.Results = try await memory.search("hybrid search", options: options)
+private func search(_ memory: Memory, options: Memory.RecallOptions) async throws -> HybridWeights {
+    let results: Memory.Results = try await memory.recall("hybrid search", options: options)
     return try hybridWeights(results)
 }
 
@@ -93,26 +93,26 @@ private func search(_ memory: Memory, options: Memory.SearchOptions) async throw
 }
 
 @Test func searchOptionsLeaveTheWeightToTheStoreUntilTheCallerChoosesOne() {
-    let unsetMode: SearchMode = Memory.SearchOptions().mode
+    let unsetMode: SearchMode = Memory.RecallOptions().mode
     #expect(unsetMode == Weights.standardMode)
 
     let requests: [SearchModeRequest] = [
-        Memory.SearchOptions.default.modeRequest,
-        Memory.SearchOptions(topK: 3).modeRequest,
-        Memory.SearchOptions(mode: .hybrid()).modeRequest,
-        Memory.SearchOptions(mode: .hybrid(alpha: 0.5)).modeRequest,
-        Memory.SearchOptions(mode: .textOnly).modeRequest,
+        Memory.RecallOptions.default.modeRequest,
+        Memory.RecallOptions(limit: 3).modeRequest,
+        Memory.RecallOptions(mode: .hybrid()).modeRequest,
+        Memory.RecallOptions(mode: .hybrid(alpha: 0.5)).modeRequest,
+        Memory.RecallOptions(mode: .textOnly).modeRequest,
     ]
     let expected: [SearchModeRequest] = [
         Weights.unsetRequest, Weights.unsetRequest, Weights.standardRequest, Weights.standardRequest, .textOnly,
     ]
     #expect(requests == expected)
 
-    var assigned = Memory.SearchOptions()
+    var assigned = Memory.RecallOptions()
     assigned.mode = .hybrid()
     let assignedRequest: SearchModeRequest = assigned.modeRequest
     #expect(assignedRequest == Weights.standardRequest)
-    #expect(assigned != Memory.SearchOptions.default)
+    #expect(assigned != Memory.RecallOptions.default)
 }
 
 @Test func e5StoreSearchesAtTextWeightPointFourByDefault() async throws {
@@ -123,11 +123,11 @@ private func search(_ memory: Memory, options: Memory.SearchOptions) async throw
         let summary: String = byDefault.effective.diagnosticsSummary
         #expect(summary == "hybrid(alpha=0.400)")
 
-        let configuredResults: Memory.Results = try await memory.search("hybrid search") { $0.topK = 3 }
+        let configuredResults: Memory.Results = try await memory.recall("hybrid search") { $0.limit = 3 }
         let configured: HybridWeights = try hybridWeights(configuredResults)
         #expect(configured.effective == Weights.e5Mode)
 
-        let options = Memory.SearchOptions(topK: 2)
+        let options = Memory.RecallOptions(limit: 2)
         let strategyResults: Memory.Results = try await memory.search("hybrid search", strategy: nil, options: options)
         let withStrategy: HybridWeights = try hybridWeights(strategyResults)
         #expect(withStrategy.effective == Weights.e5Mode)
@@ -143,7 +143,7 @@ private func search(_ memory: Memory, options: Memory.SearchOptions) async throw
         let explicitDefaultCase: HybridWeights = try await search(memory, options: .init(mode: .hybrid()))
         #expect(explicitDefaultCase.effective == Weights.standardMode)
 
-        let assignedResults: Memory.Results = try await memory.search("hybrid search") { $0.mode = .hybrid() }
+        let assignedResults: Memory.Results = try await memory.recall("hybrid search") { $0.mode = .hybrid() }
         let assigned: HybridWeights = try hybridWeights(assignedResults)
         #expect(assigned.effective == Weights.standardMode)
 

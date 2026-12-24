@@ -30,6 +30,48 @@ struct RememberCommand: AsyncParsableCommand {
     )
     var metadata: [(String, String)] = []
 
+    @Option(
+        name: .customLong("memory-type"),
+        help: "Kind of memory: \(MemoryType.allCases.map(\.rawValue).joined(separator: ", "))"
+    )
+    var memoryType: String?
+
+    @Option(name: .customLong("project"), help: "Project to save to (overrides the one --cwd implies)")
+    var project: String?
+
+    @Option(name: .customLong("repo"), help: "Repo to save to (overrides the one --cwd implies)")
+    var repo: String?
+
+    @Option(name: .customLong("file"), help: "File this memory is about (repeatable)")
+    var files: [String] = []
+
+    @Option(name: .customLong("cwd"), help: "Directory whose project the memory gets (default: the current directory)")
+    var cwd: String?
+
+    /// Arguments for the broker `remember` command. The broker stamps a memory with the
+    /// project of `cwd`, and `recall` searches that project by default: a memory saved
+    /// without `cwd` is not found by a recall from the same directory.
+    static func brokerArguments(
+        content: String,
+        metadata: [String: String],
+        memoryType: String? = nil,
+        project: String? = nil,
+        repo: String? = nil,
+        files: [String] = [],
+        cwd: String
+    ) -> [String: AgentBrokerValue] {
+        var arguments: [String: AgentBrokerValue] = [
+            "content": .string(content),
+            "metadata": .object(metadata.mapValues(AgentBrokerValue.string)),
+            "cwd": .string(cwd),
+        ]
+        if let memoryType { arguments["memory_type"] = .string(memoryType) }
+        if let project { arguments["project"] = .string(project) }
+        if let repo { arguments["repo"] = .string(repo) }
+        if !files.isEmpty { arguments["files"] = .array(files.map(AgentBrokerValue.string)) }
+        return arguments
+    }
+
     func runAsync() async throws {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -44,10 +86,15 @@ struct RememberCommand: AsyncParsableCommand {
         if AgentBrokerPolicy.shouldUseBroker(store: store) {
             let response = try await AgentBrokerCLI.perform(
                 command: "remember",
-                arguments: [
-                    "content": .string(trimmed),
-                    "metadata": .object(meta.mapValues(AgentBrokerValue.string)),
-                ],
+                arguments: Self.brokerArguments(
+                    content: trimmed,
+                    metadata: meta,
+                    memoryType: memoryType,
+                    project: project,
+                    repo: repo,
+                    files: files,
+                    cwd: cwd ?? FileManager.default.currentDirectoryPath
+                ),
                 storePath: store.storePath,
                 embedderChoice: store.embedder.rawValue,
                 noEmbedder: store.noEmbedder,
@@ -58,20 +105,25 @@ struct RememberCommand: AsyncParsableCommand {
             let frameCount = brokerInt(payload, "frameCount") ?? 0
             let pendingFrames = brokerInt(payload, "pendingFrames") ?? 0
             let framesAdded = brokerInt(payload, "framesAdded") ?? 0
+            let memoryID = brokerString(payload, "memory_id") ?? ""
             switch store.format {
             case .json:
                 printJSON([
                     "status": "ok",
+                    "memory_id": memoryID,
                     "framesAdded": framesAdded,
                     "frameCount": frameCount,
                     "pendingFrames": pendingFrames,
                 ])
             case .text:
-                print("Remembered. \(framesAdded) frame(s) added (\(frameCount) total, \(pendingFrames) pending).")
+                print("Remembered \(memoryID). \(framesAdded) frame(s) added (\(frameCount) total, \(pendingFrames) pending).")
             }
             return
         }
 
+        guard memoryType == nil, project == nil, repo == nil, files.isEmpty, cwd == nil else {
+            throw CLIError("--memory-type, --project, --repo, --file and --cwd need the broker; drop --direct-store")
+        }
         let url = try StoreSession.resolveURL(store.storePath)
         // Respect `--no-embedder`; for write-heavy usage we skip prewarm to reduce cold-start latency.
         try await StoreSession.withOpen(
@@ -83,7 +135,8 @@ struct RememberCommand: AsyncParsableCommand {
             requireVector: store.requireVector
         ) { memory in
             let before = await memory.runtimeStats()
-            try await memory.remember(trimmed, metadata: meta)
+            let saved = try await memory.remember(trimmed, metadata: meta)
+            let memoryID = BrokerMemoryID.durable(frameID: saved.frameId).wire
 
             // CLI is single-shot: auto-flush so frames are immediately searchable via FTS.
             try await memory.flush()
@@ -97,12 +150,13 @@ struct RememberCommand: AsyncParsableCommand {
             case .json:
                 printJSON([
                     "status": "ok",
+                    "memory_id": memoryID,
                     "framesAdded": added,
                     "frameCount": after.frameCount,
                     "pendingFrames": after.pendingFrames,
                 ])
             case .text:
-                print("Remembered. \(added) frame(s) added (\(after.frameCount) total, \(after.pendingFrames) pending).")
+                print("Remembered \(memoryID). \(added) frame(s) added (\(after.frameCount) total, \(after.pendingFrames) pending).")
             }
         }
     }

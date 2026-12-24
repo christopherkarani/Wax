@@ -62,6 +62,7 @@ package enum BrokerCommand: Sendable, Equatable {
     /// The folder shared with other apps. Control-only: what leaves this Mac is for the person
     /// to choose, not for an agent.
     case sharedFolder(SharedFolderAction)
+    case correct(Correct)
     /// Browse durable memory for the local viewer. Control-only: not an MCP tool.
     case memoryList(MemoryList)
     /// Readiness probe. Answered without waiting for running commands, so a
@@ -125,6 +126,8 @@ package enum BrokerCommand: Sendable, Equatable {
     /// Full text for up to ``BrokerLimits/maxRecallFetchIDs`` memory IDs.
     package struct RecallByIDs: Sendable, Equatable {
         package var ids: [BrokerMemoryID]
+        /// `MemoryID`s that name nothing in the store.
+        package var unknown: [String] = []
     }
 
     /// Durable memories tagged with `path` (see ``MemoryFileTags``), newest first.
@@ -193,6 +196,16 @@ package enum BrokerCommand: Sendable, Equatable {
 
     package struct MemoryGet: Sendable, Equatable {
         package var memoryID: BrokerMemoryID
+    }
+
+    /// Replace the text of one durable memory, keeping its type, project and files.
+    package struct Correct: Sendable, Equatable {
+        package var memoryID: BrokerMemoryID
+        package var content: String
+        package var cwd: String?
+        package var host: String?
+        /// Set by the broker where the agent may have the text from another app.
+        package var mark: SharedClaim.Mark? = nil
     }
 
     /// Retire one durable memory by `memory_id` (soft delete: the frame leaves
@@ -451,6 +464,8 @@ package enum BrokerCommand: Sendable, Equatable {
             return .corpusSearch(try CorpusSearch.decode(args))
         case "memory_maintain":
             return .memoryMaintain(try MemoryMaintain.decode(args))
+        case "correct":
+            return .correct(try Correct.decode(args))
         case "forget":
             if let id = try Forget.sharedID(args) {
                 return .forgetShared(id)

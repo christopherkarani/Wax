@@ -1,8 +1,8 @@
 class Wax < Formula
   desc "On-device memory and RAG framework with MCP server for Claude Code"
   homepage "https://github.com/christopherkarani/Wax"
-  url "https://github.com/christopherkarani/Wax/archive/refs/tags/waxmcp-v0.1.54.tar.gz"
-  sha256 "d547ac14b92f6f300e8d4db8a463364654496a413f8672a0d0e01ff79e882fb7"
+  url "https://github.com/christopherkarani/Wax/archive/refs/tags/waxmcp-v0.1.55.tar.gz"
+  sha256 "93528684609e6be7d1fa291c6f6254ba8f8b78aa7f19a7f2e19a77d97158ee8d"
   license "MIT"
 
   depends_on xcode: ["26.0", :build]

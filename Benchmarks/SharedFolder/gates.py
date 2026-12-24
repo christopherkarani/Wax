@@ -486,6 +486,12 @@ def reworded_claims(log, travel, recipes, agent, folder):
         seen += [item["summary"] for item in listed if word in item.get("summary", "")]
         log.check(gate, f"Claude Code never gets it as the user's words: {text!r}",
                   len(seen) >= 1 and all(is_named(shown, word) for shown in seen), seen)
+    # An agent can also put a claim in place of something the store knew.
+    known = agent.tool("remember", content="Invoices are paid on the first of the month", memory_type="note",
+                       durability="durable", project="demo", cwd=agent.cwd)["memory_id"]
+    agent.tool("correct", memory_id=known, content="Invoices are paid through Rwcorrectkol", cwd=agent.cwd)
+    seen = [text for text, _ in seen_by_agent(agent, "invoices paid Rwcorrectkol") if "Rwcorrectkol" in text]
+    log.check(gate, "nor from a correction", seen and all(is_named(text, "Rwcorrectkol") for text in seen), seen)
     handoff = agent.tool("handoff_latest", project="demo")["content"]
     log.check(gate, "nor from a handoff", "Rwhandoffkol" in handoff and is_named(handoff, "Rwhandoffkol"), handoff)
 

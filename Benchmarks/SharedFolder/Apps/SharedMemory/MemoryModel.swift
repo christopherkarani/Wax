@@ -52,7 +52,7 @@ final class MemoryModel {
 
     func search(_ query: String) async {
         do {
-            let items = try await opened().search(query).items
+            let items = try await opened().recall(query).items
             found = items.enumerated().map { Found(id: $0.offset, text: $0.element.text, isClaim: $0.element.sharedBy != nil) }
             error = nil
         } catch {

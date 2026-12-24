@@ -426,7 +426,7 @@ public actor WaxFoundationModelSession {
 
     /// Persists content directly into the underlying Wax store.
     public func remember(_ content: String, metadata: [String: String] = [:]) async throws {
-        try await memory.save(content, metadata: metadata)
+        try await memory.remember(content, metadata: metadata)
     }
 
     /// Recalls memory context directly from the underlying Wax store.
@@ -499,7 +499,7 @@ public actor WaxFoundationModelSession {
             let trimmedResponse = assistantResponse.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedResponse.isEmpty {
                 let marked = await memory.modelText(trimmedResponse, configuration.assistantMetadata)
-                try await memory.save(marked.text, metadata: marked.metadata)
+                try await memory.remember(marked.text, metadata: marked.metadata)
                 didPersistAssistant = true
             }
         }
@@ -515,7 +515,7 @@ public actor WaxFoundationModelSession {
     private func persistUserTracked(_ userPrompt: String) async throws -> Bool {
         let trimmedPrompt = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty else { return false }
-        try await memory.save(trimmedPrompt, metadata: configuration.userMetadata)
+        try await memory.remember(trimmedPrompt, metadata: configuration.userMetadata)
         return true
     }
 

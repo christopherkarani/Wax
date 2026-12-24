@@ -19,7 +19,7 @@ public struct RAGContext: Sendable, Equatable {
         public var metadata: [String: String]
         public var explanations: [String]
         /// The memory or fact this result is, or is part of. Pass it to
-        /// ``Memory/correct(_:to:)`` or ``Memory/forget(_:)``. `Memory.search` always sets it.
+        /// ``Memory/correct(_:to:)`` or ``Memory/forget(_:)``. `Memory.recall` always sets it.
         public var memoryID: MemoryID?
         /// The other app that claims this, when it comes from the shared folder and not from
         /// this store (``Memory/startSharing(in:as:)``). ``text`` then starts by saying so,
@@ -79,7 +79,7 @@ public struct RAGContext: Sendable, Equatable {
     /// to detect that degradation instead of assuming it from scores.
     ///
     /// Hybrid or vector **effective** retrieval always implies ``QueryEmbeddingState/available``.
-    /// The public memberwise triple init is unavailable; `Memory.search` produces
+    /// The public memberwise triple init is unavailable; `Memory.recall` produces
     /// this value. For logs, MCP, or docs that need the historical string form
     /// (`"text"`, `"vector"`, `"hybrid(alpha=0.500)"`), use ``SearchMode/diagnosticsSummary``.
     public struct Diagnostics: Sendable, Equatable {
@@ -94,8 +94,8 @@ public struct RAGContext: Sendable, Equatable {
 
         /// Save-time window Wax inferred from the query text (for example "last week")
         /// and applied as a filter. `nil` when nothing was inferred, inference was
-        /// disabled with ``Memory/SearchOptions/inferTimeRange``, or the caller passed
-        /// an explicit ``Memory/SearchOptions/timeRange``. Future-looking phrases
+        /// disabled with ``Memory/RecallOptions/inferTimeRange``, or the caller passed
+        /// an explicit ``Memory/RecallOptions/timeRange``. Future-looking phrases
         /// ("tomorrow", "next week") are never applied.
         public package(set) var inferredTimeRange: Memory.TimeRange?
 
@@ -149,7 +149,7 @@ public struct RAGContext: Sendable, Equatable {
             }
         }
 
-        @available(*, unavailable, message: "Diagnostics is produced by Memory.search; hybrid/vector effective requires an embedding")
+        @available(*, unavailable, message: "Diagnostics is produced by Memory.recall; hybrid/vector effective requires an embedding")
         public init(
             requestedMode: SearchMode,
             effectiveMode: SearchMode,

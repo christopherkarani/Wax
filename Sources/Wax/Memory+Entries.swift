@@ -89,7 +89,8 @@ extension Memory {
     /// Remembers what someone said or did.
     ///
     /// - Parameters:
-    ///   - metadata: As for ``save(_:metadata:)``.
+    ///   - metadata: Your own keys, returned with the memory. ``Memory/RelativeDates`` describes
+    ///     the one Wax reads: the day the text is from.
     ///   - keepOnDevice: Never syncs this memory, or any fact learned from it, to other
     ///     devices.
     /// - Returns: The memory's ID. Remembering the same text with the same metadata again
@@ -100,17 +101,85 @@ extension Memory {
         metadata: [String: String] = [:],
         keepOnDevice: Bool = false
     ) async throws -> MemoryID {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw EntryError.emptyText }
-        var metadata = metadata
-        metadata[MemoryID.metadataKey] = MemoryID().description
-        if keepOnDevice { metadata[EntryMetadata.deviceOnly] = "true" }
-        let prepared = try prepareForSave(text, metadata: metadata)
+        let prepared = try prepareToRemember(text, metadata: metadata, keepOnDevice: keepOnDevice)
         return try await updatingSharedFolder { orchestrator in
             let frameId = try await orchestrator.remember(prepared.text, metadata: prepared.metadata).frameId
-            guard let id = await orchestrator.memoryIDs(ofFrames: [frameId])[frameId] else {
-                throw WaxError.frameNotFound(frameId: frameId)
-            }
-            return id
+            return try await Self.memoryIDs(ofFrames: [frameId], in: orchestrator)[0]
+        }
+    }
+
+    /// Remembers many texts that share their metadata. Faster than one call per text.
+    ///
+    /// - Returns: One ID per text, in order: what ``remember(_:metadata:keepOnDevice:)`` would
+    ///   return for each in turn.
+    ///
+    /// Not atomic: if it throws, texts before the failing one may already be saved. An empty text
+    /// or an invalid `wax.observed_at` throws before anything is written.
+    @discardableResult
+    public func remember(
+        contentsOf texts: some Sequence<String>,
+        metadata: [String: String] = [:],
+        keepOnDevice: Bool = false
+    ) async throws -> [MemoryID] {
+        try await remember(contentsOf: texts.map { (text: $0, metadata: metadata) }, keepOnDevice: keepOnDevice)
+    }
+
+    /// Remembers many texts, each with its own metadata. Faster than one call per text.
+    ///
+    /// Returns and throws as ``remember(contentsOf:metadata:keepOnDevice:)`` does.
+    @discardableResult
+    public func remember(
+        contentsOf documents: some Sequence<(text: String, metadata: [String: String])>,
+        keepOnDevice: Bool = false
+    ) async throws -> [MemoryID] {
+        let prepared = try documents.map {
+            try prepareToRemember($0.text, metadata: $0.metadata, keepOnDevice: keepOnDevice)
+        }
+        return try await updatingSharedFolder { orchestrator in
+            let frameIds = try await orchestrator.remember(batch: prepared)
+            return try await Self.memoryIDs(ofFrames: frameIds, in: orchestrator)
+        }
+    }
+
+    /// Remembers many texts as one atomic write: the fast way to load a large corpus.
+    ///
+    /// Saves what ``remember(contentsOf:keepOnDevice:)`` would: the same frames, chunks, vectors and text
+    /// index entries, so searches return the same results. Instead of writing through the
+    /// write-ahead log and committing every few thousand documents, it writes each document
+    /// straight to the store, embeds in batches of ``Config/ingestBatchSize``, indexes its
+    /// text while it writes, and publishes everything in a single commit at the end.
+    ///
+    /// - Returns: One ID per document, in order: what ``remember(_:metadata:keepOnDevice:)``
+    ///   would return for each in turn.
+    ///
+    /// Atomic: nothing of the import is visible to searches or durable until it returns. If
+    /// it throws, or the process stops before it returns, the store holds exactly what it held
+    /// before the call, and the space the import wrote is reused by later writes. An empty text
+    /// or an invalid `wax.observed_at` throws before anything is written.
+    ///
+    /// It first commits pending saves, as ``flush()`` would. While it runs, other saves,
+    /// deletes and flushes on this store wait and then run after it. Searches see the store as
+    /// it was before the import. Text and hybrid searches wait from the end of its first
+    /// batch of 1,024 documents until the commit, while its text is indexed.
+    ///
+    /// Memory: until the commit, it holds every new frame's record (with its text and
+    /// metadata) and every vector, about `4 × dimensions` bytes per searchable frame. For
+    /// 100,000 MS MARCO passages with 384-dimension vectors the benchmark process peaked at
+    /// 1.4 GB, its own copy of the dataset included. Split a corpus too large for that into
+    /// several calls; each one is atomic on its own. A call whose frames cannot fit one
+    /// commit's TOC or text index throws `capacityExceeded` at the first batch that does not
+    /// fit, before the commit.
+    @discardableResult
+    public func remember(
+        importing documents: some Sequence<(text: String, metadata: [String: String])>,
+        keepOnDevice: Bool = false
+    ) async throws -> [MemoryID] {
+        let prepared = try documents.map {
+            try prepareToRemember($0.text, metadata: $0.metadata, keepOnDevice: keepOnDevice)
+        }
+        return try await updatingSharedFolder { orchestrator in
+            let frameIds = try await orchestrator.importDocuments(prepared)
+            return try await Self.memoryIDs(ofFrames: frameIds, in: orchestrator)
         }
     }
 
@@ -253,7 +322,46 @@ extension Memory {
         }
     }
 
+    /// The ID of the memory that a frame is, or is a part of; `nil` when this user has none.
+    ///
+    /// For apps that stored the frame IDs earlier versions returned: ``correct(_:to:)`` and
+    /// ``forget(_:)`` take a `MemoryID`, which unlike a frame ID is the same on every device.
+    public func memoryID(forFrameID frameID: UInt64) async throws -> MemoryID? {
+        let user = try checkedUserID()
+        return try await lease.use { orchestrator in
+            guard let root = await orchestrator.rootFrames(ofFrames: [frameID])[frameID],
+                  root.entryUser == user
+            else { return nil }
+            return MemoryID(document: root)
+        }
+    }
+
     // MARK: Support
+
+    /// What ``prepareForSave(_:metadata:)`` returns, for a memory with a new ID.
+    private func prepareToRemember(
+        _ text: String,
+        metadata: [String: String],
+        keepOnDevice: Bool
+    ) throws -> (text: String, metadata: [String: String]) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw EntryError.emptyText }
+        var metadata = metadata
+        metadata[MemoryID.metadataKey] = MemoryID().description
+        if keepOnDevice { metadata[EntryMetadata.deviceOnly] = "true" }
+        return try prepareForSave(text, metadata: metadata)
+    }
+
+    /// One ID per frame just written, in order.
+    private static func memoryIDs(
+        ofFrames frameIds: [UInt64],
+        in orchestrator: MemoryOrchestrator
+    ) async throws -> [MemoryID] {
+        let ids = await orchestrator.memoryIDs(ofFrames: frameIds)
+        return try frameIds.map { frameId in
+            guard let id = ids[frameId] else { throw WaxError.frameNotFound(frameId: frameId) }
+            return id
+        }
+    }
 
     /// - Parameter sources: Entries that must not come from another app, in part or in whole.
     private func performReturningID(

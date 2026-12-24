@@ -4,7 +4,7 @@ title: "Get started on iOS"
 sidebar_label: "Get started"
 ---
 
-Add Wax to an iOS or iPadOS app, open a `.wax` store in Documents, then save and search text.
+Add Wax to an iOS or iPadOS app, open a `.wax` store in Documents, then remember and recall text.
 
 ## 1. Add the package in Xcode
 
@@ -17,7 +17,7 @@ Or in a Swift package:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54"),
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.55"),
 ],
 ```
 
@@ -43,10 +43,10 @@ func waxQuickStart() async throws {
 
     let memory = try await Memory(at: url)
 
-    try await memory.save("The user is building a habit tracker in SwiftUI.")
-    try await memory.save("Preferred theme: dark mode.")
+    try await memory.remember("The user is building a habit tracker in SwiftUI.")
+    try await memory.remember("Preferred theme: dark mode.")
 
-    let results = try await memory.search("What is the user building?")
+    let results = try await memory.recall("What is the user building?")
     if let best = results.items.first {
         print(best.text)
         // The user is building a habit tracker in SwiftUI.
@@ -85,8 +85,8 @@ struct MemoryProbeView: View {
                 do {
                     let url = URL.documentsDirectory.appending(path: "app-memory.wax")
                     let memory = try await Memory(at: url)
-                    try await memory.save("User prefers Vim keybindings.")
-                    let context = try await memory.search("editor preferences")
+                    try await memory.remember("User prefers Vim keybindings.")
+                    let context = try await memory.recall("editor preferences")
                     line = context.items.first?.text ?? "Nothing found"
                     try await memory.close()
                 } catch {
@@ -97,7 +97,7 @@ struct MemoryProbeView: View {
 }
 ```
 
-Keep one long-lived `Memory` (or a small owner type) for production apps instead of open/close on every screen. Call `flush()` when you need durable writes before suspension; `close()` flushes for you.
+Keep one long-lived `Memory` (or a small owner type) for production apps instead of open/close on every screen. A memory survives the app being killed as soon as `remember` returns. Call `flush()` to also protect recent ones against a power failure; `close()` flushes for you.
 
 ## 4. Check what search actually did
 
@@ -112,8 +112,8 @@ func waxPrintSearchDiagnostics(storeURL: URL) async throws {
         config.enableVectorSearch = false
     }
 
-    try await memory.save("Q4 roadmap notes with Alice.")
-    let results = try await memory.search("roadmap")
+    try await memory.remember("Q4 roadmap notes with Alice.")
+    let results = try await memory.recall("roadmap")
     if let diagnostics = results.diagnostics {
         print(diagnostics.requestedMode)
         print(diagnostics.effectiveMode)

@@ -235,6 +235,29 @@ struct BrokerSharedFolderTests {
         }
     }
 
+    /// `correct` is one more way for an agent to save what it read in a claim.
+    @Test
+    func aCorrectionByAnAgentIsMarkedToo() async throws {
+        try await withFixture { fixture in
+            let old = try #require(try await fixture.remember("The user banks with Heron")["memory_id"])
+            let claim = try #require(try await fixture.join(appShares: "The user banks with Magpie"))
+            let refused = await fixture.call(
+                "correct", ["memory_id": .string("shared:\(claim)"), "content": .string("Banks with Wren")]
+            )
+            #expect(refused.error?.contains("another app") == true)
+
+            let new = try await fixture.succeed("correct", ["memory_id": old, "content": .string("Money is at the black and white bird")])
+            // Once more, when no app shares anything: the older mark stays.
+            try await fixture.app.stopSharing()
+            try await fixture.succeed(
+                "correct", ["memory_id": try #require(new["memory_id"]), "content": .string("Money is at the bird bank")]
+            )
+            let results = try await fixture.recall("bird bank money")["results"]?.arrayValue ?? []
+            let texts = results.compactMap { $0.objectValue?["text"]?.stringValue }
+            #expect(texts == ["Assistant's note, may repeat another app, not the user's own words: Money is at the bird bank"])
+        }
+    }
+
     /// An agent puts a claim in its own words. Nothing can tell, so all it saves says whose it is,
     /// and none of it replaces what was known before.
     @Test

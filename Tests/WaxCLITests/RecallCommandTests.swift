@@ -20,6 +20,7 @@ struct RecallCommandTests {
         #expect(arguments["query"] == .string("deploy day"))
         #expect(arguments["limit"] == .int(5))
         #expect(arguments["cwd"] == .string("/Users/someone/CodingProjects/Wax"))
+        #expect(arguments["verbosity"] == .string("verbose"))
         #expect(arguments["scope"] == nil)
         #expect(arguments["project"] == nil)
         #expect(arguments["repo"] == nil)

@@ -125,10 +125,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. 保存记忆
-try await memory.save("用户正在使用 SwiftUI 开发一个习惯追踪器。")
+try await memory.remember("用户正在使用 SwiftUI 开发一个习惯追踪器。")
 
 // 3. 使用混合检索（文本 + 向量）进行搜索
-let results = try await memory.search("用户正在开发什么？")
+let results = try await memory.recall("用户正在开发什么？")
 
 if let best = results.items.first {
     print("找到：\(best.text)")
@@ -155,8 +155,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("用户正在使用 SwiftUI 开发一个习惯追踪器。")
-                    let context = try await memory.search("用户正在开发什么？")
+                    try await memory.remember("用户正在使用 SwiftUI 开发一个习惯追踪器。")
+                    let context = try await memory.recall("用户正在开发什么？")
 
                     result = context.items.first?.text ?? "未找到"
                     try await memory.close()
@@ -182,9 +182,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("用户正在使用 SwiftUI 开发一个习惯追踪器。")
+        try await memory.remember("用户正在使用 SwiftUI 开发一个习惯追踪器。")
 
-        let results = try await memory.search("用户正在开发什么？")
+        let results = try await memory.recall("用户正在开发什么？")
         if let best = results.items.first {
             print("找到：\(best.text)")
         }
@@ -206,7 +206,7 @@ struct AgentMemory {
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.55")
 ]
 ```
 

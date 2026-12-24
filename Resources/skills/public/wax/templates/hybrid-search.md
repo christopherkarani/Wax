@@ -5,11 +5,11 @@ Placeholders:
 - <STORE_URL>
 - <QUERY>
 - <ALPHA>
-- <TOP_K>
+- <LIMIT>
 
 Steps:
 1. Open Memory (`.automatic` loads e5 in the background and live-attaches).
-2. Search with `.hybrid(alpha:)`.
+2. Recall with `.hybrid(alpha:)`.
 3. Check `results.diagnostics` to confirm the vector lane actually ran.
 
 Swift Skeleton:
@@ -19,9 +19,9 @@ import Wax
 
 let memory = try await Memory(at: <STORE_URL>)
 
-let results = try await memory.search(
+let results = try await memory.recall(
     <QUERY>,
-    options: .init(topK: <TOP_K>, mode: .hybrid(alpha: <ALPHA>))
+    options: .init(limit: <LIMIT>, mode: .hybrid(alpha: <ALPHA>))
 )
 
 for item in results.items {

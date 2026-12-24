@@ -81,6 +81,11 @@ extension AgentBrokerService {
             write.content = text
             write.metadata[SharedClaim.sourceKey] = mark.metadataValue
             return .remember(write)
+        case .correct(var write):
+            guard let (text, mark) = await marked(write.content) else { return command }
+            write.content = text
+            write.mark = mark
+            return .correct(write)
         case .knowledgeCapture(var write):
             if case .fact(let subject, _, _, _, _) = write.graphWrite { try await refuseOwnerFact(subject) }
             guard let (text, mark) = await marked(write.content) else { return command }
@@ -110,7 +115,7 @@ extension AgentBrokerService {
     /// Commands after which the folder may have to say something else.
     static func canChangeSharedEntries(_ command: BrokerCommand) -> Bool {
         switch command {
-        case .remember, .forget, .knowledgeCapture, .memoryPromote, .promote, .markdownSync, .memoryMaintain,
+        case .remember, .correct, .forget, .knowledgeCapture, .memoryPromote, .promote, .markdownSync, .memoryMaintain,
              .sessionEnd, .sessionClose:
             true
         default:

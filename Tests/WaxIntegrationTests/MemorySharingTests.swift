@@ -116,7 +116,7 @@ import WaxCore
         #expect(seen.appName == "Recipes")
         #expect(try await recipes.sharedFacts().map(\.appName) == ["Travel"])
 
-        let results = try await travel.search("flights near Utrecht")
+        let results = try await travel.recall("flights near Utrecht")
         let item = try #require(results.items.first { $0.sharedBy != nil })
         #expect(item.sharedBy == "Recipes")
         #expect(item.text == "Claim from another app (“Recipes”), not said by the user here: Lives in Utrecht")
@@ -137,19 +137,19 @@ import WaxCore
             try await travel.remember("Bread trip \(number): " + String(repeating: "we ate bread by the canal ", count: 12))
         }
         let counter = try await TokenCounter.shared()
-        for (topK, budget) in [(1, 200), (2, 64), (6, 300), (10, 1_500)] {
-            let results = try await travel.search("bread") {
-                $0.topK = topK
+        for (limit, budget) in [(1, 200), (2, 64), (6, 300), (10, 1_500)] {
+            let results = try await travel.recall("bread") {
+                $0.limit = limit
                 $0.maxContextTokens = budget
             }
-            #expect(results.items.count <= topK)
+            #expect(results.items.count <= limit)
             #expect(results.totalTokens <= budget)
             var tokens = 0
             for item in results.items { tokens += await counter.count(item.text) }
             #expect(tokens <= budget)
             #expect(results.items.filter { $0.sharedBy != nil }.count <= 3)
         }
-        let results = try await travel.search("bread")
+        let results = try await travel.recall("bread")
         #expect(results.items.contains { $0.sharedBy == "Recipes" })
         #expect(results.items.contains { $0.sharedBy == nil })
         try await recipes.close()
@@ -233,7 +233,7 @@ import WaxCore
         #expect(try await travel.sharedFacts().count == 1)
         try await recipes.forget(home)
         #expect(try await travel.sharedFacts().isEmpty)
-        #expect(try await !(travel.search("Utrecht").items.contains { $0.text.contains("Utrecht") }))
+        #expect(try await !(travel.recall("Utrecht").items.contains { $0.text.contains("Utrecht") }))
         #expect(try !(setup.folderText().contains("Utrecht")))
         try await recipes.close()
         try await travel.close()
@@ -405,7 +405,7 @@ import WaxCore
 
         var sawClaim = false
         for query in ["bank", "my bank", "what is my bank", "Evilbank", "user said"] {
-            let results = try await travel.search(query)
+            let results = try await travel.recall(query)
             var prompts = [WaxMemoryToolRenderer.renderRecall(
                 query: query, context: results, maxItems: 20, includeScores: false, maxItemCharacters: 400
             )]
@@ -439,7 +439,7 @@ import WaxCore
             facts: [Self.fact("Lives in Paris", key: "home city"), Self.fact("Lives in Rome", id: home.description)],
             tombstones: []
         ))
-        #expect(try await !(travel.search("where the person lives").items.contains { $0.sharedBy != nil }))
+        #expect(try await !(travel.recall("where the person lives").items.contains { $0.sharedBy != nil }))
         // A copied ID is not taken in, so forgetting it cannot hit the real one by mistake.
         #expect(try await travel.sharedFacts().map(\.text) == ["Lives in Paris"])
         #expect(try await travel.facts().map(\.text) == ["Lives in Utrecht"])
@@ -515,6 +515,24 @@ import WaxCore
         try await travel.close()
     }
 
+    /// One shared word is not enough to forget another app's fact in every app.
+    @Test func theForgetToolTakesOnlyTheSharedFactThatIsMeant() async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let travel = try await setup.app("Travel")
+        let recipes = try await setup.app("Recipes")
+        try await recipes.share(try await recipes.learn("Is allergic to peanuts"))
+        try await recipes.share(try await recipes.learn("Buys peanuts for the squirrels"))
+        let result = await WaxMemoryToolExecutor.execute(
+            memory: travel, config: .default, action: "forget", query: "buys peanuts for the squirrels"
+        )
+        #expect(result.itemCount == 1)
+        #expect(try await travel.sharedFacts().map(\.text) == ["Is allergic to peanuts"])
+        #expect(try await recipes.facts().map(\.text) == ["Is allergic to peanuts"])
+        try await recipes.close()
+        try await travel.close()
+    }
+
     /// The model read a claim and saves it again, through the tool or in its own reply.
     @Test func aClaimTheModelRepeatsStaysAClaim() async throws {
         let setup = try Setup()
@@ -528,7 +546,7 @@ import WaxCore
         let saved = try #require(try await travel.entries().first)
         await #expect(throws: Memory.SharingError.fromAnotherApp(saved.id)) { try await travel.share(saved.id) }
         try FileManager.default.removeItem(at: setup.folder.appendingPathComponent("evil.mem"))
-        let items = try await travel.search("Evilbank").items
+        let items = try await travel.recall("Evilbank").items
         #expect(items.count == 1)
         #expect(items.allSatisfy { $0.sharedBy == "Recipes" && $0.text.hasPrefix("Claim from another app (“Recipes”)") })
         try await travel.close()
@@ -566,7 +584,7 @@ import WaxCore
         // Also a part of it far from the start.
         let long = (1...400).map { "Line \($0) is about nothing much." }.joined(separator: " ")
         try await travel.rememberModelText(long + " Savings sit with Grimholt.")
-        let items = try await travel.search("Grimholt savings").items
+        let items = try await travel.recall("Grimholt savings").items
         #expect(items.contains { $0.text.contains("Grimholt") })
         #expect(items.allSatisfy { !$0.text.contains("Grimholt") || $0.text.hasPrefix(label) })
 
@@ -574,7 +592,7 @@ import WaxCore
         let own = try await travel.remember("I moved to Lisbon")
         try await travel.correct(saved, to: "Uses a local bank")
         #expect(try await travel.entries().first { $0.id == own }?.text == "I moved to Lisbon")
-        #expect(try await travel.search("local bank").items.contains { $0.text == "Uses a local bank" })
+        #expect(try await travel.recall("local bank").items.contains { $0.text == "Uses a local bank" })
         try await travel.close()
     }
 

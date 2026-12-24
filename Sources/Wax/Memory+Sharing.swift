@@ -93,7 +93,7 @@ extension Memory {
     /// Joins the folder that the person picked. Nothing is shared until ``share(_:)``.
     ///
     /// Sharing is off until this is called, and stays on after a relaunch until
-    /// ``stopSharing()``. From then on ``search(_:options:)`` adds matching facts from the
+    /// ``stopSharing()``. From then on ``recall(_:options:)`` adds matching facts from the
     /// other apps in the folder, each labeled as a claim of the app it came from. Picking another
     /// folder starts again with nothing shared.
     ///
@@ -258,15 +258,15 @@ extension Memory {
     static func claims(
         for query: String,
         mode: SearchModeRequest,
-        topK: Int,
+        limit: Int,
         budget: Int,
         sharing: MemorySharing?,
         store: MemoryOrchestrator
     ) async -> (items: [RAGContext.Item], tokens: Int) {
-        guard let sharing, topK > 1 else { return ([], 0) }
+        guard let sharing, limit > 1 else { return ([], 0) }
         do {
             let byMeaning = if case .textOnly = mode { false } else { true }
-            let claims = try await sharing.claims(matching: query, limit: min(3, max(1, topK / 3)), byMeaning: byMeaning, store: store)
+            let claims = try await sharing.claims(matching: query, limit: min(3, max(1, limit / 3)), byMeaning: byMeaning, store: store)
             guard !claims.isEmpty else { return ([], 0) }
             let counter = try await TokenCounter.shared()
             var items: [RAGContext.Item] = []

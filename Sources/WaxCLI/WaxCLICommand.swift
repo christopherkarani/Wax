@@ -13,6 +13,8 @@ struct WaxCLI: ParsableCommand {
         subcommands: [
             RememberCommand.self,
             RecallCommand.self,
+            CorrectCommand.self,
+            ForgetCommand.self,
             SearchCommand.self,
             MemoryAppendCommand.self,
             MemorySearchCommand.self,

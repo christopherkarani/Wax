@@ -125,10 +125,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. Sauvegarder une mémoire
-try await memory.save("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
+try await memory.remember("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
 
 // 3. Rechercher avec rappel hybride (texte + vecteur)
-let results = try await memory.search("Qu'est-ce que l'utilisateur construit ?")
+let results = try await memory.recall("Qu'est-ce que l'utilisateur construit ?")
 
 if let best = results.items.first {
     print("Trouvé : \(best.text)")
@@ -155,8 +155,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
-                    let context = try await memory.search("Qu'est-ce que l'utilisateur construit ?")
+                    try await memory.remember("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
+                    let context = try await memory.recall("Qu'est-ce que l'utilisateur construit ?")
 
                     result = context.items.first?.text ?? "Rien trouvé"
                     try await memory.close()
@@ -182,9 +182,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
+        try await memory.remember("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
 
-        let results = try await memory.search("Qu'est-ce que l'utilisateur construit ?")
+        let results = try await memory.recall("Qu'est-ce que l'utilisateur construit ?")
         if let best = results.items.first {
             print("Trouvé : \(best.text)")
         }
@@ -206,7 +206,7 @@ Vous cherchez à stocker des faits persistants et un raisonnement à long terme 
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.55")
 ]
 ```
 

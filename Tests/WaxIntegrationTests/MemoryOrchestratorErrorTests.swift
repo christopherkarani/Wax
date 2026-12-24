@@ -153,7 +153,7 @@ private func expectBadProviderVectorIsRejected(
         let longText = (0..<200).map { "chunk word \($0)" }.joined(separator: " ")
         for text in ["a single chunk note", longText] {
             do {
-                try await memory.save(text)
+                try await memory.remember(text)
                 Issue.record("save must reject the provider's vector")
             } catch let WaxError.invalidEmbedding(reason) {
                 #expect(reason.contains(expected), "\(reason)")
@@ -166,9 +166,9 @@ private func expectBadProviderVectorIsRejected(
         try await reopened.close()
 
         let good = try await Memory(at: url, config: .init(embedding: .custom(goodProvider)))
-        try await good.save("a good note after the rejected ones")
+        try await good.remember("a good note after the rejected ones")
         try await good.flush()
-        let results = try await good.search("a good note after the rejected ones", options: .init(topK: 1, mode: .vectorOnly))
+        let results = try await good.recall("a good note after the rejected ones", options: .init(limit: 1, mode: .vectorOnly))
         #expect(results.items.first?.text == "a good note after the rejected ones")
         try await good.close()
     }

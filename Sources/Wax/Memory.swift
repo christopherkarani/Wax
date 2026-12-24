@@ -147,16 +147,18 @@ public actor Memory {
         }
     }
 
-    /// Retrieval mode for `Memory.search` — text-only, vector-only, or hybrid.
+    /// Retrieval mode for ``recall(_:options:)`` — text-only, vector-only, or hybrid.
     ///
     /// Aliases the package-wide canonical lane type `SearchMode`.
     public typealias RetrievalMode = SearchMode
 
-    public struct SearchOptions: Sendable, Equatable {
+    /// How ``recall(_:options:)`` finds memories, and how much it returns.
+    public struct RecallOptions: Sendable, Equatable {
         /// Bounds applied to ``maxContextTokens``.
         public static let maxContextTokensRange: ClosedRange<Int> = 64...32_768
 
-        public var topK: Int
+        /// The most memories to return.
+        public var limit: Int
         public var includeSurrogates: Bool
         public var timeRange: TimeRange?
         /// Retrieval mode. Left unset, search is hybrid with the store's default text
@@ -171,7 +173,7 @@ public actor Memory {
         private var chosenMode: RetrievalMode?
         /// Token budget for the returned context. `nil` uses the store default
         /// (1,500 tokens). Clamped to ``maxContextTokensRange``. Raise it when a
-        /// large ``topK`` returns fewer items than requested.
+        /// large ``limit`` returns fewer items than requested.
         public var maxContextTokens: Int?
         /// When `true` and ``timeRange`` is `nil`, a past-looking phrase in the
         /// query ("yesterday", "last week") filters results to memories saved in
@@ -182,14 +184,14 @@ public actor Memory {
         public var inferTimeRange: Bool
 
         public init(
-            topK: Int = 10,
+            limit: Int = 10,
             includeSurrogates: Bool = false,
             timeRange: TimeRange? = nil,
             mode: RetrievalMode? = nil,
             maxContextTokens: Int? = nil,
             inferTimeRange: Bool = true
         ) {
-            self.topK = topK
+            self.limit = limit
             self.includeSurrogates = includeSurrogates
             self.timeRange = timeRange
             self.chosenMode = mode
@@ -197,7 +199,7 @@ public actor Memory {
             self.inferTimeRange = inferTimeRange
         }
 
-        public static let `default` = SearchOptions()
+        public static let `default` = RecallOptions()
 
         /// The mode a store resolves: unset is hybrid at the store's default weight.
         package var modeRequest: SearchModeRequest {
@@ -327,112 +329,13 @@ public actor Memory {
         try await self.init(at: url, config: config)
     }
 
-    /// Persist text into memory.
+    /// Finds what was remembered about `query`, best match first.
     ///
-    /// - Returns: The saved document's frame ID; pass it to ``delete(frameID:)``.
-    ///   Saving identical text and metadata again returns the existing ID. Text
-    ///   longer than one chunk is also indexed as chunk frames, whose IDs appear
-    ///   in search results.
-    @discardableResult
-    public func save(_ text: String, metadata: [String: String] = [:]) async throws -> UInt64 {
-        let prepared = try prepareForSave(text, metadata: metadata)
-        return try await lease.use {
-            try await $0.remember(prepared.text, metadata: prepared.metadata).frameId
-        }
-    }
-
-    /// Persist many texts that share one metadata dictionary, embedding and writing
-    /// them in batches.
-    ///
-    /// - Returns: One frame ID per text, in input order: what calling
-    ///   ``save(_:metadata:)`` for each text in turn would return, including the
-    ///   existing ID for a text already stored, or repeated earlier in `texts`.
-    ///
-    /// Not atomic: if a save throws, texts before it may already be saved. An invalid
-    /// `wax.observed_at` in `metadata` throws before anything is written.
-    @discardableResult
-    public func save(
-        contentsOf texts: some Sequence<String>,
-        metadata: [String: String] = [:]
-    ) async throws -> [UInt64] {
-        try await save(contentsOf: texts.map { (text: $0, metadata: metadata) })
-    }
-
-    /// Persist many texts, each with its own metadata, embedding and writing them
-    /// in batches.
-    ///
-    /// - Returns: One frame ID per document, in input order: what calling
-    ///   ``save(_:metadata:)`` for each document in turn would return, including the
-    ///   existing ID for a document already stored, or repeated earlier in `documents`.
-    ///
-    /// Not atomic: if a save throws, documents before it may already be saved. An invalid
-    /// `wax.observed_at` in any document's metadata throws before anything is written.
-    @discardableResult
-    public func save(
-        contentsOf documents: some Sequence<(text: String, metadata: [String: String])>
-    ) async throws -> [UInt64] {
-        let prepared = try prepareForSave(documents)
-        return try await lease.use { try await $0.remember(batch: prepared) }
-    }
-
-    /// Import many documents, each with its own metadata, as one atomic write: the fast way
-    /// to load a large corpus.
-    ///
-    /// Saves what ``save(contentsOf:)`` would: the same frames, chunks, vectors and text
-    /// index entries, so searches return the same results. Instead of writing through the
-    /// write-ahead log and committing every few thousand documents, it writes each document
-    /// straight to the store, embeds in batches of ``Config/ingestBatchSize``, indexes its
-    /// text while it writes, and publishes everything in a single commit at the end.
-    ///
-    /// - Returns: One frame ID per document, in input order: what calling
-    ///   ``save(_:metadata:)`` for each document in turn would return, including the
-    ///   existing ID for a document already stored, or repeated earlier in `documents`.
-    ///
-    /// Atomic: nothing of the import is visible to searches or durable until it returns. If
-    /// it throws, or the process stops before it returns, the store holds exactly what it held
-    /// before the call, and the space the import wrote is reused by later writes. An invalid
-    /// `wax.observed_at` in any document's metadata throws before anything is written.
-    ///
-    /// It first commits pending saves, as ``flush()`` would. While it runs, other saves,
-    /// deletes and flushes on this store wait and then run after it. Searches see the store as
-    /// it was before the import. Text and hybrid searches wait from the end of its first
-    /// batch of 1,024 documents until the commit, while its text is indexed.
-    ///
-    /// Memory: until the commit, it holds every new frame's record (with its text and
-    /// metadata) and every vector, about `4 × dimensions` bytes per searchable frame. For
-    /// 100,000 MS MARCO passages with 384-dimension vectors the benchmark process peaked at
-    /// 1.4 GB, its own copy of the dataset included. Split a corpus too large for that into
-    /// several calls; each one is atomic on its own. A call whose frames cannot fit one
-    /// commit's TOC or text index throws `capacityExceeded` at the first batch that does not
-    /// fit, before the commit.
-    @discardableResult
-    public func importDocuments(
-        _ documents: some Sequence<(text: String, metadata: [String: String])>
-    ) async throws -> [UInt64] {
-        let prepared = try prepareForSave(documents)
-        return try await lease.use { try await $0.importDocuments(prepared) }
-    }
-
-    /// Persist multiple texts in one call, in order.
-    ///
-    /// Not atomic: each text is saved separately. If one save throws, the texts
-    /// before it stay saved.
-    public func save<each S: StringProtocol>(_ texts: repeat each S) async throws {
-        var copies: [String] = []
-        repeat copies.append(String(each texts))
-        let ordered = try prepareForSave(copies.map { (text: $0, metadata: [:]) })
-        try await lease.use { orchestrator in
-            for document in ordered {
-                _ = try await orchestrator.remember(document.text, metadata: document.metadata)
-            }
-        }
-    }
-
-    /// Search memory and return ranked context.
-    public func search(_ query: String, options: SearchOptions = .default) async throws -> Results {
+    /// Each item's `memoryID` is the ID that ``correct(_:to:)`` and ``forget(_:)`` take.
+    public func recall(_ query: String, options: RecallOptions = .default) async throws -> Results {
         let user = try checkedUserID()
         let mappedTimeRange = options.timeRange.map { SearchTimeRange(after: $0.afterMs, before: $0.beforeMs) }
-        let tokenRange = SearchOptions.maxContextTokensRange
+        let tokenRange = RecallOptions.maxContextTokensRange
         let maxContextTokens = options.maxContextTokens.map {
             min(max($0, tokenRange.lowerBound), tokenRange.upperBound)
         }
@@ -443,7 +346,7 @@ public actor Memory {
             let claims = await Self.claims(
                 for: query,
                 mode: options.modeRequest,
-                topK: options.topK,
+                limit: options.limit,
                 budget: budget,
                 sharing: options.timeRange == nil ? sharing : nil,
                 store: orchestrator
@@ -453,7 +356,7 @@ public actor Memory {
                 mode: options.modeRequest,
                 frameFilter: await orchestrator.userFilter(user, includeSurrogates: options.includeSurrogates),
                 timeRange: mappedTimeRange,
-                topK: options.topK - claims.items.count,
+                topK: options.limit - claims.items.count,
                 maxContextTokens: claims.items.isEmpty ? maxContextTokens : budget - claims.tokens,
                 inferTimeRange: options.inferTimeRange
             ).context
@@ -479,51 +382,29 @@ public actor Memory {
         return context
     }
 
-    /// Search with inline option customization.
-    public func search(_ query: String, configure: sending (inout SearchOptions) -> Void) async throws -> Results {
-        var options = SearchOptions.default
+    /// Finds at most `limit` memories about `query`, best match first.
+    public func recall(_ query: String, limit: Int) async throws -> Results {
+        try await recall(query, options: RecallOptions(limit: limit))
+    }
+
+    /// Finds what was remembered about `query`, with options set in a closure.
+    public func recall(_ query: String, configure: sending (inout RecallOptions) -> Void) async throws -> Results {
+        var options = RecallOptions.default
         configure(&options)
-        return try await search(query, options: options)
+        return try await recall(query, options: options)
     }
 
-    /// Search with an optional strategy and reranker.
-    ///
-    /// `strategy` is required at the call site (pass `nil` to skip) so this overload
-    /// does not collide with ``search(_:options:)``.
-    public func search(
-        _ query: String,
-        strategy: (any SearchStrategy)?,
-        reranker: (any ResultReranker)? = nil,
-        options: SearchOptions = .default
-    ) async throws -> Results {
-        var resolved = options
-        strategy?.configure(&resolved)
-        let results = try await search(query, options: resolved)
-        guard let reranker else { return results }
-        return try await reranker.rerank(query: query, results: results)
-    }
-
-    /// Soft-delete a memory frame and remove it from enabled search indexes.
-    ///
-    /// Deleting a document frame (the ID ``save(_:metadata:)`` returns) also
-    /// deletes the chunk frames a long text was split into, and frames derived
-    /// from those chunks. This holds even when the document was already deleted.
-    ///
-    /// Used by forget tooling and callers that need to retract a specific frame ID
-    /// returned from ``search(_:options:)``.
-    public func delete(frameID: UInt64) async throws {
-        try await delete(frameIDs: [frameID])
-    }
-
-    /// Deletes several frames (and their chunk frames) in one commit. An
-    /// unknown ID throws before anything is deleted.
+    /// Deletes the memories that several frames are, or are parts of, in one commit.
+    /// An unknown ID throws before anything is deleted.
     package func delete(frameIDs: [UInt64]) async throws {
         let user = try checkedUserID()
         try await updatingSharedFolder { orchestrator in
             if let user, let other = await orchestrator.firstFrame(in: frameIDs, notOf: user) {
                 throw WaxError.frameNotFound(frameId: other)
             }
-            try await orchestrator.delete(frameIds: frameIDs)
+            let roots = await orchestrator.rootFrames(ofFrames: frameIDs)
+            // An unknown ID has no root; passing it on makes the delete throw.
+            try await orchestrator.delete(frameIds: frameIDs.map { roots[$0]?.id ?? $0 })
         }
     }
 
@@ -683,12 +564,4 @@ public actor Memory {
         resolved.reranking = reranking
         return resolved
     }
-}
-
-public protocol SearchStrategy: Sendable {
-    func configure(_ options: inout Memory.SearchOptions)
-}
-
-public protocol ResultReranker: Sendable {
-    func rerank(query: String, results: Memory.Results) async throws -> Memory.Results
 }

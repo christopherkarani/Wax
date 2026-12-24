@@ -89,7 +89,7 @@ struct SampleApp {
                 "apps": overview.apps.map { ["name": $0.name, "state": "\($0.state)", "facts": $0.factCount] },
             ] as [String: Any]
         case "search":
-            return try await memory.search(try text()).items.map {
+            return try await memory.recall(try text()).items.map {
                 ["text": $0.text, "app": $0.sharedBy ?? "", "id": $0.memoryID?.description ?? ""]
             }
         default:
