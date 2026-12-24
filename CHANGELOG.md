@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Fixed the Foundation Models forget tool (`waxForget`, and `forget` in the combined tool) deleting the wrong memories. It deleted the top search hits, and one shared word makes a hit: asked to forget "Buy peanuts for the squirrels", it also deleted "Sam is allergic to peanuts." It now deletes only memories that contain every word of the query, and only the exact one when a memory's whole text is the query. When nothing matches it deletes nothing and shows the model the closest memories.
+- Fixed `Memory.delete(frameID:)` leaving most of a long memory behind when given the `frameId` of a search result. That ID names one chunk of the text, and only that chunk was deleted. It now deletes the whole memory, as it already did for the ID `save` returns.
+- Fixed `wax-cli recall` not finding what `wax-cli remember` had just saved in the same git repository. `remember` did not tell the broker its directory, so the memory got no project, and recall searches the current project. `remember`, `memory-append` and `knowledge-capture` now save to the current directory's project. Memories saved earlier without a project are still found with `--scope global`.
+- Fixed `wax-cli recall` printing `[unknown] frame=0` and `Total tokens: 0` for every result.
+- A recall that finds nothing in the current project no longer tells agents to retry with `scope=global`, which the MCP server's own instructions say not to do. `next_action` and the `scope_dropped` hint now say when that scope is appropriate.
+- Fixed the Hermes plugin garbling every character outside ASCII in what it read from Wax ("café" arrived as "cafÃ©"), and failing outright on some of them.
+- Fixed the Hermes plugin adding an empty recall reply to the prompt as raw JSON when Wax found nothing, and always reporting one recalled memory. It now adds nothing, and reports the real count.
+- Fixed the demo package `Resources/WaxDemo`, which did not compile.
+
 ## 0.1.55 (2026-12-23)
 
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.

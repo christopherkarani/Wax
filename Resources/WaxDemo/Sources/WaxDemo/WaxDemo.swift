@@ -196,13 +196,6 @@ private func runMemory(storeURL: URL, runID: String) async throws {
         print("PHASE2_OK reopen+durable_recall")
     }
 
-    let scope = MemoryScopeContext(
-        cwdPath: FileManager.default.currentDirectoryPath,
-        repoRootPath: nil,
-        repoName: "Wax",
-        projectName: "WaxDemo"
-    )
-    print("SEMANTICS type=\(MemoryType.fact.rawValue) durability=\(MemoryDurability.durable.rawValue) project=\(scope.projectName ?? "")")
     print("MEMORY_OK")
 }
 
@@ -262,8 +255,7 @@ private func runEmbeddings(storeURL: URL) async throws {
     let fact = "Vector fact: the constellation project uses CoreML e5 embeddings for hybrid search."
     let memory = try await Memory(
         at: storeURL,
-        config: Memory.Config(enableVectorSearch: true, requireOnDeviceProviders: true),
-        builtInEmbedding: .e5
+        config: Memory.Config(enableVectorSearch: true, requireOnDeviceProviders: true, embedding: .builtIn(.e5))
     )
 
     try await memory.save(fact, metadata: ["surface": "embeddings"])
@@ -515,6 +507,10 @@ private func runErrors(baseDir: URL) async throws {
 
 // MARK: - Main
 
+private func printError(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
 @main
 struct WaxDemoMain {
     static func main() async {
@@ -522,10 +518,10 @@ struct WaxDemoMain {
             try await run()
             exit(0)
         } catch let error as DemoError {
-            fputs("\(error)\n", stderr)
+            printError("\(error)")
             exit(error.isUsage ? 64 : 1)
         } catch {
-            fputs("FATAL \(error)\n", stderr)
+            printError("FATAL \(error)")
             exit(1)
         }
     }
