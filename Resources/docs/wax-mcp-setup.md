@@ -61,7 +61,7 @@ tool policy. Do not put a playbook in the prime envelope.
 
 | Layer | When it applies | What it teaches |
 |-------|-----------------|-----------------|
-| MCP `instructions` + tool descriptions | Every connected host | How to call remember / recall / forget / stats |
+| MCP `instructions` + tool descriptions | Every connected host | How to call remember / recall / correct / forget / stats |
 | SessionStart prime (Claude Code plugin, or `wire-hooks`) | On with the plugin; opt-in elsewhere | Recalled person + project context |
 | `wax-mcp` skill | Install / doctor / rewire only | Host setup. Do not load at session start |
 | Project rules (`CLAUDE.md` / `AGENTS.md`) | Pointer only | Follow live MCP server instructions |
@@ -170,9 +170,33 @@ endpoint's rules: loopback Host/Origin only, and when `--http-auth-token`
 (or `WAX_MCP_HTTP_AUTH_TOKEN`) is set the page asks for the token before it
 loads any memory. Pass `--no-http-viewer` to turn it off.
 
+## The same memory from the command line
+
+`wax-cli` has the same four verbs as the MCP server, on the same store. Every
+memory has a `memory_id`; `correct` and `forget` take the one that `remember`,
+`recall` or `search` printed.
+
+```bash
+wax-cli remember "The API listens on port 8080"          # {"status": "ok", "memory_id": "durable:0", ...}
+wax-cli recall "API port" --limit 3                      # {"count": 1, "items": [{"memory_id": "durable:0", "text": "...", ...}], ...}
+wax-cli correct durable:0 "The API listens on port 9090" # {"memory_id": "durable:4", "superseded": "durable:0", ...}
+wax-cli forget durable:4                                 # {"forgotten": true, "memory_id": "durable:4", ...}
+```
+
+- Output is JSON; `--format text` prints lines for people. `items` is best match first.
+- A write is searchable as soon as the command returns. There is no need for `flush`.
+- `remember` saves to the project of the current directory and `recall` searches it.
+  Both take `--project`, `--repo` and `--cwd`; `recall --scope global` searches every project.
+- `correct` keeps the memory's type, project and files, and gives it a new `memory_id`.
+- `correct` and `forget` go through the broker, so they don't work with `--direct-store`.
+
+An app that uses the Swift API sees the same memories under a `MemoryID` (a UUID).
+`correct`, `forget`, `memory-get`, and `recall` with `ids` over MCP accept that UUID
+in place of a `memory_id`, and `wax-cli memory-get` returns it as `portable_id`.
+
 ## Feature flags
 
-- `WAX_MCP_TOOLS=daily` (default): `tools/list` is `remember`, `recall`, `forget`, `stats`
+- `WAX_MCP_TOOLS=daily` (default): `tools/list` is `remember`, `recall`, `correct`, `forget`, `stats`
 - `WAX_MCP_TOOLS=legacy`: previous eight-tool catalog (`session_open` … `session_resume`)
 - `WAX_MCP_TOOLS=full`: list aliases, graph, and admin tools
 - `WAX_MCP_AUTO_SESSION=0`: restore explicit-open (no transport auto-session)
@@ -183,9 +207,12 @@ loads any memory. Pass `--no-http-viewer` to turn it off.
 
 ## MCP tool highlights
 
-- Default coding loop: `remember`, `recall`, `forget`, `stats`. The server auto-opens one transport-scoped session. Do not invent a `session_id`. Do not start with `handoff_latest` then `session_start`.
-- Daily `tools/list`: `remember`, `recall`, `forget`, `stats`. Set `WAX_MCP_TOOLS=legacy` for `session_open`, `session_close`, `memory_get`, `compact_context`, `session_resume`. Set `WAX_MCP_TOOLS=full` for aliases, graph, and admin tools.
+- Default coding loop: `remember`, `recall`, `correct`, `forget`, `stats`. The server auto-opens one transport-scoped session. Do not invent a `session_id`. Do not start with `handoff_latest` then `session_start`.
+- Daily `tools/list`: `remember`, `recall`, `correct`, `forget`, `stats`. Set `WAX_MCP_TOOLS=legacy` for `session_open`, `session_close`, `memory_get`, `compact_context`, `session_resume`. Set `WAX_MCP_TOOLS=full` for aliases, graph, and admin tools.
 - Recall is self-contained. Omitted `scope` is current-project after project/repo resolution. Empty project recall is a miss — pass `scope=global` only when you intend the whole local store (person facts). Global is not an authorization boundary. Supplying both `project` and `repo` requires both exact tags.
+- To change a memory, call `correct` with its id and the full new text: it keeps the type, project and files. `remember` with `supersedes` still works.
+- Daily schemas list only everyday arguments. The others (`mode`, `filters`, `session_id`, `metadata`, `verbosity`, …) still work, and `WAX_MCP_TOOLS=full` lists them.
+- Hit counts are `limit` on every search tool; `topK` remains as an older name.
 - Session scoping on reads: `recall` accepts `session_id` (merges that session with durable memory under project scope)
 - Writes: `remember` — `memory_type` selects the horizon; durable types stay durable even if `session_id` is present; pass `cwd` when roots are not advertised
 - Close: transport teardown checkpoints; do not close on Stop, idle, or compaction; do not call `memory_promote` in the agent loop

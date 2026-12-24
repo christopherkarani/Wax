@@ -8,6 +8,17 @@ func brokerPayloadObject(_ response: AgentBrokerResponse) throws -> [String: Age
     return object
 }
 
+/// The `memory_id` the broker gives each of `frameIds`, for commands that open the store
+/// themselves. A chunk of a long memory gets the ID of the whole memory.
+func brokerMemoryIDs(ofFrames frameIds: [UInt64], in memory: MemoryOrchestrator) async -> [UInt64: String] {
+    await memory.rootFrames(ofFrames: frameIds).mapValues { BrokerMemoryID.durable(frameID: $0.id).wire }
+}
+
+/// The memory ID of a hit. Recall and search results call it `id`.
+func brokerMemoryID(_ hit: [String: AgentBrokerValue]) -> String {
+    brokerString(hit, "memory_id") ?? brokerString(hit, "id") ?? ""
+}
+
 func brokerString(_ object: [String: AgentBrokerValue], _ key: String) -> String? {
     object[key]?.stringValue
 }

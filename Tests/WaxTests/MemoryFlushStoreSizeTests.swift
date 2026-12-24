@@ -18,7 +18,7 @@ private func storeBytes(saving count: Int, flushEvery: Int) async throws -> UInt
     for index in 0..<count {
         let text = "passage \(index) about topic \(index % 17) with words alpha\(index) beta\(index % 29) "
             + String(repeating: "filler text for the index ", count: 8)
-        try await memory.save(text, metadata: ["doc_id": String(index)])
+        try await memory.remember(text, metadata: ["doc_id": String(index)])
         if (index + 1) % flushEvery == 0 {
             try await memory.flush()
         }

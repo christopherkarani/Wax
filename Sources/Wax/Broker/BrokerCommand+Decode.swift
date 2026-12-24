@@ -51,6 +51,21 @@ extension BrokerCommand.Remember {
 }
 
 extension BrokerCommand {
+    /// `limit`, the name `recall` and the CLI use, or its older name `topK`.
+    static func parseHitLimit(_ args: BrokerArguments) throws -> Int {
+        let limit = try args.optionalInt("limit")
+        let topK = try args.optionalInt("topK")
+        if let limit, let topK, limit != topK {
+            throw BrokerValidationError.invalid("limit (\(limit)) and topK (\(topK)) name the same thing; pass only limit")
+        }
+        let value = limit ?? topK ?? 10
+        guard (1...BrokerLimits.maxTopK).contains(value) else {
+            let name = limit == nil && topK != nil ? "topK" : "limit"
+            throw BrokerValidationError.invalid("\(name) must be between 1 and \(BrokerLimits.maxTopK)")
+        }
+        return value
+    }
+
     /// `supersedes` names the durable memory a remember corrects. Only a
     /// durable write may retire a durable memory: a session note must not
     /// silently hide long-term knowledge every other agent reads.
@@ -140,13 +155,19 @@ extension BrokerCommand.RecallByIDs {
         }
         var seen = Set<BrokerMemoryID>()
         var ids: [BrokerMemoryID] = []
+        var unknown: [String] = []
         for value in trimmed {
+            // The broker has already replaced every `MemoryID` it could find.
+            if MemoryID(value) != nil {
+                if !unknown.contains(value) { unknown.append(value) }
+                continue
+            }
             let id = try BrokerMemoryID.parse(value)
             if seen.insert(id).inserted {
                 ids.append(id)
             }
         }
-        return Self(ids: ids)
+        return Self(ids: ids, unknown: unknown)
     }
 }
 
@@ -184,10 +205,7 @@ extension BrokerCommand.Search {
             modeRaw: modeRaw,
             alpha: try args.optionalDouble("alpha")
         )
-        let topK = try args.optionalInt("topK") ?? 10
-        guard (1...BrokerLimits.maxTopK).contains(topK) else {
-            throw BrokerValidationError.invalid("topK must be between 1 and \(BrokerLimits.maxTopK)")
-        }
+        let topK = try BrokerCommand.parseHitLimit(args)
         return Self(
             query: query,
             mode: mode,
@@ -200,10 +218,7 @@ extension BrokerCommand.Search {
 extension BrokerCommand.MemorySearch {
     package static func decode(_ args: BrokerArguments) throws -> Self {
         let query = try BrokerCommand.requireNonEmptyQuery(args)
-        let topK = try args.optionalInt("topK") ?? 10
-        guard (1...BrokerLimits.maxTopK).contains(topK) else {
-            throw BrokerValidationError.invalid("topK must be between 1 and \(BrokerLimits.maxTopK)")
-        }
+        let topK = try BrokerCommand.parseHitLimit(args)
         let modeRaw = try args.optionalString("mode")?.lowercased()
         let mode = try BrokerCommand.parseSearchMode(
             modeRaw: modeRaw,
@@ -289,6 +304,26 @@ extension BrokerCommand.MemoryGet {
     package static func decode(_ args: BrokerArguments) throws -> Self {
         let raw = try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
         return Self(memoryID: try BrokerMemoryID.parse(raw))
+    }
+}
+
+extension BrokerCommand.Correct {
+    package static func decode(_ args: BrokerArguments) throws -> Self {
+        let content = try args.requiredStringPreservingWhitespace(
+            "content",
+            maxBytes: BrokerLimits.maxContentBytes
+        )
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BrokerValidationError.invalid("content must not be empty; use forget to remove a memory")
+        }
+        return Self(
+            memoryID: try BrokerMemoryID.parse(
+                try args.requiredString("memory_id", maxBytes: BrokerLimits.maxMemoryIDBytes)
+            ),
+            content: content,
+            cwd: try args.optionalString("cwd"),
+            host: MemoryHostLabel.normalize(try args.optionalString("host"))
+        )
     }
 }
 
@@ -591,10 +626,7 @@ extension BrokerCommand.FactAssert {
 
 extension BrokerCommand.CorpusSearch {
     package static func decode(_ args: BrokerArguments) throws -> Self {
-        let topK = try args.optionalInt("topK") ?? 10
-        guard (1...BrokerLimits.maxTopK).contains(topK) else {
-            throw BrokerValidationError.invalid("topK must be between 1 and \(BrokerLimits.maxTopK)")
-        }
+        let topK = try BrokerCommand.parseHitLimit(args)
         let modeRaw = try args.optionalString("mode")?.lowercased()
         return Self(
             query: try BrokerCommand.requireNonEmptyQuery(args),

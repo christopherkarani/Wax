@@ -60,30 +60,32 @@ func openDocsMemoryWithCustomEmbedder(storeURL: URL, embedder: MyEmbedder) async
 }
 ```
 
-## Save Content
+## Remember
 
 ```swift
-func saveDocsExamples(memory: Memory) async throws {
-    try await memory.save("Had coffee with Alice. She mentioned the Q4 roadmap.")
-    try await memory.save("Team standup: discussed sprint velocity and blockers.")
+func rememberDocsExamples(memory: Memory) async throws {
+    try await memory.remember("Had coffee with Alice. She mentioned the Q4 roadmap.")
+    try await memory.remember("Team standup: discussed sprint velocity and blockers.")
 }
 ```
 
 Wax chunks text, embeds when a provider is present, indexes BM25, and appends frames through the WAL. ``Memory/flush()`` forces durable writes; ``Memory/close()`` flushes automatically.
 
-To import many texts, ``Memory/save(contentsOf:metadata:)`` embeds and writes them in batches and returns one frame ID per text, in order. It is not atomic: if it throws, earlier texts may already be saved.
+``Memory/remember(_:metadata:keepOnDevice:)`` returns a ``MemoryID``. Pass it to ``Memory/correct(_:to:)`` or ``Memory/forget(_:)``.
+
+To import many texts, ``Memory/remember(contentsOf:metadata:keepOnDevice:)`` embeds and writes them in batches and returns one ID per text, in order. It is not atomic: if it throws, earlier texts may already be saved.
 
 ```swift
-func importDocsExamples(memory: Memory, notes: [String]) async throws -> [UInt64] {
-    try await memory.save(contentsOf: notes, metadata: ["source": "import"])
+func importDocsExamples(memory: Memory, notes: [String]) async throws -> [MemoryID] {
+    try await memory.remember(contentsOf: notes, metadata: ["source": "import"])
 }
 ```
 
-## Search
+## Recall
 
 ```swift
-func searchDocsExamples(memory: Memory) async throws {
-    let results = try await memory.search("What did Alice say about the roadmap?")
+func recallDocsExamples(memory: Memory) async throws {
+    let results = try await memory.recall("What did Alice say about the roadmap?")
 
     for item in results.items {
         print("[\(item.kind)] \(item.text)")
@@ -96,7 +98,7 @@ Hybrid search is the default. If the vector lane is unavailable, Wax uses the te
 
 ```swift
 func printDocsSearchDiagnostics(memory: Memory) async throws {
-    let results = try await memory.search("roadmap")
+    let results = try await memory.recall("roadmap")
     if let diagnostics = results.diagnostics {
         print(diagnostics.requestedMode)
         print(diagnostics.effectiveMode)
@@ -120,13 +122,13 @@ func printDocsMemoryStats(memory: Memory) async {
 
 ```swift
 func docsRetrievalModes(memory: Memory) async throws {
-    let textOnly = try await memory.search("sprint velocity", options: .init(mode: .textOnly))
-    let hybrid = try await memory.search("Alice roadmap", options: .init(mode: .hybrid(alpha: 0.7)))
+    let textOnly = try await memory.recall("sprint velocity", options: .init(mode: .textOnly))
+    let hybrid = try await memory.recall("Alice roadmap", options: .init(mode: .hybrid(alpha: 0.7)))
     print(textOnly.items.count, hybrid.items.count)
 }
 ```
 
-`alpha` is the text weight: 0 is all vector, 1 is all text. When you leave ``Memory/SearchOptions/mode`` unset, hybrid search uses the store's default weight: 0.4 when the store's embedder is e5-small-v2, which retrieves best there, and 0.5 for every other embedder. A mode you pass, `.hybrid()` (0.5) included, is used as given.
+`alpha` is the text weight: 0 is all vector, 1 is all text. When you leave ``Memory/RecallOptions/mode`` unset, hybrid search uses the store's default weight: 0.4 when the store's embedder is e5-small-v2, which retrieves best there, and 0.5 for every other embedder. A mode you pass, `.hybrid()` (0.5) included, is used as given.
 
 ## Locked iPhones, Widgets and Extensions
 

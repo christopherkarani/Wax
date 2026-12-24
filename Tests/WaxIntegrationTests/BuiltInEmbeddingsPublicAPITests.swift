@@ -24,13 +24,13 @@ func builtInEmbeddingsProduceFiniteVectorsAndHybridSearch(provider: BuiltInEmbed
                 embedding: .custom(embedder)
             )
         )
-        try await memory.save(
+        try await memory.remember(
             "Vector fact: the constellation project uses CoreML embeddings for hybrid search."
         )
         try await memory.flush()
-        let hybrid = try await memory.search(
+        let hybrid = try await memory.recall(
             "constellation CoreML",
-            options: .init(topK: 3, mode: .hybrid(alpha: 0.4))
+            options: .init(limit: 3, mode: .hybrid(alpha: 0.4))
         )
         #expect(!hybrid.items.isEmpty)
         let joined = hybrid.items.map(\.text).joined(separator: "\n")

@@ -25,11 +25,11 @@ private func withStore<T>(
     }
 }
 
-private let textOnly = Memory.SearchOptions(topK: 10, mode: .textOnly, inferTimeRange: false)
+private let textOnly = Memory.RecallOptions(limit: 10, mode: .textOnly, inferTimeRange: false)
 
 private func onlyItem(_ memory: Memory, _ query: String) async throws -> RAGContext.Item {
     try await memory.flush()
-    let items = try await memory.search(query, options: textOnly).items
+    let items = try await memory.recall(query, options: textOnly).items
     let item = try #require(items.first)
     return item
 }
@@ -38,7 +38,7 @@ private func onlyItem(_ memory: Memory, _ query: String) async throws -> RAGCont
 func saveWithAPastObservationDateResolvesAgainstThatDate() async throws {
     try await withStore { memory in
         let raw = "Caroline went to the support group yesterday."
-        try await memory.save(raw, metadata: [Memory.RelativeDates.observedAtKey: "2023-05-08"])
+        try await memory.remember(raw, metadata: [Memory.RelativeDates.observedAtKey: "2023-05-08"])
         let item = try await onlyItem(memory, "support group")
         #expect(item.text == "Caroline went to the support group yesterday (7 May 2023).")
         #expect(item.metadata[Memory.RelativeDates.observedAtKey] == "2023-05-08")
@@ -51,7 +51,7 @@ func saveWithAPastObservationDateResolvesAgainstThatDate() async throws {
 func saveWithoutAnObservationDateStoresTextUnchanged() async throws {
     try await withStore { memory in
         let raw = "The dentist appointment is tomorrow."
-        try await memory.save(raw)
+        try await memory.remember(raw)
         let item = try await onlyItem(memory, "dentist")
         #expect(item.text == raw)
         #expect(item.metadata.keys.allSatisfy { !$0.hasPrefix("wax.relative_dates") })
@@ -61,9 +61,9 @@ func saveWithoutAnObservationDateStoresTextUnchanged() async throws {
 @Test
 func batchAndImportWithoutAnObservationDateAnnotateNothing() async throws {
     try await withStore { memory in
-        try await memory.save(contentsOf: [(text: "The kiln broke last week.", metadata: [:])])
+        try await memory.remember(contentsOf: [(text: "The kiln broke last week.", metadata: [:])])
         try await memory.importDocuments([(text: "The pottery class starts tomorrow.", metadata: ["doc_id": "p"])])
-        try await memory.save("The glaze order ships next month.")
+        try await memory.remember("The glaze order ships next month.")
         #expect(try await onlyItem(memory, "kiln").text == "The kiln broke last week.")
         #expect(try await onlyItem(memory, "pottery").text == "The pottery class starts tomorrow.")
         #expect(try await onlyItem(memory, "glaze").text == "The glaze order ships next month.")
@@ -75,7 +75,7 @@ func aLiveSaveResolvesAgainstTheDayItPasses() async throws {
     try await withStore { memory in
         let now = Date()
         let observedAt = Memory.RelativeDates.observedAt(now)
-        try await memory.save(
+        try await memory.remember(
             "The dentist appointment is tomorrow.",
             metadata: [Memory.RelativeDates.observedAtKey: observedAt]
         )
@@ -98,7 +98,7 @@ func observedAtIsTheCalendarDayInTheGivenTimeZone() throws {
 func resolvingRelativeDatesCanBeTurnedOff() async throws {
     try await withStore(resolvesRelativeDates: false) { memory in
         let raw = "Caroline went to the support group yesterday."
-        try await memory.save(raw, metadata: [Memory.RelativeDates.observedAtKey: "2023-05-08"])
+        try await memory.remember(raw, metadata: [Memory.RelativeDates.observedAtKey: "2023-05-08"])
         let item = try await onlyItem(memory, "support group")
         #expect(item.text == raw)
     }
@@ -108,7 +108,7 @@ func resolvingRelativeDatesCanBeTurnedOff() async throws {
 func textWithoutRelativeDatesIsStoredUnchanged() async throws {
     try await withStore { memory in
         let raw = "Melanie painted a sunrise over the lake."
-        try await memory.save(raw, metadata: ["doc_id": "d1"])
+        try await memory.remember(raw, metadata: ["doc_id": "d1"])
         let item = try await onlyItem(memory, "sunrise")
         #expect(item.text == raw)
         #expect(item.metadata.keys.allSatisfy { !$0.hasPrefix("wax.relative_dates") })
@@ -119,7 +119,7 @@ func textWithoutRelativeDatesIsStoredUnchanged() async throws {
 func batchAndImportResolveRelativeDatesAgainstTheGivenDate() async throws {
     try await withStore { memory in
         let observed = [Memory.RelativeDates.observedAtKey: "2023-08-22"]
-        try await memory.save(contentsOf: [(text: "The kiln broke last week.", metadata: observed)])
+        try await memory.remember(contentsOf: [(text: "The kiln broke last week.", metadata: observed)])
         try await memory.importDocuments([(text: "The pottery class starts tomorrow.", metadata: observed)])
         #expect(try await onlyItem(memory, "kiln").text == "The kiln broke last week (14–20 Aug 2023).")
         #expect(try await onlyItem(memory, "pottery").text == "The pottery class starts tomorrow (23 Aug 2023).")
@@ -140,7 +140,7 @@ func savingTheSameTextAndObservationDateAgainReturnsTheSameFrame() async throws 
 func malformedObservationDatesAreRejected() async throws {
     try await withStore { memory in
         await #expect(throws: WaxError.self) {
-            try await memory.save("I went yesterday.", metadata: [Memory.RelativeDates.observedAtKey: "May 8"])
+            try await memory.remember("I went yesterday.", metadata: [Memory.RelativeDates.observedAtKey: "May 8"])
         }
     }
 }
@@ -152,10 +152,10 @@ func aMalformedObservationDateRejectsTheWholeBatchBeforeWriting() async throws {
             (text: "The quail flew yesterday.", metadata: [Memory.RelativeDates.observedAtKey: "2023-08-22"]),
             (text: "The heron flew.", metadata: [Memory.RelativeDates.observedAtKey: "22 Aug"]),
         ]
-        await #expect(throws: WaxError.self) { try await memory.save(contentsOf: documents) }
+        await #expect(throws: WaxError.self) { try await memory.remember(contentsOf: documents) }
         await #expect(throws: WaxError.self) { try await memory.importDocuments(documents) }
         try await memory.flush()
-        let found = try await memory.search("quail", options: textOnly).items
+        let found = try await memory.recall("quail", options: textOnly).items
         #expect(found.isEmpty)
     }
 }

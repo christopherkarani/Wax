@@ -205,22 +205,9 @@ private func lowDiskWarning(forStorePath rawPath: String) -> String? {
 }
 
 enum MCPDoctorSurface {
-    static let dailyToolNames = [
-        "remember",
-        "recall",
-        "stats",
-    ]
+    static let dailyToolNames = BrokerCommandCatalog.Profile.daily.toolNames
 
-    static let legacyToolNames = [
-        "session_open",
-        "remember",
-        "recall",
-        "session_close",
-        "stats",
-        "memory_get",
-        "compact_context",
-        "session_resume",
-    ]
+    static let legacyToolNames = BrokerCommandCatalog.Profile.legacy.toolNames
 
     static func expectedToolNames(
         environment: [String: String] = ProcessInfo.processInfo.environment

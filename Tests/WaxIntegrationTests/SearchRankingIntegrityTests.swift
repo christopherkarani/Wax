@@ -49,16 +49,16 @@ func searchFillsTopKWhenExpiredHitsOutrankValidOnes() async throws {
 func futureLookingTemporalQueriesStillReturnMatchingMemories() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: .init(enableVectorSearch: false))
-        try await memory.save("Dentist appointment is planned for tomorrow morning")
-        try await memory.save("Team offsite is planned for next week in Lisbon")
+        try await memory.remember("Dentist appointment is planned for tomorrow morning")
+        try await memory.remember("Team offsite is planned for next week in Lisbon")
 
-        let tomorrow = try await memory.search(
+        let tomorrow = try await memory.recall(
             "what is planned for tomorrow",
             options: .init(mode: .textOnly)
         )
         #expect(tomorrow.items.contains { $0.text.contains("Dentist") })
 
-        let nextWeek = try await memory.search(
+        let nextWeek = try await memory.recall(
             "what is planned for next week",
             options: .init(mode: .textOnly)
         )
@@ -205,28 +205,28 @@ func maxContextTokensLetsLargeTopKReturnEveryHit() async throws {
             lead before the evening radio call with base camp
             """
         for index in 0..<20 {
-            try await memory.save("Glacier survey log \(index): \(body) (entry \(index)).")
+            try await memory.remember("Glacier survey log \(index): \(body) (entry \(index)).")
         }
 
-        let defaultBudget = try await memory.search("glacier survey") { options in
-            options.topK = 20
+        let defaultBudget = try await memory.recall("glacier survey") { options in
+            options.limit = 20
             options.mode = .textOnly
         }
         #expect(defaultBudget.items.count < 20)
 
-        let wide = try await memory.search("glacier survey") { options in
-            options.topK = 20
+        let wide = try await memory.recall("glacier survey") { options in
+            options.limit = 20
             options.mode = .textOnly
             options.maxContextTokens = 16_000
         }
         #expect(wide.items.count == 20)
 
-        let clamped = try await memory.search("glacier survey") { options in
-            options.topK = 20
+        let clamped = try await memory.recall("glacier survey") { options in
+            options.limit = 20
             options.mode = .textOnly
             options.maxContextTokens = 1
         }
-        #expect(clamped.totalTokens <= Memory.SearchOptions.maxContextTokensRange.lowerBound)
+        #expect(clamped.totalTokens <= Memory.RecallOptions.maxContextTokensRange.lowerBound)
         #expect(!clamped.items.isEmpty)
 
         try await memory.close()
@@ -246,7 +246,7 @@ func saveReturnsFrameIDUsableForDelete() async throws {
         #expect(resavedID == dropID)
 
         try await memory.delete(frameID: dropID)
-        let results = try await memory.search("quartz sample drawer", options: .init(mode: .textOnly))
+        let results = try await memory.recall("quartz sample drawer", options: .init(mode: .textOnly))
         let ids = Set(results.items.map(\.frameId))
         #expect(ids.contains(keepID))
         #expect(!ids.contains(dropID))
@@ -484,14 +484,14 @@ func deletingLongSaveRemovesItsChunksFromSearch() async throws {
         let longID = try await memory.save("Zirconium sample notes. " + filler)
         let keepID = try await memory.save("Zirconium reference card kept in drawer C")
 
-        let before = try await memory.search("zirconium", options: .init(mode: .textOnly))
+        let before = try await memory.recall("zirconium", options: .init(mode: .textOnly))
         #expect(before.items.count >= 2)
 
         try await memory.delete(frameID: longID)
-        let after = try await memory.search("zirconium", options: .init(mode: .textOnly))
+        let after = try await memory.recall("zirconium", options: .init(mode: .textOnly))
         let remaining = Set(after.items.map(\.frameId))
         #expect(remaining == [keepID])
-        let crewHits = try await memory.search("meltwater stake heights", options: .init(mode: .textOnly))
+        let crewHits = try await memory.recall("meltwater stake heights", options: .init(mode: .textOnly))
         #expect(crewHits.items.isEmpty)
         try await memory.close()
     }

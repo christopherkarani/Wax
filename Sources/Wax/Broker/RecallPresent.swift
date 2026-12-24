@@ -159,6 +159,15 @@ package enum RecallPresent {
         ])
     }
 
+    /// Hint when this project has no match. The server instructions say never to widen a
+    /// recall just because it came back empty, so this must not tell an agent to.
+    package static let projectMissNextAction =
+        "nothing matched in this project; use scope=global only if the answer may be in another project"
+
+    /// Hint when another project has a stronger match than this one.
+    package static let foreignMatchHint =
+        "other projects have stronger matches; use scope=global only if the answer may be in one of them"
+
     /// Follow-up hint on index-format payloads.
     package static let indexNextAction = "recall with ids=[...] for full text of the hits you need"
 

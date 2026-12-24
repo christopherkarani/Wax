@@ -5,11 +5,11 @@ import WaxTestSupport
 
 @Test
 func memorySearchOptionsExposeVectorOnlyAndHybridAlpha() async throws {
-    var defaultOptions = Memory.SearchOptions.default
+    var defaultOptions = Memory.RecallOptions.default
     defaultOptions.mode = .hybrid()
 
-    let explicitHybrid = Memory.SearchOptions(mode: .hybrid(alpha: 0.25))
-    let vectorOnly = Memory.SearchOptions(mode: .vectorOnly)
+    let explicitHybrid = Memory.RecallOptions(mode: .hybrid(alpha: 0.25))
+    let vectorOnly = Memory.RecallOptions(mode: .vectorOnly)
 
     #expect(defaultOptions.mode == .hybrid(alpha: 0.5))
     #expect(explicitHybrid.mode == .hybrid(alpha: 0.25))
@@ -28,12 +28,12 @@ func memoryFacadeRunsVectorOnlySearch() async throws {
             )
         )
 
-        try await memory.save("Wax vector search should find this frame.", metadata: ["id": "needle"])
+        try await memory.remember("Wax vector search should find this frame.", metadata: ["id": "needle"])
         try await memory.flush()
 
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "find the frame",
-            options: .init(topK: 1, mode: .vectorOnly)
+            options: .init(limit: 1, mode: .vectorOnly)
         )
 
         #expect(results.items.first?.metadata["id"] == "needle")
@@ -58,7 +58,7 @@ func memorySearchReturnsFullShortTextForSecondaryHitsAfterReopen() async throws 
         // First session: seed an older similar fact.
         do {
             let memory = try await Memory(at: url, config: config)
-            try await memory.save(
+            try await memory.remember(
                 "The user's preferred editor is Helix for WAX_STRESS_TOKEN_1_FIXEDTOKEN."
             )
             try await memory.flush()
@@ -67,13 +67,13 @@ func memorySearchReturnsFullShortTextForSecondaryHitsAfterReopen() async throws 
 
         // Second session: save a near-duplicate with a different durable token, then search.
         let memory = try await Memory(at: url, config: config)
-        try await memory.save(
+        try await memory.remember(
             "The user's preferred editor is Helix for WAX_STRESS_TOKEN_2_FIXEDTOKEN."
         )
 
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "preferred editor Helix",
-            options: .init(topK: 5, mode: .textOnly)
+            options: .init(limit: 5, mode: .textOnly)
         )
         let joined = results.items.map(\.text).joined(separator: "\n")
 
@@ -95,10 +95,10 @@ func memorySearchVectorOnlyWithVectorSearchDisabledThrows() async throws {
             at: url,
             config: .init(enableTextSearch: true, enableVectorSearch: false, requireOnDeviceProviders: false)
         )
-        try await memory.save("Vector-only search must not silently become text.")
+        try await memory.remember("Vector-only search must not silently become text.")
 
         do {
-            _ = try await memory.search("diagnostics", options: .init(mode: .vectorOnly))
+            _ = try await memory.recall("diagnostics", options: .init(mode: .vectorOnly))
             Issue.record("vectorOnly must throw when vector search is disabled")
         } catch let error as WaxError {
             guard case .featureDisabled(let feature) = error else {
@@ -121,10 +121,10 @@ func memorySearchReportsTextFallbackDiagnostics() async throws {
             config: .init(enableTextSearch: true, enableVectorSearch: false, requireOnDeviceProviders: false)
         )
 
-        try await memory.save("Wax diagnostics should report the effective search mode.")
+        try await memory.remember("Wax diagnostics should report the effective search mode.")
 
         // Caller asked for hybrid; the store has no vector lane. Diagnostics must say so.
-        let results = try await memory.search("diagnostics", options: .init(mode: .hybrid()))
+        let results = try await memory.recall("diagnostics", options: .init(mode: .hybrid()))
 
         let diagnostics = try #require(results.diagnostics)
         #expect({
@@ -154,10 +154,10 @@ func memorySearchReportsVectorDiagnosticsWithEmbedder() async throws {
             )
         )
 
-        try await memory.save("Wax vector diagnostics should report the vector lane.")
+        try await memory.remember("Wax vector diagnostics should report the vector lane.")
         try await memory.flush()
 
-        let results = try await memory.search("vector diagnostics", options: .init(mode: .vectorOnly))
+        let results = try await memory.recall("vector diagnostics", options: .init(mode: .vectorOnly))
 
         let diagnostics = try #require(results.diagnostics)
         #expect(diagnostics.requestedMode == .vectorOnly)

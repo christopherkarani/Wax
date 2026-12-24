@@ -46,22 +46,22 @@ func textOnlySearchKeepsTopicMatchAboveNameOnlyTurns() async throws {
             config: .init(enableTextSearch: true, enableVectorSearch: false, requireOnDeviceProviders: false)
         )
         for (index, text) in chatTurns(count: 40).enumerated() {
-            try await memory.save(text, metadata: ["id": "filler-\(index)"])
+            try await memory.remember(text, metadata: ["id": "filler-\(index)"])
         }
         // The only turn about the charity race. It is long enough that its FTS
         // snippet (built around "charity race") leaves out the speaker's name, so
         // rerank signals that read the snippet see no name match here and a name
         // match in every short filler turn.
-        try await memory.save(
+        try await memory.remember(
             "Melanie: Hey Caroline, since we last chatted, I've had a lot of things happening to me. "
                 + "I ran a charity race for mental health last weekend, it was so rewarding.",
             metadata: ["id": "evidence"]
         )
         try await memory.flush()
 
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "When did Melanie run a charity race?",
-            options: .init(topK: 10, mode: .textOnly, inferTimeRange: false)
+            options: .init(limit: 10, mode: .textOnly, inferTimeRange: false)
         )
 
         let ids = results.items.compactMap { $0.metadata["id"] }

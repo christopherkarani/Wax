@@ -11,7 +11,7 @@ when needed.
 
 Steps:
 1. Open Memory.
-2. Save/search as needed.
+2. Remember/recall as needed.
 3. Flush to force pending writes to durable storage.
 4. Close (flushes automatically) when done.
 
@@ -22,7 +22,7 @@ import Wax
 
 let memory = try await Memory(at: <STORE_URL>)
 
-// ... save/search ...
+// ... remember/recall ...
 
 try await memory.flush()   // commit pending WAL + indexes now
 try await memory.close()   // flush + close

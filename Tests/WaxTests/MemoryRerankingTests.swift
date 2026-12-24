@@ -45,7 +45,7 @@ private func withTextStore<T>(
     let memory = try await Memory(at: url, config: config)
     do {
         for (index, text) in documents.enumerated() {
-            try await memory.save(text, metadata: ["doc_id": "d\(index)"])
+            try await memory.remember(text, metadata: ["doc_id": "d\(index)"])
         }
         try await memory.flush()
         let result = try await body(memory)
@@ -57,7 +57,7 @@ private func withTextStore<T>(
     }
 }
 
-private let textOnly = Memory.SearchOptions(topK: 10, mode: .textOnly, inferTimeRange: false)
+private let textOnly = Memory.RecallOptions(limit: 10, mode: .textOnly, inferTimeRange: false)
 
 /// Distinct documents that all match "apple"; the text lane ranks them by BM25.
 private let appleDocuments = [
@@ -74,10 +74,10 @@ private func docIDs(_ results: Memory.Results) -> [String] {
 @Suite struct MemoryRerankingTests {
     @Test func disabledRerankingLeavesResultsUnchanged() async throws {
         let baseline = try await withTextStore(reranking: nil, documents: appleDocuments) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         let disabled = try await withTextStore(reranking: .disabled, documents: appleDocuments) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         #expect(docIDs(baseline).count == appleDocuments.count)
         #expect(docIDs(disabled) == docIDs(baseline))
@@ -88,12 +88,12 @@ private func docIDs(_ results: Memory.Results) -> [String] {
         let reranker = RecordingReranker { $0.contains("zebra") ? 10 : 0 }
         let options = RerankingOptions(candidateCount: 20, fusion: .rerankerOrder)
         let reranked = try await withTextStore(reranking: .custom(reranker, options), documents: appleDocuments) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         #expect(docIDs(reranked).first == "d3")
         // Ties keep the retrieval order, so the other three stay in BM25 order.
         let plain = try await withTextStore(reranking: nil, documents: appleDocuments) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         #expect(Array(docIDs(reranked).dropFirst()) == docIDs(plain).filter { $0 != "d3" })
         let calls = await reranker.calls
@@ -108,7 +108,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
             reranking: .custom(reranker, RerankingOptions(candidateCount: 5, fusion: .rerankerOrder)),
             documents: [long]
         ) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         let documents = await reranker.calls.first?.documents ?? []
         #expect(documents == [long])
@@ -119,10 +119,10 @@ private func docIDs(_ results: Memory.Results) -> [String] {
         let reranker = RecordingReranker { $0.contains("zebra") ? 10 : ($0.contains("tree") ? 5 : 0) }
         let options = RerankingOptions(candidateCount: 2, fusion: .rerankerOrder)
         let plain = try await withTextStore(reranking: nil, documents: appleDocuments) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         let reranked = try await withTextStore(reranking: .custom(reranker, options), documents: appleDocuments) {
-            try await $0.search("apple", options: textOnly)
+            try await $0.recall("apple", options: textOnly)
         }
         let calls = await reranker.calls
         #expect(calls.first?.documents.count == 2)
@@ -135,7 +135,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
         let reranker = RecordingReranker { $0.contains("zebra") ? 10 : 0 }
         let options = RerankingOptions(candidateCount: 10, fusion: .rerankerOrder)
         let results = try await withTextStore(reranking: .custom(reranker, options), documents: appleDocuments) {
-            try await $0.search("apple", options: Memory.SearchOptions(topK: 1, mode: .textOnly, inferTimeRange: false))
+            try await $0.recall("apple", options: Memory.RecallOptions(limit: 1, mode: .textOnly, inferTimeRange: false))
         }
         #expect(docIDs(results) == ["d3"])
         #expect(await reranker.calls.first?.documents.count == appleDocuments.count)
@@ -159,7 +159,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
             reranking: .custom(reranker, .default),
             documents: appleDocuments
         ) {
-            try await $0.search("nonexistentterm", options: textOnly)
+            try await $0.recall("nonexistentterm", options: textOnly)
         }
         #expect(results.items.isEmpty)
         #expect(await reranker.calls.isEmpty)
@@ -168,7 +168,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
     @Test func singleResultIsScoredAndReturned() async throws {
         let reranker = RecordingReranker { _ in 1 }
         let results = try await withTextStore(reranking: .custom(reranker, .default), documents: ["kiwi fruit"]) {
-            try await $0.search("kiwi", options: textOnly)
+            try await $0.recall("kiwi", options: textOnly)
         }
         #expect(docIDs(results) == ["d0"])
     }
@@ -177,7 +177,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
         let reranker = FixedReplyReranker { _ in throw RerankFailure() }
         await #expect(throws: RerankFailure.self) {
             try await withTextStore(reranking: .custom(reranker, .default), documents: appleDocuments) {
-                try await $0.search("apple", options: textOnly)
+                try await $0.recall("apple", options: textOnly)
             }
         }
     }
@@ -186,7 +186,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
         let reranker = FixedReplyReranker { count in Array(repeating: 1, count: count + 1) }
         await #expect(throws: WaxError.self) {
             try await withTextStore(reranking: .custom(reranker, .default), documents: appleDocuments) {
-                try await $0.search("apple", options: textOnly)
+                try await $0.recall("apple", options: textOnly)
             }
         }
     }
@@ -195,7 +195,7 @@ private func docIDs(_ results: Memory.Results) -> [String] {
         let reranker = FixedReplyReranker { count in Array(repeating: .nan, count: count) }
         await #expect(throws: WaxError.self) {
             try await withTextStore(reranking: .custom(reranker, .default), documents: appleDocuments) {
-                try await $0.search("apple", options: textOnly)
+                try await $0.recall("apple", options: textOnly)
             }
         }
     }

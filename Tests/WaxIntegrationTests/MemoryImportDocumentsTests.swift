@@ -55,7 +55,7 @@ private enum Import {
     }
 
     static func hits(_ memory: Memory, _ query: String, mode: Memory.RetrievalMode) async throws -> [Hit] {
-        let results = try await memory.search(query, options: .init(topK: 5, mode: mode))
+        let results = try await memory.recall(query, options: .init(limit: 5, mode: mode))
         return results.items.map { Hit(frameId: $0.frameId, text: $0.text) }
     }
 
@@ -306,7 +306,7 @@ private actor Flag {
         #expect(stats.frameCount == 1)
         #expect(stats.pendingFrames == 0)
         for mode: Memory.RetrievalMode in [.textOnly, .vectorOnly, .hybrid()] {
-            let results = try await memory.search(Import.passage(3), options: .init(topK: 5, mode: mode))
+            let results = try await memory.recall(Import.passage(3), options: .init(limit: 5, mode: mode))
             #expect(results.items.allSatisfy { $0.frameId == storedId }, "mode \(mode)")
         }
         try await memory.close()
@@ -315,7 +315,7 @@ private actor Flag {
         #expect(await reopened.stats().frameCount == 1)
         let ids = try await reopened.importDocuments(documents)
         #expect(ids == (1...UInt64(documents.count)).map { $0 })
-        let hit = try await reopened.search(Import.passage(1_234), options: .init(topK: 1, mode: .vectorOnly))
+        let hit = try await reopened.recall(Import.passage(1_234), options: .init(limit: 1, mode: .vectorOnly))
         #expect(hit.items.first?.frameId == ids[1_234])
         try await reopened.close()
 
@@ -356,9 +356,9 @@ private actor Flag {
         }
 
         // Searches run while the import is open, against the store as it was.
-        let during = try await memory.search(marker, options: .init(topK: 5, mode: .textOnly))
+        let during = try await memory.recall(marker, options: .init(limit: 5, mode: .textOnly))
         #expect(during.items.isEmpty)
-        let seed = try await memory.search("lighthouses", options: .init(topK: 5, mode: .textOnly))
+        let seed = try await memory.recall("lighthouses", options: .init(limit: 5, mode: .textOnly))
         #expect(seed.items.first?.frameId == seedId)
         try await Task.sleep(for: .milliseconds(200))
         #expect(await saveDone.isSet == false, "the save waits for the import")
@@ -372,9 +372,9 @@ private actor Flag {
         #expect(saveId == UInt64(documents.count) + 1, "the save ran after the import")
 
         try await memory.flush()
-        let after = try await memory.search(marker, options: .init(topK: 5, mode: .textOnly))
+        let after = try await memory.recall(marker, options: .init(limit: 5, mode: .textOnly))
         #expect(after.items.count == 5)
-        let harbour = try await memory.search("harbours", options: .init(topK: 1, mode: .textOnly))
+        let harbour = try await memory.recall("harbours", options: .init(limit: 1, mode: .textOnly))
         #expect(harbour.items.first?.frameId == saveId)
         try await memory.close()
     }
@@ -417,7 +417,7 @@ private actor Flag {
         #expect(stats.framesWithoutVectors == 0)
         for index in [0, 1, count / 2, count - 1] {
             for mode: Memory.RetrievalMode in [.vectorOnly, .textOnly] {
-                let results = try await reopened.search(Import.passage(index), options: .init(topK: 1, mode: mode))
+                let results = try await reopened.recall(Import.passage(index), options: .init(limit: 1, mode: mode))
                 #expect(results.items.first?.frameId == ids[index])
                 #expect(results.items.first?.metadata["row"] == String(index))
             }
@@ -468,7 +468,7 @@ func aCancelledImportNeverCommitsFramesWithoutTheirText() async throws {
         let outcome: Result<[UInt64], any Error> = await importTask.result
 
         let frameCount = await memory.stats().frameCount
-        let tail = try await memory.search(marker, options: .init(topK: 200, mode: .textOnly))
+        let tail = try await memory.recall(marker, options: .init(limit: 200, mode: .textOnly))
         switch outcome {
         case .success(let ids):
             #expect(ids.count == documents.count)
@@ -476,7 +476,7 @@ func aCancelledImportNeverCommitsFramesWithoutTheirText() async throws {
         case .failure:
             #expect(frameCount == 1, "a failed import leaves the store as it was")
             #expect(tail.items.isEmpty)
-            let seed = try await memory.search("lighthouses", options: .init(topK: 5, mode: .textOnly))
+            let seed = try await memory.recall("lighthouses", options: .init(limit: 5, mode: .textOnly))
             #expect(seed.items.first?.frameId == seedId)
         }
         try await memory.close()
@@ -489,7 +489,7 @@ func aCancelledImportNeverCommitsFramesWithoutTheirText() async throws {
 func aTextOnlyImportFromACancelledTaskNeverCommitsFramesWithoutTheirText() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: Memory.Config(enableVectorSearch: false))
-        _ = try await memory.save("Seed note about lighthouses.")
+        _ = try await memory.remember("Seed note about lighthouses.")
         try await memory.flush()
 
         let marker = "quokkaferry"
@@ -506,7 +506,7 @@ func aTextOnlyImportFromACancelledTaskNeverCommitsFramesWithoutTheirText() async
         let outcome: Result<[UInt64], any Error> = await importTask.result
 
         let frameCount = await memory.stats().frameCount
-        let hits = try await memory.search(marker, options: .init(topK: 2_000, mode: .textOnly))
+        let hits = try await memory.recall(marker, options: .init(limit: 2_000, mode: .textOnly))
         switch outcome {
         case .success:
             #expect(hits.items.count == count, "every committed frame is text-searchable")

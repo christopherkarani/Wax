@@ -192,7 +192,7 @@ func foundationModelsSessionFactoryBindsFocusedMemoryToolsByDefault() async thro
         let memory = try await Memory(at: url) { config in
             config.enableVectorSearch = false
         }
-        try await memory.save("User prefers dark mode.")
+        try await memory.remember("User prefers dark mode.")
 
         let session = memory.foundationModelsSession(
             instructions: "Be concise."
@@ -209,7 +209,7 @@ func foundationModelsSessionFactoryBindsFocusedMemoryToolsByDefault() async thro
 
         try await session.close()
         // Caller-provided Memory stays open after session.close().
-        try await memory.save("still open after session close")
+        try await memory.remember("still open after session close")
         try await memory.close()
     }
 }
@@ -222,7 +222,7 @@ func foundationModelsSessionToolsOnlyStrategySkipsPromptAugmentation() async thr
         let memory = try await Memory(at: url) { config in
             config.enableVectorSearch = false
         }
-        try await memory.save("User likes Vim keybindings.")
+        try await memory.remember("User likes Vim keybindings.")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.contextStrategy = .tools
@@ -367,7 +367,7 @@ func foundationModelsPreparePromptDetailedReportsRecallCountsAfterSave() async t
 
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("User prefers cerulean-77 as their onboard color code.")
+        try await memory.remember("User prefers cerulean-77 as their onboard color code.")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.persistencePolicy = .none
@@ -402,7 +402,7 @@ func foundationModelsSessionPreparePreservesHybridAlphaFromToolConfig() async th
 
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("User prefers hybrid-alpha probe phrase ZenithKite.")
+        try await memory.remember("User prefers hybrid-alpha probe phrase ZenithKite.")
 
         var toolConfig = WaxMemoryToolConfig.default
         toolConfig.searchAlpha = 0.25
@@ -438,7 +438,7 @@ func foundationModelsInstructionsAppendixSplitsMemoryIntoAppendixNotPrompt() asy
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
         let memoryMarker = "unique-appendix-memory-marker-ORBIT-99"
-        try await memory.save("User mission callsign is \(memoryMarker).")
+        try await memory.remember("User mission callsign is \(memoryMarker).")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.persistencePolicy = .none
@@ -484,7 +484,7 @@ func foundationModelsConfigInjectionStyleMutationAffectsPrepareWithoutReplacingB
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
         let memoryMarker = "unique-live-config-style-marker-NOVA-55"
-        try await memory.save("User mission callsign is \(memoryMarker).")
+        try await memory.remember("User mission callsign is \(memoryMarker).")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.persistencePolicy = .none
@@ -523,7 +523,7 @@ func foundationModelsConfigMemoryBudgetMutationAffectsPrepareWithoutReplacingBui
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
         let longFact = String(repeating: "budget-probe-token-", count: 40) + "END"
-        try await memory.save("User fact: \(longFact)")
+        try await memory.remember("User fact: \(longFact)")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.persistencePolicy = .none
@@ -583,7 +583,7 @@ func foundationModelsResetConversationPreservingMemoryReturnsNewSession() async 
 
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("Durable fact: mission code is ORBIT-42.")
+        try await memory.remember("Durable fact: mission code is ORBIT-42.")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.persistencePolicy = .durableFactsOnly
@@ -610,7 +610,7 @@ func foundationModelsResetConversationPreservingMemoryReturnsNewSession() async 
         )
 
         // durableFactsOnly: prepare alone must not auto-persist the user prompt as a chat turn.
-        let before = try await memory.search(
+        let before = try await memory.recall(
             "Stay brief unique-probe-xyz",
             options: .init(topK: 3, mode: .textOnly)
         )
@@ -677,7 +677,7 @@ func foundationModelsRespondDetailedWhenModelAvailable() async throws {
 
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("User favorite color code is cerulean-77.")
+        try await memory.remember("User favorite color code is cerulean-77.")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.embeddingPolicy = .never
@@ -714,7 +714,7 @@ func foundationModelsStreamResponseAndCollectWhenModelAvailable() async throws {
 
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("User stream marker preference is indigo-stream-42.")
+        try await memory.remember("User stream marker preference is indigo-stream-42.")
 
         var configuration = FoundationModelsMemorySessionConfig.default
         configuration.embeddingPolicy = .never
@@ -761,7 +761,7 @@ func foundationModelsDurableFactsOnlyDoesNotPersistChatTurnsWhenModelAvailable()
         let marker = "unique-chat-turn-marker-u03-\(UUID().uuidString)"
         _ = try await session.respondDetailed(to: marker)
 
-        let hits = try await memory.search(marker, options: .init(topK: 5, mode: .textOnly))
+        let hits = try await memory.recall(marker, options: .init(limit: 5, mode: .textOnly))
         #expect(!hits.items.contains(where: { $0.text.contains(marker) }))
 
         try await session.close()

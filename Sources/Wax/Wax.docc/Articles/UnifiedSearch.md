@@ -4,7 +4,7 @@ Understand how Wax fuses BM25, vector, structured-memory, and timeline results.
 
 ## Overview
 
-Wax's unified search pipeline is a package-only implementation detail, not public API. Public callers should use ``Memory/search(_:options:)`` and configure behavior through ``Memory/SearchOptions``.
+Wax's unified search pipeline is a package-only implementation detail, not public API. Public callers should use ``Memory/recall(_:options:)`` and configure behavior through ``Memory/RecallOptions``.
 
 Internally, the pipeline runs multiple retrieval lanes and combines their candidates with reciprocal rank fusion (RRF). This hybrid approach combines exact keyword matches with semantic and temporal recall while keeping the user-facing API focused on memory ingestion and recall.
 
@@ -71,7 +71,7 @@ Classification is fully offline. It does not call network services or external m
 Use ``Memory`` for supported retrieval:
 
 ```swift
-let results = try await memory.search("quarterly roadmap")
+let results = try await memory.recall("quarterly roadmap")
 for item in results.items {
     print(item.text)
 }
