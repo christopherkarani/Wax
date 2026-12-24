@@ -57,12 +57,26 @@ private extension AgentBrokerValue {
     }
 }
 
+/// Adds the caller's directory to a write that names no project, so the memory is stamped
+/// with the project that `wax-cli recall` searches from the same directory. A session has
+/// its own project.
+func withCallerDirectory(
+    _ arguments: [String: AgentBrokerValue],
+    cwd: String = FileManager.default.currentDirectoryPath
+) -> [String: AgentBrokerValue] {
+    guard ["cwd", "project", "repo", "session_id"].allSatisfy({ arguments[$0] == nil }) else { return arguments }
+    var arguments = arguments
+    arguments["cwd"] = .string(cwd)
+    return arguments
+}
+
 private func runBrokerForwardedCommand(
     _ command: String,
     store: VectorStoreOptions,
     forwarded: BrokerForwardOptions,
     baseArguments: [String: AgentBrokerValue] = [:],
-    keepBrokerAlive: Bool = false
+    keepBrokerAlive: Bool = false,
+    stampsProject: Bool = false
 ) async throws {
     guard !store.directStore else {
         throw CLIError("--direct-store is not supported for broker parity commands")
@@ -71,6 +85,7 @@ private func runBrokerForwardedCommand(
     for (key, value) in baseArguments {
         arguments[key] = value
     }
+    if stampsProject { arguments = withCallerDirectory(arguments) }
     let response = try await AgentBrokerCLI.perform(
         command: command,
         arguments: arguments,
@@ -125,7 +140,8 @@ struct MemoryAppendCommand: AsyncParsableCommand {
             store: store,
             forwarded: forwarded,
             baseArguments: ["content": .string(content)],
-            keepBrokerAlive: values["session_id"] != nil
+            keepBrokerAlive: values["session_id"] != nil,
+            stampsProject: true
         )
     }
 }
@@ -187,7 +203,7 @@ struct KnowledgeCaptureCommand: AsyncParsableCommand {
     @OptionGroup var forwarded: BrokerForwardOptions
     @Argument var content: String
     func runAsync() async throws {
-        try await runBrokerForwardedCommand("knowledge_capture", store: store, forwarded: forwarded, baseArguments: ["content": .string(content)])
+        try await runBrokerForwardedCommand("knowledge_capture", store: store, forwarded: forwarded, baseArguments: ["content": .string(content)], stampsProject: true)
     }
 }
 

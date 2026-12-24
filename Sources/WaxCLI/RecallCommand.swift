@@ -50,6 +50,8 @@ struct RecallCommand: AsyncParsableCommand {
             "query": .string(query),
             "limit": .from(limit),
             "cwd": .string(cwd),
+            // The compact reply leaves out the kind, frame and token count printed below.
+            "verbosity": .string("verbose"),
         ]
         if let scope = nonEmpty(scope) { arguments["scope"] = .string(scope.lowercased()) }
         if let project = nonEmpty(project) { arguments["project"] = .string(project) }

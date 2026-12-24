@@ -30,6 +30,21 @@ struct RememberCommand: AsyncParsableCommand {
     )
     var metadata: [(String, String)] = []
 
+    /// Arguments for the broker `remember` command. The broker stamps a memory with the
+    /// project of `cwd`, and `recall` searches that project by default: a memory saved
+    /// without `cwd` is not found by a recall from the same directory.
+    static func brokerArguments(
+        content: String,
+        metadata: [String: String],
+        cwd: String
+    ) -> [String: AgentBrokerValue] {
+        [
+            "content": .string(content),
+            "metadata": .object(metadata.mapValues(AgentBrokerValue.string)),
+            "cwd": .string(cwd),
+        ]
+    }
+
     func runAsync() async throws {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -44,10 +59,11 @@ struct RememberCommand: AsyncParsableCommand {
         if AgentBrokerPolicy.shouldUseBroker(store: store) {
             let response = try await AgentBrokerCLI.perform(
                 command: "remember",
-                arguments: [
-                    "content": .string(trimmed),
-                    "metadata": .object(meta.mapValues(AgentBrokerValue.string)),
-                ],
+                arguments: Self.brokerArguments(
+                    content: trimmed,
+                    metadata: meta,
+                    cwd: FileManager.default.currentDirectoryPath
+                ),
                 storePath: store.storePath,
                 embedderChoice: store.embedder.rawValue,
                 noEmbedder: store.noEmbedder,
