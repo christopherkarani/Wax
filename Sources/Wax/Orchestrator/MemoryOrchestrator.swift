@@ -23,8 +23,8 @@ package actor MemoryOrchestrator {
     /// Internal only because of the file split.
     static let contentHashMetadataKey = "wax.content.hash"
 
-    let wax: Wax
-    let config: OrchestratorConfig
+    package nonisolated let wax: Wax
+    package nonisolated let config: OrchestratorConfig
     /// Set for `.automatic` embedding: when the built-in provider cannot load, saves write
     /// text-only (as while it loads) instead of throwing ``WaxError/missingEmbedder``.
     /// Internal only because of the file split; immutable after init.

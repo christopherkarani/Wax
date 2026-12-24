@@ -3,6 +3,7 @@ import Foundation
 import MCP
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxCore
 @testable import wax_mcp
 

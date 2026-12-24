@@ -4,6 +4,7 @@ import Testing
 import MCP
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 // MARK: - First-call hybrid wait + loud downgrade
 
@@ -419,11 +420,11 @@ func recallAndSearchDoNotRepeatEmbedderWaitInsideSerializedHandler() throws {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Retrieval.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Retrieval.swift"),
         encoding: .utf8
     )
     let serviceSource = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService.swift"),
         encoding: .utf8
     )
     let recallStart = try #require(source.range(of: "func recall(_ command: BrokerCommand.Recall)"))
@@ -445,7 +446,7 @@ func agentBrokerClientStartsDaemonWithoutSkipPrewarmWhenEmbedderConfigured() thr
         .deletingLastPathComponent()
         .deletingLastPathComponent()
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerClient.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerClient.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "private static func startBrokerIfNeeded("))
@@ -557,7 +558,7 @@ func prewarmEmbedderSourceBackfillsAfterSearchWhenEmbedderConfigured() throws {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Retrieval.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Retrieval.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "package func prewarmEmbedder() async {"))

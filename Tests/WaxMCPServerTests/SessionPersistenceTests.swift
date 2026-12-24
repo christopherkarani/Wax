@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxCore
 @testable import wax_mcp
 
@@ -53,7 +54,7 @@ func brokerSessionStartAppendsStartedEventBeforeSavingManifest() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/VirtualSessionStore.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/VirtualSessionStore.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "private func mintNewSession("))
@@ -73,7 +74,7 @@ func brokerSessionResumeAppendsResumedEventBeforeSavingLease() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/VirtualSessionStore.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/VirtualSessionStore.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "package func resume("))
@@ -93,7 +94,7 @@ func brokerSessionEndKeepsActiveSessionUntilPersistenceSucceeds() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/VirtualSessionStore.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/VirtualSessionStore.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "private func endSerialized("))
@@ -126,7 +127,7 @@ func brokerRememberAppendsSessionEventBeforeFlushingMemory() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Remember.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Remember.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "func completeRemember("))
@@ -147,7 +148,7 @@ func brokerHandoffRecordsEventBeforeCommittingHandoffFrame() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+HandoffExport.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+HandoffExport.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "func handoff(_ command: BrokerCommand.Handoff)"))
@@ -168,7 +169,7 @@ func brokerHandoffAppendsEventBeforeSavingHandoffManifest() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Support.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Support.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "func recordHandoff(sessionID: UUID, content: String)"))
@@ -188,7 +189,7 @@ func brokerKnowledgeCaptureStagesMemoryBeforeGraphWrites() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Knowledge.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Knowledge.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "func knowledgeCapture(_ command: BrokerCommand.KnowledgeCapture)"))
@@ -209,7 +210,7 @@ func brokerKnowledgeCaptureStagesMemoryBeforeGraphWrites() throws {
 
     // Before the split this window also spanned currentSessionDiskStats(), now in +Stats.
     let statsSource = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Stats.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Stats.swift"),
         encoding: .utf8
     )
     let diskStart = try #require(statsSource.range(of: "private func currentSessionDiskStats() -> SessionDiskStats"))
@@ -225,7 +226,7 @@ func brokerDreamProjectionAwaitsOpenedSessionStoreClose() throws {
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/Wax/Broker/AgentBrokerService+Markdown+Export.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxBroker/AgentBrokerService+Markdown+Export.swift"),
         encoding: .utf8
     )
     let start = try #require(source.range(of: "func dreamProjectionLines(sessionID filterSessionID: UUID?, project: String? = nil) async throws -> [String]"))

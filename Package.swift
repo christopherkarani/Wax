@@ -291,10 +291,20 @@ let package = Package(
                 .define("MiniLMReranker", .when(traits: ["MiniLMReranker"])),
             ]
         ),
+        // The process that owns a store and serves it to agents. Only wax-mcp and wax-cli use it.
+        .target(
+            name: "WaxBroker",
+            dependencies: [
+                "Wax",
+                "WaxCore",
+                "WaxVectorSearch",
+            ]
+        ),
         .executableTarget(
             name: "wax-mcp",
             dependencies: [
                 "Wax",
+                "WaxBroker",
                 "WaxCore",
                 "WaxVectorSearch",
                 .product(
@@ -342,6 +352,7 @@ let package = Package(
             name: "wax-cli",
             dependencies: [
                 "Wax",
+                "WaxBroker",
                 "WaxCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .target(name: "WaxVectorSearchMiniLM",
@@ -396,6 +407,7 @@ let package = Package(
             name: "WaxIntegrationTests",
             dependencies: [
                 "Wax",
+                "WaxBroker",
                 "WaxTestSupport",
                 "WaxVectorSearchMiniLM",
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -441,6 +453,7 @@ let package = Package(
             name: "wax-mcpTests",
             dependencies: [
                 "Wax",
+                "WaxBroker",
                 "WaxTestSupport",
                 .target(
                     name: "wax-mcp",
@@ -477,6 +490,7 @@ let package = Package(
             name: "waxTests",
             dependencies: [
                 "Wax",
+                "WaxBroker",
                 "WaxTestSupport",
             ],
             path: "Tests/WaxTests",
@@ -489,6 +503,7 @@ let package = Package(
             name: "WaxCLITests",
             dependencies: [
                 "Wax",
+                "WaxBroker",
                 "WaxCore",
                 "wax-cli",
             ],

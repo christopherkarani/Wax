@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxCore
 
 private func mode(of url: URL) throws -> Int {

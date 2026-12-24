@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 import WaxCore
 
 /// `forget` and `remember(supersedes:)`: an agent retires a durable memory it

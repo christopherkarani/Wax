@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import Wax
+import WaxBroker
 import WaxCore
 import WaxVectorSearch
 

@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 struct BrokerForwardOptions: ParsableArguments {
     @Option(name: .customLong("arg"), help: "Broker argument as key=value. Repeatable.")

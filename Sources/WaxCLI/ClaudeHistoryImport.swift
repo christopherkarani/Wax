@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 /// One Claude Code session read back from its transcript (`~/.claude/projects/<dir>/<session>.jsonl`).
 ///

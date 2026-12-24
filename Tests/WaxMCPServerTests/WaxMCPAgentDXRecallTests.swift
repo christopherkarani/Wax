@@ -4,6 +4,7 @@ import MCP
 import Testing
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 private func withAgentDXRecallBroker<T>(
     _ body: (AgentBrokerService, URL) async throws -> T

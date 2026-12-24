@@ -1,6 +1,7 @@
 #if MCPServer
 import MCP
 import Wax
+import WaxBroker
 
 /// Host tool listing derived from `BrokerCommandCatalog`.
 ///

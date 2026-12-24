@@ -1,7 +1,7 @@
 import Foundation
 import Dispatch
 import Testing
-import WaxCore
+@testable import WaxBroker
 @testable import Wax
 @testable import WaxCore
 @testable import wax_cli
