@@ -24,6 +24,8 @@ swift_tools_version="$(sed -nE 's#^// swift-tools-version: ([0-9]+\.[0-9]+).*#\1
 # builds the released tarball, which can trail HEAD by one tools version until
 # the next release, so either minimum is accepted. When a release ships source
 # with the newer tools version, raise the formula to that minimum with it.
+# The formula itself asks for Xcode 26.2: it builds with the MCPServer trait, and
+# the MCP Swift SDK 1.0 needs Swift 6.2.3.
 case "$swift_tools_version" in
   6.1) accepted_xcode_minimums=("16.3") ;;
   6.2) accepted_xcode_minimums=("26.0" "16.3") ;;

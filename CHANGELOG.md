@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The MCP server now runs on version 1.0 of the official MCP Swift SDK (was 0.12.1). Tools, results and connection behavior are the same for existing clients. Clients that prefer the 2026-07-28 protocol fall back to `initialize`, which Wax needs to tie a connection to its session. A text argument that looks like a `data:` URL is now stored as sent; the old SDK rewrote it.
+- Behavior change: Wax now needs iOS 18 or macOS 15 (was iOS 17 / macOS 14), the minimums of the new SDK. Apps that use only the `Wax` library still don't download the SDK.
+- Behavior change: building the MCP server from source needs Swift 6.2.3 (Xcode 26.2) or later. The library still builds with Swift 6.2.
+
 ## 0.1.55 (2026-12-23)
 
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.

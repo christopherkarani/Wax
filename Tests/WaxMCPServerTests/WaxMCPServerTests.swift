@@ -7158,7 +7158,7 @@ func brokerSessionResumeCorruptUUIDDoesNotReportMissing() async throws {
 
 private func firstText(in result: CallTool.Result) -> String {
     for content in result.content {
-        if case .text(text: let text, annotations: _, _meta: _) = content {
+        if case .text(let text, _, _) = content {
             return text
         }
     }
@@ -7183,7 +7183,7 @@ private func parseJSONText(in result: CallTool.Result) throws -> [String: Any] {
     }
     for content in result.content {
         if case .resource(let resource, _, _) = content,
-           let resourceText = resource.text,
+           case .text(let resourceText) = resource.body,
            let dict = decodeJSONObject(resourceText) {
             return dict
         }
@@ -7211,7 +7211,7 @@ private func parseJSONResource(in result: CallTool.Result, uriSuffix: String) th
     for content in result.content {
         if case .resource(let resource, _, _) = content,
            resource.uri.hasSuffix(uriSuffix),
-           let text = resource.text,
+           case .text(let text) = resource.body,
            let data = text.data(using: .utf8) {
             let object = try JSONSerialization.jsonObject(with: data)
             guard let dict = object as? [String: Any] else {
@@ -8239,6 +8239,45 @@ struct WaxMCPProcessTests {
         #expect(content[0]["type"] as? String == "text")
         #expect(result["structuredContent"] == nil)
         _ = try parseToolTextJSON(fromResponseLine: response)
+    }
+
+    /// A client that prefers the 2026-07-28 protocol asks `server/discover`
+    /// first. The refusal must name the revisions Wax serves, so the client
+    /// can fall back to `initialize` on the same connection.
+    @Test(.timeLimit(.minutes(1)))
+    func statelessClientIsToldToFallBackToInitialize() async throws {
+        let harness = try MCPServerProcessHarness()
+        try harness.start()
+        defer { harness.terminateIfNeeded() }
+
+        try harness.sendJSONLine([
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": [
+                "_meta": [
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": ["name": "wax-mcp-stateless-client", "version": "1.0"],
+                    "io.modelcontextprotocol/clientCapabilities": [String: Any](),
+                ] as [String: Any],
+            ],
+        ])
+        let refusal = try await harness.waitForResponseLine(id: 1, timeout: 15)
+        let envelope = try #require(
+            try JSONSerialization.jsonObject(with: Data(refusal.utf8)) as? [String: Any]
+        )
+        let error = try #require(envelope["error"] as? [String: Any], "\(refusal)")
+        #expect(error["code"] as? Int == -32022)
+        let supported = try #require((error["data"] as? [String: Any])?["supported"] as? [String])
+        #expect(Set(supported) == Set(Version.handshake))
+
+        let session = try await harness.bootstrap(
+            clientName: "wax-mcp-stateless-client",
+            initializeID: 2,
+            includeToolsList: true,
+            toolsListID: 3
+        )
+        #expect(try toolNamesListedInMCPResponse(#require(session.toolsList)).contains("remember"))
     }
 
     @Test(.timeLimit(.minutes(1)))

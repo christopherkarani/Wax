@@ -25,7 +25,7 @@ BUILD_SCRIPT="$ROOT/Resources/scripts/build-waxmcp-binaries.sh"
 
 # Platform definitions: "PLATFORM TRIPLE"
 PLATFORMS=(
-  "darwin-arm64 arm64-apple-macosx14.0"
+  "darwin-arm64 arm64-apple-macosx15.0"
 )
 
 VERSION_ARG=""

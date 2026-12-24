@@ -71,12 +71,12 @@ struct MCPMemoryViewer: Sendable {
         guard request.method.uppercased() == "POST" else {
             return Self.methodNotAllowed(allow: "POST")
         }
-        guard Self.isJSONContentType(request.header(HTTPHeaderName.contentType)) else {
+        guard Self.isJSONContentType(request.value(forHeader: HTTPHeaderName.contentType)) else {
             return .error(statusCode: 415, .invalidRequest("Content-Type must be application/json"))
         }
         guard Self.isSameOrigin(
-            originHeader: request.header(HTTPHeaderName.origin),
-            hostHeader: request.header(HTTPHeaderName.host)
+            originHeader: request.value(forHeader: HTTPHeaderName.origin),
+            hostHeader: request.value(forHeader: HTTPHeaderName.host)
         ) else {
             return .error(statusCode: 403, .invalidRequest("Forbidden: cross-origin viewer request"))
         }
@@ -149,7 +149,7 @@ struct MCPMemoryViewer: Sendable {
         .error(
             statusCode: 405,
             .invalidRequest("Method Not Allowed"),
-            extraHeaders: [HTTPHeaderName.allow: allow]
+            headers: [HTTPHeaderName.allow: allow]
         )
     }
 

@@ -205,7 +205,7 @@ func sessionCapPrefersIdleSessionsOverOpenStreams() async throws {
         await app.handleHTTPRequest(try initializeRequest()).headers[HTTPHeaderName.sessionID]
     )
     let stream = await app.handleHTTPRequest(openStreamRequest(sessionID: streaming))
-    guard case .stream = stream else {
+    guard case .stream = stream.body else {
         Issue.record("GET did not open an SSE stream: \(stream.statusCode)")
         return
     }

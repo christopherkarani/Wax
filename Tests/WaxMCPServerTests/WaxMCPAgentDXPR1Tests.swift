@@ -615,7 +615,7 @@ private func parseDXJSON(in result: CallTool.Result) throws -> [String: Any] {
 
 private func dxFirstText(in result: CallTool.Result) -> String {
     for content in result.content {
-        if case .text(text: let text, annotations: _, _meta: _) = content {
+        if case .text(let text, _, _) = content {
             return text
         }
     }

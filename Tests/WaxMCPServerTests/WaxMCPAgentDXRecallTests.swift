@@ -90,7 +90,7 @@ private func containsContentHash(_ value: AgentBrokerValue) -> Bool {
 private func jsonObject(from result: CallTool.Result) throws -> [String: Any] {
     var text = ""
     for content in result.content {
-        if case .text(text: let value, annotations: _, _meta: _) = content {
+        if case .text(let value, _, _) = content {
             text = value
             break
         }

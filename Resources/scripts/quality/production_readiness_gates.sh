@@ -278,13 +278,14 @@ assert_full_pass_rate() {
 }
 
 require_swiftpm_traits() {
-  # Package.swift is swift-tools-version 6.2; an older compiler would fail later
-  # with a less obvious manifest error.
+  # Package.swift is swift-tools-version 6.2, but the gates build the MCPServer
+  # trait, whose MCP Swift SDK is 6.2.3; an older compiler would fail later with
+  # a less obvious manifest error.
   local swift_version
-  swift_version="$(swift --version 2>&1 | sed -nE 's/.*Swift version ([0-9]+\.[0-9]+).*/\1/p' | head -n 1)"
+  swift_version="$(swift --version 2>&1 | sed -nE 's/.*Swift version ([0-9]+(\.[0-9]+)+).*/\1/p' | head -n 1)"
   if [[ -n "$swift_version" ]] \
-     && [[ "$(printf '%s\n' "6.2" "$swift_version" | sort -V | head -n 1)" != "6.2" ]]; then
-    echo "FAIL: Swift $swift_version is too old; this package needs Swift 6.2+." >&2
+     && [[ "$(printf '%s\n' "6.2.3" "$swift_version" | sort -V | head -n 1)" != "6.2.3" ]]; then
+    echo "FAIL: Swift $swift_version is too old; the gates need Swift 6.2.3+." >&2
     return 1
   fi
   if ! swift test --help | grep -q -- "--traits <traits>"; then

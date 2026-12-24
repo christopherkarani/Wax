@@ -115,14 +115,14 @@ enum WaxMCPTools {
             configuration: brokerConfiguration,
             includeProcessDirectory: transport.includesProcessDirectory
         )
-        _ = await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             ListTools.Result(
                 tools: ToolSchemas.tools(structuredMemoryEnabled: structuredMemoryEnabled),
                 nextCursor: nil
             )
         }
 
-        _ = await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await handleCall(
                 params: params,
                 brokerConfiguration: brokerConfiguration,
@@ -138,10 +138,10 @@ enum WaxMCPTools {
         // refresh runs detached so the receive loop can deliver the reply.
         if let connectionKey {
             let key = connectionKey
-            _ = await server.onNotification(InitializedNotification.self) { _ in
+            await server.addNotificationHandler(for: InitializedNotification.self) { _ in
                 Task { await MCPRootsRefresher.refresh(connectionKey: key, hint: sessionHint) }
             }
-            _ = await server.onNotification(RootsListChangedNotification.self) { _ in
+            await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
                 Task { await MCPRootsRefresher.refresh(connectionKey: key, hint: sessionHint) }
             }
         }
@@ -1033,7 +1033,7 @@ extension WaxMCPTools {
             let json = encodeJSON(compactPayload) ?? "{}"
             return CallTool.Result(
                 content: [
-                    .text(text: json, annotations: nil, _meta: nil),
+                    .text(json),
                 ],
                 structuredContent: Optional.some(compactPayload),
                 isError: false
@@ -1075,7 +1075,7 @@ private extension WaxMCPTools {
         let json = encodeJSON(value) ?? "{}"
         return CallTool.Result(
             content: [
-                .text(text: json, annotations: nil, _meta: nil),
+                .text(json),
             ],
             isError: false
         )
@@ -1097,8 +1097,8 @@ private extension WaxMCPTools {
         let json = encodeJSON(.object(payload)) ?? "{}"
         return CallTool.Result(
             content: [
-                .text(text: json, annotations: nil, _meta: nil),
-                .resource(resource: .text(json, uri: "wax://errors/\(code)", mimeType: "application/json")),
+                .text(json),
+                .resource(.text(json, uri: "wax://errors/\(code)", mimeType: "application/json")),
             ],
             isError: true
         )
@@ -1112,8 +1112,8 @@ private extension WaxMCPTools {
         let json = encodeJSON(payload) ?? "{}"
         return CallTool.Result(
             content: [
-                .text(text: json, annotations: nil, _meta: nil),
-                .resource(resource: .text(json, uri: "wax://errors/\(code)", mimeType: "application/json")),
+                .text(json),
+                .resource(.text(json, uri: "wax://errors/\(code)", mimeType: "application/json")),
             ],
             isError: true
         )
@@ -1142,8 +1142,6 @@ private extension WaxMCPTools {
             return value.isFinite ? value : NSNull()
         case .string(let value):
             return value
-        case .data(_, let data):
-            return data.base64EncodedString()
         case .array(let values):
             return values.map(toJSONObject)
         case .object(let values):
