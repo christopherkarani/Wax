@@ -18,6 +18,12 @@ enum DocumentationPaths {
     static var doccArticles: URL {
         repoRoot.appendingPathComponent("Sources/Wax/Wax.docc/Articles")
     }
+
+    /// The Wax version an install snippet pins. Snippets name a published version, so while a
+    /// release is being prepared they trail `WaxReleaseInfo.version`.
+    static func pinnedWaxVersion(in text: String) -> String? {
+        text.firstMatch(of: /Wax\.git", from: "([0-9]+\.[0-9]+\.[0-9]+)"/).map { String($0.output.1) }
+    }
 }
 
 @Test
@@ -65,7 +71,6 @@ func websiteGettingStartedUsesPublicMemoryQuickStart() throws {
     #expect(text.contains("try await memory.search("))
     #expect(text.contains("URL.documentsDirectory"))
     #expect(text.contains("https://github.com/christopherkarani/Wax.git"))
-    #expect(text.contains("from: \"\(WaxReleaseInfo.version)\""))
     #expect(!text.contains("branch: \"main\""))
     #expect(!text.contains("MemoryOrchestrator"))
     #expect(!text.contains("remember("))
