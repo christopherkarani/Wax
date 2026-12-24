@@ -376,4 +376,20 @@ extension AgentBrokerService {
         urls.append(contentsOf: sessionStores.sorted { $0.path < $1.path })
         return urls
     }
+
+    /// Closes stores from older versions to other accounts. A store this account doesn't own
+    /// can't be changed, which is no reason not to serve it.
+    static func makePrivate(_ stores: [URL]) {
+        for store in stores {
+            do {
+                try StoreFilePermissions.tightenFormerDefault(at: store)
+            } catch {
+                WaxDiagnostics.logSwallowed(
+                    error,
+                    context: "broker store permissions",
+                    fallback: "keep the store readable by other accounts"
+                )
+            }
+        }
+    }
 }

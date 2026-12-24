@@ -82,6 +82,13 @@ package actor AgentBrokerService {
         let corpusFileName = ".corpus-\(Self.stableHash(longTermStoreURL.path)).wax"
         self.corpusStoreURL = sessionRootURL.deletingLastPathComponent().appendingPathComponent(corpusFileName)
 
+        let servedStores = Self.servedStoreURLs(
+            longTermStoreURL: longTermStoreURL,
+            corpusStoreURL: corpusStoreURL,
+            sessionRootURL: sessionRootURL
+        )
+        Self.makePrivate(servedStores)
+
         if requireVector, noEmbedder {
             throw BrokerStartupError("Vector search required but --no-embedder was set.")
         }
@@ -91,11 +98,7 @@ package actor AgentBrokerService {
             embedderChoice
         } else {
             HostNewStoreEmbedder.provider(
-                servedStores: Self.servedStoreURLs(
-                    longTermStoreURL: longTermStoreURL,
-                    corpusStoreURL: corpusStoreURL,
-                    sessionRootURL: sessionRootURL
-                )
+                servedStores: servedStores
             ).commandLineChoice
         }
         self.embedderChoice = resolvedChoice
