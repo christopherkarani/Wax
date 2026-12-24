@@ -125,10 +125,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. Guarda una memoria
-try await memory.save("El usuario está construyendo un rastreador de hábitos en SwiftUI.")
+try await memory.remember("El usuario está construyendo un rastreador de hábitos en SwiftUI.")
 
 // 3. Busca con recuperación híbrida (texto + vector)
-let results = try await memory.search("¿Qué está construyendo el usuario?")
+let results = try await memory.recall("¿Qué está construyendo el usuario?")
 
 if let best = results.items.first {
     print("Encontrado: \(best.text)")
@@ -155,8 +155,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("El usuario está construyendo un rastreador de hábitos en SwiftUI.")
-                    let context = try await memory.search("¿Qué está construyendo el usuario?")
+                    try await memory.remember("El usuario está construyendo un rastreador de hábitos en SwiftUI.")
+                    let context = try await memory.recall("¿Qué está construyendo el usuario?")
 
                     result = context.items.first?.text ?? "Nada encontrado"
                     try await memory.close()
@@ -182,9 +182,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("El usuario está construyendo un rastreador de hábitos en SwiftUI.")
+        try await memory.remember("El usuario está construyendo un rastreador de hábitos en SwiftUI.")
 
-        let results = try await memory.search("¿Qué está construyendo el usuario?")
+        let results = try await memory.recall("¿Qué está construyendo el usuario?")
         if let best = results.items.first {
             print("Encontrado: \(best.text)")
         }

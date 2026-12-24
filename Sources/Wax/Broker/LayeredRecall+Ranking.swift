@@ -639,7 +639,7 @@ extension LayeredRecall {
         return ScopeDropped(
             count: louder.count,
             top: Array(top),
-            hint: "retry explicitly with scope=global"
+            hint: RecallPresent.foreignMatchHint
         )
     }
 }

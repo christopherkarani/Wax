@@ -533,3 +533,183 @@ struct BrokerForgetSupersededTests {
         }
     }
 }
+
+private func correct(
+    _ service: AgentBrokerService,
+    _ memoryID: String,
+    to content: String,
+    cwd: String? = nil
+) async -> AgentBrokerResponse {
+    var arguments: [String: AgentBrokerValue] = ["memory_id": .string(memoryID), "content": .string(content)]
+    if let cwd { arguments["cwd"] = .string(cwd) }
+    return await service.handle(.init(command: "correct", arguments: arguments))
+}
+
+struct BrokerCorrectTests {
+    @Test
+    func correctReplacesTheTextAndKeepsWhatTheMemoryIs() async throws {
+        let project = "wax-correct"
+        try await withForgetBroker { service in
+            var arguments = rememberArguments("The API listens on port 8080.", project: project, memoryType: "note")
+            arguments["files"] = .array([.string("Sources/API.swift")])
+            arguments["reviewed"] = .bool(true)
+            let saved = await service.handle(.init(command: "remember", arguments: arguments))
+            let oldID = try memoryID(try #require(saved.payload?.objectValue))
+
+            // From another project's checkout: the memory must not move there.
+            let response = await correct(
+                service, oldID, to: "The API listens on port 9090.", cwd: FileManager.default.currentDirectoryPath
+            )
+            #expect(response.ok == true, "correct failed: \(response.error ?? "nil")")
+            let payload = try #require(response.payload?.objectValue)
+            #expect(payload["superseded"] == .string(oldID))
+            #expect(try memoryID(payload) != oldID)
+
+            let texts = try await recallTexts(service, query: "API port", project: project)
+            #expect(texts == ["The API listens on port 9090."])
+
+            let newFrame = try frameID(payload)
+            let meta = try await service.longTermMemory.wax.frameMetaIncludingPending(frameId: newFrame)
+            let entries = try #require(meta.metadata?.entries)
+            #expect(entries[MemoryMetadataKeys.type] == "note")
+            #expect(entries[MemoryMetadataKeys.durability] == "durable")
+            #expect(entries[MemoryMetadataKeys.project] == project)
+            #expect(entries[MemoryMetadataKeys.files] == "Sources/API.swift")
+            #expect(entries[MemoryMetadataKeys.gitSHA] == nil)
+            // Nobody has reviewed the new words.
+            #expect(entries[MemoryMetadataKeys.reviewed] == "false")
+        }
+    }
+
+    @Test
+    func correctLeavesAMemoryWithoutAProjectUnscoped() async throws {
+        try await withForgetBroker { service in
+            let saved = await service.handle(.init(command: "remember", arguments: ["content": .string("Sam likes tea")]))
+            let id = try memoryID(try #require(saved.payload?.objectValue))
+            let response = await correct(service, id, to: "Sam likes coffee", cwd: FileManager.default.currentDirectoryPath)
+            let payload = try #require(response.payload?.objectValue)
+            let meta = try await service.longTermMemory.wax.frameMetaIncludingPending(frameId: try frameID(payload))
+            #expect(meta.metadata?.entries[MemoryMetadataKeys.project] == nil)
+        }
+    }
+
+    @Test
+    func correctRefusesLockedForgottenAndUnknownMemories() async throws {
+        try await withForgetBroker { service in
+            let locked = try await rememberDurable(service, "Never push to main.", project: "p", locked: true)
+            let gone = try await rememberDurable(service, "Lunch is at noon.", project: "p")
+            _ = await forget(service, try memoryID(gone))
+            let before = await service.longTermMemory.runtimeStats().frameCount
+            for (id, reason) in [
+                (try memoryID(locked), "locked"),
+                (try memoryID(gone), "already retired"),
+                ("durable:424242", "No durable memory found"),
+            ] {
+                let response = await correct(service, id, to: "Something else.")
+                #expect(response.ok == false)
+                #expect(response.error?.contains(reason) == true, "\(response.error ?? "nil")")
+            }
+            #expect(await service.longTermMemory.runtimeStats().frameCount == before)
+        }
+    }
+
+    @Test
+    func correctNeedsText() {
+        #expect(throws: BrokerValidationError.self) {
+            _ = try BrokerCommand.decode(
+                command: "correct", arguments: ["memory_id": .string("durable:1"), "content": .string("  ")]
+            )
+        }
+    }
+}
+
+/// The UUID that `Memory.remember` returns works wherever the broker takes a `memory_id`.
+struct BrokerPortableMemoryIDTests {
+    private func portableID(_ service: AgentBrokerService, _ memoryID: String) async throws -> String {
+        let response = await service.handle(.init(command: "memory_get", arguments: ["memory_id": .string(memoryID)]))
+        return try #require(response.payload?.objectValue?["portable_id"]?.stringValue)
+    }
+
+    @Test
+    func aMemorySavedFromSwiftIsReadCorrectedAndForgottenByItsID() async throws {
+        try await withForgetBroker { service in
+            let id = MemoryID().description
+            _ = try await service.longTermMemory.remember("Sam lives in Oslo", metadata: [MemoryID.metadataKey: id])
+            try await service.longTermMemory.flush()
+            let read = await service.handle(.init(command: "memory_get", arguments: ["memory_id": .string(id)]))
+            #expect(read.payload?.objectValue?["text"] == .string("Sam lives in Oslo"))
+            #expect(read.payload?.objectValue?["portable_id"] == .string(id))
+
+            let corrected = await correct(service, id.uppercased(), to: "Sam lives in Bergen")
+            #expect(corrected.ok == true, "\(corrected.error ?? "nil")")
+            let newID = try await portableID(service, try memoryID(try #require(corrected.payload?.objectValue)))
+            #expect(newID != id)
+            #expect(await forget(service, newID).ok == true)
+        }
+    }
+
+    @Test
+    func recallReadsPortableIDsAndReportsUnknownOnes() async throws {
+        try await withForgetBroker { service in
+            let saved = try await rememberDurable(service, "Release on Monday.", project: "p")
+            let known = try await portableID(service, try memoryID(saved))
+            let unknown = MemoryID().description
+            let response = await service.handle(.init(
+                command: "recall", arguments: ["ids": .array([.string(known), .string(unknown)])]
+            ))
+            let payload = try #require(response.payload?.objectValue)
+            #expect(payload["result_count"] == .int(1))
+            #expect(payload["missing"] == .array([.string(unknown)]))
+            #expect(await forget(service, unknown).error?.contains("No durable memory found") == true)
+        }
+    }
+}
+
+struct BrokerSearchMemoryIDTests {
+    /// Session and long-term stores both number frames from zero, so a search over both must
+    /// say which store each hit is from.
+    @Test
+    func searchNamesTheMemoryBehindEachHit() async throws {
+        try await withForgetBroker { service in
+            let session = UUID().uuidString
+            let opened = await service.handle(.init(command: "session_start", arguments: [
+                "session_id": .string(session), "project": .string("p"), "repo": .string("p"),
+            ]))
+            #expect(opened.ok == true, "\(opened.error ?? "nil")")
+            let long = String(repeating: "The walnut pipeline has many separate steps. ", count: 400)
+            let durable = try memoryID(try await rememberDurable(service, long, project: "p"))
+            let note = await service.handle(.init(command: "remember", arguments: [
+                "content": .string("walnut session note"), "memory_type": .string("note"),
+                "scope": .string("session"), "session_id": .string(session),
+            ]))
+            let working = try memoryID(try #require(note.payload?.objectValue))
+
+            let found = await service.handle(.init(command: "search", arguments: [
+                "query": .string("walnut"), "mode": .string("text"), "session_id": .string(session),
+            ]))
+            let hits = try #require(found.payload?.objectValue?["results"]?.arrayValue)
+            let ids = Set(hits.compactMap { $0.objectValue?["memory_id"]?.stringValue })
+            #expect(ids == [durable, working])
+        }
+    }
+}
+
+struct BrokerHitLimitTests {
+    @Test(arguments: ["search", "memory_search", "corpus_search"])
+    func limitAndTopKNameTheSameThing(_ command: String) throws {
+        func topK(_ extra: [String: AgentBrokerValue]) throws -> Int {
+            let arguments = extra.merging(["query": .string("q")]) { first, _ in first }
+            switch try BrokerCommand.decode(command: command, arguments: arguments) {
+            case .search(let search): return search.topK
+            case .memorySearch(let search): return search.topK
+            case .corpusSearch(let search): return search.topK
+            default: return -1
+            }
+        }
+        #expect(try topK([:]) == 10)
+        #expect(try topK(["limit": .int(3)]) == 3)
+        #expect(try topK(["topK": .int(4)]) == 4)
+        #expect(throws: BrokerValidationError.self) { try topK(["limit": .int(3), "topK": .int(4)]) }
+        #expect(throws: BrokerValidationError.self) { try topK(["limit": .int(0)]) }
+    }
+}

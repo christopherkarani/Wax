@@ -10,8 +10,14 @@ import Foundation
 /// fallbacks for runners that load tests from elsewhere.
 func builtProductPath(named name: String) throws -> String {
     var candidates: [String] = []
-    for bundle in Bundle.allBundles where bundle.bundlePath.hasSuffix(".xctest") {
-        let productsDirectory = URL(fileURLWithPath: bundle.bundlePath).deletingLastPathComponent()
+    #if os(Linux)
+    // The test bundle is the running executable, and `Bundle.allBundles` crashes.
+    let testBundles = [CommandLine.arguments[0]]
+    #else
+    let testBundles = Bundle.allBundles.map(\.bundlePath)
+    #endif
+    for bundlePath in testBundles where bundlePath.hasSuffix(".xctest") {
+        let productsDirectory = URL(fileURLWithPath: bundlePath).deletingLastPathComponent()
         candidates.append(productsDirectory.appendingPathComponent(name).path)
     }
     let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

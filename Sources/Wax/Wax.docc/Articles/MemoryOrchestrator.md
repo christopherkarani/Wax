@@ -70,7 +70,7 @@ let context = try await orchestrator.recall(
 )
 ```
 
-`recallExecution(...)` reports the requested vs. effective mode and the query-embedding state; the public ``Memory/search(_:options:)`` surfaces the same information via ``RAGContext/diagnostics``.
+`recallExecution(...)` reports the requested vs. effective mode and the query-embedding state; the public ``Memory/recall(_:options:)`` surfaces the same information via ``RAGContext/diagnostics``.
 
 If query embedding times out, a circuit breaker pauses query embedding for `queryEmbeddingCircuitCooldown` (default 60s), then half-opens and retries — a single success closes it again.
 

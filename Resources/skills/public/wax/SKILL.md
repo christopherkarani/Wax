@@ -59,7 +59,7 @@ enum AppMemory {
 let memory = try await AppMemory.shared.value
 
 // Look up first, so the message doesn't find itself.
-let found = try await memory.search(message) { $0.topK = 5 }
+let found = try await memory.recall(message, limit: 5)
 let memories = found.items.map(\.text)
 
 try await memory.remember(message)
@@ -68,8 +68,8 @@ try await memory.remember(message)
 Pass `memories` to the model as context. Save what the person said, not the model's replies:
 a reply that repeats an old memory would keep it alive after they delete it.
 
-`remember` is on disk when it returns, also if the app is killed right after. There is no need
-to call `flush()` or `close()` in an app.
+A memory survives the app being killed as soon as `remember` returns. There is no need to call
+`flush()` or `close()` in an app; `flush()` adds safety against a power failure.
 
 ### 4. Let people see, fix and delete it
 
@@ -114,7 +114,7 @@ links that depend on the memory.
 - Both products are linked to the app target, and files that use them import them.
 - There is one `Memory(at:)` in the project.
 - Nothing keeps its own copy of memories. After an edit or a delete, ask Wax again.
-- Errors from `search` and `remember` are caught, so the app still answers without its memory.
+- Errors from `recall` and `remember` are caught, so the app still answers without its memory.
 - Never call `Memory`'s methods without `await`; it is an actor.
 
 ## Facts and users
@@ -133,6 +133,9 @@ let home = try await memory.learn(
     key: "home city",
     from: [.init(said, quote: "I live in Utrecht now")]
 )
+
+// Look something up. Each item has the memoryID that correct and forget take.
+let found = try await memory.recall("Where do they live?", limit: 5)
 
 // Read, fix and delete.
 let facts = try await memory.facts()
@@ -182,9 +185,9 @@ func demoTextOnly() async throws {
     let memory = try await Memory(at: url) { config in
         config.enableVectorSearch = false
     }
-    try await memory.save("User: prefers Swift over Java.")
+    try await memory.remember("User: prefers Swift over Java.")
 
-    let results = try await memory.search("preferences", options: .init(mode: .textOnly))
+    let results = try await memory.recall("preferences")
     _ = results.items
 
     try await memory.close()
@@ -216,9 +219,9 @@ func demoCustomEmbedder() async throws {
         .appendingPathExtension("wax")
 
     let memory = try await Memory(at: url) { $0.embedding = .custom(MyEmbedder()) }
-    try await memory.save("Vector search enabled.")
+    try await memory.remember("Vector search enabled.")
 
-    let results = try await memory.search("vector", options: .init(mode: .vectorOnly))
+    let results = try await memory.recall("vector", options: .init(mode: .vectorOnly))
     _ = results.totalTokens
 
     try await memory.flush()
@@ -241,7 +244,7 @@ func demoPhotoMemory(storeURL: URL, imageURL: URL) async throws {
 ```
 
 ## Glossary
-- `Memory`: Public facade for ingesting text and searching `RAGContext`.
+- `Memory`: Public facade for remembering text and recalling it as `RAGContext`.
 - `PhotoMemory` / `VideoMemory`: Experimental public facades for photo and video RAG (Darwin).
 - `BuiltInMultimodalEmbeddings`: Factory for the on-device multimodal embedder used by the photo/video facades.
 - `MemoryID`: Names a memory or fact, the same on every device.

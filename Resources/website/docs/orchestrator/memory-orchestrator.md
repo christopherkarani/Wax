@@ -12,7 +12,7 @@ Configure and understand the package-only text RAG orchestrator that backs `Memo
 
 ## Overview
 
-`MemoryOrchestrator` coordinates chunking, embedding, indexing, search, and RAG context assembly inside the Wax package. App code should call `Memory.save` / `Memory.search` instead.
+`MemoryOrchestrator` coordinates chunking, embedding, indexing, search, and RAG context assembly inside the Wax package. App code should call `Memory.remember` / `Memory.recall` instead.
 
 ## Initialization
 
@@ -60,7 +60,7 @@ let context = try await orchestrator.recall(query: "project timeline")
 
 ### Retrieval Mode
 
-Hosts name `Memory.RetrievalMode` (`textOnly` / `vectorOnly` / `hybrid`). Hybrid may fall back to text when the vector lane is unavailable; `vectorOnly` throws. `recallExecution(...)` reports the requested vs. effective mode and the query-embedding state; public `Memory.search` surfaces the same information via `RAGContext.diagnostics`.
+Hosts name `Memory.RetrievalMode` (`textOnly` / `vectorOnly` / `hybrid`). Hybrid may fall back to text when the vector lane is unavailable; `vectorOnly` throws. `recallExecution(...)` reports the requested vs. effective mode and the query-embedding state; public `Memory.recall` surfaces the same information via `RAGContext.diagnostics`.
 
 ```swift
 let context = try await orchestrator.recall(

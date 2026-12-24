@@ -434,7 +434,7 @@ extension MemoryOrchestrator {
     }
 
     /// The metadata a new version of `frame` keeps: everything but what describes the old one.
-    private static func callerEntries(of frame: FrameMeta) -> [String: String] {
+    static func callerEntries(of frame: FrameMeta) -> [String: String] {
         var entries = frame.metadata?.entries ?? [:]
         for key in [
             MemoryID.metadataKey, contentHashMetadataKey,

@@ -50,6 +50,8 @@ struct RecallCommand: AsyncParsableCommand {
             "query": .string(query),
             "limit": .from(limit),
             "cwd": .string(cwd),
+            // The compact reply leaves out the kind, frame and token count printed below.
+            "verbosity": .string("verbose"),
         ]
         if let scope = nonEmpty(scope) { arguments["scope"] = .string(scope.lowercased()) }
         if let project = nonEmpty(project) { arguments["project"] = .string(project) }
@@ -98,6 +100,7 @@ struct RecallCommand: AsyncParsableCommand {
                     guard let object = item.objectValue else { return nil }
                     return [
                         "rank": brokerInt(object, "rank") ?? 0,
+                        "memory_id": brokerMemoryID(object),
                         "kind": brokerString(object, "kind") ?? "",
                         "frameId": brokerInt64(object, "frameId") ?? 0,
                         "score": object["score"]?.doubleValue ?? 0,
@@ -123,7 +126,7 @@ struct RecallCommand: AsyncParsableCommand {
                 for item in items {
                     guard let object = item.objectValue else { continue }
                     print(
-                        "\(brokerInt(object, "rank") ?? 0). [\(brokerString(object, "kind") ?? "unknown")] frame=\(brokerInt64(object, "frameId") ?? 0) score=\(String(format: "%.4f", object["score"]?.doubleValue ?? 0)) \(brokerString(object, "text") ?? "")"
+                        "\(brokerInt(object, "rank") ?? 0). [\(brokerString(object, "kind") ?? "unknown")] id=\(brokerMemoryID(object)) frame=\(brokerInt64(object, "frameId") ?? 0) score=\(String(format: "%.4f", object["score"]?.doubleValue ?? 0)) \(brokerString(object, "text") ?? "")"
                     )
                 }
             }
@@ -140,12 +143,14 @@ struct RecallCommand: AsyncParsableCommand {
         ) { memory in
             let context = try await memory.recall(query: query, frameFilter: nil)
             let selected = context.items.prefix(limit)
+            let memoryIDs = await brokerMemoryIDs(ofFrames: selected.map(\.frameId), in: memory)
 
             switch store.format {
             case .json:
                 let items: [[String: Any]] = selected.enumerated().map { index, item in
                     [
                         "rank": index + 1,
+                        "memory_id": memoryIDs[item.frameId] ?? "",
                         "kind": "\(item.kind)",
                         "frameId": item.frameId,
                         "score": Double(item.score),
@@ -163,7 +168,7 @@ struct RecallCommand: AsyncParsableCommand {
                 print("Total tokens: \(context.totalTokens)")
                 for (index, item) in selected.enumerated() {
                     print(
-                        "\(index + 1). [\(item.kind)] frame=\(item.frameId) score=\(String(format: "%.4f", item.score)) \(item.text)"
+                        "\(index + 1). [\(item.kind)] id=\(memoryIDs[item.frameId] ?? "") frame=\(item.frameId) score=\(String(format: "%.4f", item.score)) \(item.text)"
                     )
                 }
             }

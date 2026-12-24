@@ -29,7 +29,7 @@ private func waitUntilLockIsFree(_ url: URL) async throws -> Bool {
 func memoryHoldsItsLockUntilCloseByDefault() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: textConfig(.automatic))
-        try await memory.save("The gate code is 4417.")
+        try await memory.remember("The gate code is 4417.")
         #expect(try !lockIsFree(url))
         try await memory.close()
         #expect(try lockIsFree(url))
@@ -43,7 +43,7 @@ func whileInUseReleasesTheLockAndReopensOnTheNextCall() async throws {
         let id = try await memory.save("The gate code is 4417.")
         #expect(try await waitUntilLockIsFree(url))
 
-        let results = try await memory.search("gate code")
+        let results = try await memory.recall("gate code")
         #expect(results.items.contains { $0.frameId == id })
         #expect(await memory.stats().frameCount > 0)
         try await memory.close()
@@ -55,16 +55,16 @@ func whileInUseReleasesTheLockAndReopensOnTheNextCall() async throws {
 func whileInUseSeesWhatAnotherOwnerWroteInBetween() async throws {
     try await TempFiles.withTempFile { url in
         let app = try await Memory(at: url, config: textConfig(.whileInUse(idle: .milliseconds(20))))
-        try await app.save("The app saved a note about apricots.")
+        try await app.remember("The app saved a note about apricots.")
 
         // Waits for the app's idle release, as a widget's process would.
         let widget = try await Memory(at: url, config: textConfig(.whileOpen))
-        #expect(try await !widget.search("apricots").items.isEmpty)
-        try await widget.save("The widget saved a note about bananas.")
+        #expect(try await !widget.recall("apricots").items.isEmpty)
+        try await widget.remember("The widget saved a note about bananas.")
         try await widget.close()
 
-        #expect(try await !app.search("bananas").items.isEmpty)
-        #expect(try await !app.search("apricots").items.isEmpty)
+        #expect(try await !app.recall("bananas").items.isEmpty)
+        #expect(try await !app.recall("apricots").items.isEmpty)
         try await app.close()
     }
 }
@@ -73,18 +73,18 @@ func whileInUseSeesWhatAnotherOwnerWroteInBetween() async throws {
 func whileInUseKeepsConcurrentCallsOnOneOpenStore() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: textConfig(.whileInUse(idle: .zero)))
-        let ids = try await withThrowingTaskGroup(of: UInt64.self) { group in
+        let ids = try await withThrowingTaskGroup(of: MemoryID.self) { group in
             for index in 0..<40 {
-                group.addTask { try await memory.save("Concurrent note number \(index).") }
+                group.addTask { try await memory.remember("Concurrent note number \(index).") }
             }
-            return try await group.reduce(into: Set<UInt64>()) { $0.insert($1) }
+            return try await group.reduce(into: Set<MemoryID>()) { $0.insert($1) }
         }
         #expect(ids.count == 40)
         try await memory.close()
 
         let reopened = try await Memory(at: url, config: textConfig(.whileOpen))
         for index in [0, 19, 39] {
-            let found = try await reopened.search("Concurrent note number \(index)", options: .init(topK: 40))
+            let found = try await reopened.recall("Concurrent note number \(index)", options: .init(limit: 40))
             #expect(found.items.contains { $0.text.contains("number \(index).") })
         }
         try await reopened.close()
@@ -96,7 +96,7 @@ func whileInUseThrowsAfterClose() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url, config: textConfig(.whileInUse(idle: .milliseconds(20))))
         try await memory.close()
-        await #expect(throws: WaxError.self) { try await memory.save("too late") }
+        await #expect(throws: WaxError.self) { try await memory.remember("too late") }
         #expect(try lockIsFree(url))
     }
 }

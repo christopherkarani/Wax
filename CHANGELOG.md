@@ -2,13 +2,30 @@
 
 ## Unreleased
 
-## 0.1.56 (2026-12-23)
+## 0.1.56 (2026-12-25)
 
 0.1.55 was tagged but never published. Its changes are included here.
 
 - Fixed closing a store emptying memories that had been replaced. When a store closes, Wax rewrites the file if a quarter of its text is dead, and it counted replaced memories as dead. A small store reaches that at once. In the MCP server, a memory corrected with `supersedes` could then no longer be read by its id or with `include_superseded`, in 0.1.54 and earlier. In Swift, the old versions of facts and corrected memories lost their text. Replaced memories now keep it, also in `wax-cli compact-store`. Text that is already gone can't be restored, except that `recall` by id finds short memories (up to one search chunk) again.
 - Compaction now really removes forgotten text. A forgotten memory's words could stay in the file's frame list and text index after it.
 - Fixed saves failing, or being stored without a vector while the status said active, when the embedding model finished loading partway through them. This could happen in the first moments after a store opened. Importing a document that is already stored no longer fails while the model loads.
+- The Swift API now has one set of names, the same as MCP and the CLI: `remember`, `recall`, `correct` and `forget`. New in `Memory`: `recall(_:limit:)`, `recall(_:options:)` and `recall(_:configure:)`, with `Memory.RecallOptions`, whose number of results is `limit`; `remember(contentsOf:)` and the atomic `remember(importing:)`, which return `MemoryID`s; and `memoryID(forFrameID:)`, for apps that stored frame IDs.
+- Deprecated, to be removed in 1.0: `Memory.save`, `search`, `importDocuments` and `delete(frameID:)`, `Memory.SearchOptions` and its `topK`, `SearchStrategy` and `ResultReranker`. They work as before and the compiler names each replacement. `public-api.md` has the full table.
+- The Foundation Models session now throws `Memory.EntryError.emptyText` when asked to remember empty text, instead of saving it.
+- New `correct` tool in the MCP server and `wax-cli correct` / `wax-cli forget` commands, so Swift, MCP and the CLI share the verbs `remember`, `recall`, `correct` and `forget`. `correct` takes a `memory_id` and the full new text, and keeps the memory's type, project and files. `remember` with `supersedes` works as before.
+- `wax-cli remember`, `recall` and `search` now print each memory's `memory_id`, and `remember` takes `--memory-type`, `--project`, `--repo`, `--file` and `--cwd`. The `search` tool also returns `memory_id`.
+- The MCP server and CLI accept the `MemoryID` that the Swift API returns wherever they take a `memory_id`. `memory_get` returns it as `portable_id`.
+- The MCP server's default tool list is less than half its former size (10.4 KB to about 4.6 KB), which every connected agent carries in every conversation. Descriptions are shorter, and rarely used arguments (`mode`, `filters`, `session_id`, `metadata`, `verbosity` and others) are no longer listed there. They still work, and `WAX_MCP_TOOLS=full` lists them.
+- `limit` is now the name for the number of results in every search tool and command. `topK` and `--top-k` still work.
+- `wax-cli mcp doctor` now also checks for `correct` and `forget`.
+- Fixed the Foundation Models forget tool (`waxForget`, and `forget` in the combined tool) deleting the wrong memories. It deleted the top search hits, and one shared word makes a hit: asked to forget "Buy peanuts for the squirrels", it also deleted "Sam is allergic to peanuts." It now deletes only memories that contain every word of the query, and only the exact one when a memory's whole text is the query. When nothing matches it deletes nothing and shows the model the closest memories.
+- Fixed `Memory.delete(frameID:)` leaving most of a long memory behind when given the `frameId` of a search result. That ID names one chunk of the text, and only that chunk was deleted. It now deletes the whole memory, as it already did for the ID `save` returns.
+- Fixed `wax-cli recall` not finding what `wax-cli remember` had just saved in the same git repository. `remember` did not tell the broker its directory, so the memory got no project, and recall searches the current project. `remember`, `memory-append` and `knowledge-capture` now save to the current directory's project. Memories saved earlier without a project are still found with `--scope global`.
+- Fixed `wax-cli recall` printing `[unknown] frame=0` and `Total tokens: 0` for every result.
+- A recall that finds nothing in the current project no longer tells agents to retry with `scope=global`, which the MCP server's own instructions say not to do. `next_action` and the `scope_dropped` hint now say when that scope is appropriate.
+- Fixed the Hermes plugin garbling every character outside ASCII in what it read from Wax ("café" arrived as "cafÃ©"), and failing outright on some of them.
+- Fixed the Hermes plugin adding an empty recall reply to the prompt as raw JSON when Wax found nothing, and always reporting one recalled memory. It now adds nothing, and reports the real count.
+- Fixed the demo package `Resources/WaxDemo`, which did not compile.
 - New product `WaxUI` with `MemoryScreen(memory)`: a SwiftUI screen where a person reads, edits and deletes what the app remembers about them.
 - `Memory(at:) { … }` and `memory.search(_:) { … }` now compile when called from the main actor, where most app code runs. Swift 6 rejected the closure before.
 - The MiniLM embedding model is no longer in the default download, which makes an app 87 MB smaller. New stores already used e5. A store written by MiniLM moves to e5 when it opens: it re-embeds in the background, answers from text search until that is done, and resumes if the app stops partway. To keep MiniLM, add the `MiniLMEmbeddings` package trait. Code that names `.miniLM` needs that trait, or it throws `unavailable`. The CLI and MCP server still include MiniLM.
