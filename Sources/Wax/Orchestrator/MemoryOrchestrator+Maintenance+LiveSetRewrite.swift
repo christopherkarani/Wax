@@ -234,9 +234,36 @@ package extension MemoryOrchestrator {
         )
     }
 
-    /// `searchText` repeats the content, so dropping a deleted frame's content drops it too.
+    /// What a deleted frame keeps when its text is dropped: who it was, what it replaced, and
+    /// what syncing its removal needs.
+    private static let metadataKeptWithoutText: Set<String> = [
+        MemoryID.metadataKey,
+        EntryMetadata.replaces,
+        EntryMetadata.factReplaces,
+        EntryMetadata.redactionsApplied,
+        EntryMetadata.deviceOnly,
+        EntryMetadata.target,
+    ]
+
+    /// `searchText` repeats the content, and titles, tags and metadata can quote it, so dropping
+    /// a deleted frame's content drops them too.
     private static func subsetForRewrite(from frame: FrameMeta, dropsDeletedText: Bool) -> FrameMetaSubset {
-        FrameMetaSubset(
+        if dropsDeletedText, frame.status == .deleted {
+            let kept = frame.metadata?.entries.filter { metadataKeptWithoutText.contains($0.key) } ?? [:]
+            return FrameMetaSubset(
+                kind: frame.kind,
+                role: frame.role,
+                parentId: frame.parentId,
+                chunkIndex: frame.chunkIndex,
+                chunkCount: frame.chunkCount,
+                chunkManifest: frame.chunkManifest,
+                status: frame.status,
+                supersedes: frame.supersedes,
+                supersededBy: frame.supersededBy,
+                metadata: kept.isEmpty ? nil : Metadata(kept)
+            )
+        }
+        return FrameMetaSubset(
             uri: frame.uri,
             title: frame.title,
             kind: frame.kind,
@@ -252,7 +279,7 @@ package extension MemoryOrchestrator {
             status: frame.status,
             supersedes: frame.supersedes,
             supersededBy: frame.supersededBy,
-            searchText: dropsDeletedText && frame.status == .deleted ? nil : frame.searchText,
+            searchText: frame.searchText,
             metadata: frame.metadata
         )
     }

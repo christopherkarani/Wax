@@ -85,3 +85,70 @@ func forgottenWordsLeaveTheFileWhenItIsCompacted(text: String) async throws {
         try await reopened.close()
     }
 }
+
+@Test func whatAnAppAttachedToAForgottenMemoryLeavesTheFileToo() async throws {
+    try await TempFiles.withTempFile { url in
+        let store = try await open(url)
+        let memory = Memory(orchestrator: store)
+        try await memory.remember("Something that stays.", metadata: ["topic": "Tulpen"])
+        let forgotten = try await memory.remember("Short.", metadata: ["Zeppelinkey": "Vlinderlaan"])
+        let fact = try await memory.learn("Has a boat", key: "Kanaalboot")
+        try await memory.forget(forgotten)
+        try await memory.forget(fact)
+        try await memory.close()
+
+        let bytes = try Data(contentsOf: url)
+        for word in ["Zeppelinkey", "Vlinderlaan", "Kanaalboot"] {
+            #expect(bytes.range(of: Data(word.utf8)) == nil, "\(word) is still in the file")
+        }
+        #expect(bytes.range(of: Data("Tulpen".utf8)) != nil)
+
+        let reopened = Memory(orchestrator: try await open(url))
+        #expect(try await reopened.entries().map(\.text) == ["Something that stays."])
+        // Forgetting twice is harmless, also once nothing else about the memory is left.
+        try await reopened.forget(forgotten)
+        try await reopened.forget(fact)
+        try await reopened.close()
+    }
+}
+
+@Test func compactionKeepsOnlyWhatLinksADeletedFrameToOthers() async throws {
+    try await TempFiles.withTempFile { url in
+        let id = MemoryID(), older = MemoryID()
+        do {
+            let wax = try await Wax.create(at: url)
+            let frame = try await wax.put(Data("gone".utf8), options: FrameMetaSubset(
+                uri: "file:///Zeppelin", title: "Zeppelin", kind: "note", track: "Zeppelin",
+                tags: [TagPair(key: "Zeppelin", value: "Zeppelin")], labels: ["Zeppelin"],
+                contentDates: ["Zeppelin"], searchText: "Zeppelin",
+                metadata: Metadata([
+                    MemoryID.metadataKey: id.description,
+                    EntryMetadata.replaces: older.description,
+                    EntryMetadata.deviceOnly: "true",
+                    MemoryMetadataKeys.files: "Zeppelin",
+                    "app": "Zeppelin",
+                ])
+            ))
+            try await wax.delete(frameId: frame)
+            try await wax.commit()
+            try await wax.close()
+        }
+        let compacted = url.deletingPathExtension().appendingPathExtension("compacted.wax")
+        defer { try? FileManager.default.removeItem(at: compacted) }
+        let store = try await open(url)
+        try await store.rewriteLiveSet(to: compacted)
+        try await store.close()
+
+        #expect(try Data(contentsOf: compacted).range(of: Data("Zeppelin".utf8)) == nil)
+        let rewritten = try await Wax.open(at: compacted)
+        let frame = try #require(await rewritten.frameMetas().first)
+        #expect(frame.status == .deleted)
+        #expect(frame.kind == "note")
+        #expect(frame.metadata?.entries == [
+            MemoryID.metadataKey: id.description,
+            EntryMetadata.replaces: older.description,
+            EntryMetadata.deviceOnly: "true",
+        ])
+        try await rewritten.close()
+    }
+}
