@@ -55,12 +55,16 @@ enum ProcessRunner {
         arguments: [String],
         environment: [String: String]? = nil,
         input: String? = nil,
-        timeoutSeconds: TimeInterval? = nil
+        timeoutSeconds: TimeInterval? = nil,
+        currentDirectory: URL? = nil
     ) throws -> CapturedProcessOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [command] + arguments
         process.environment = environment ?? ProcessInfo.processInfo.environment
+        if let currentDirectory {
+            process.currentDirectoryURL = currentDirectory
+        }
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()

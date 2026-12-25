@@ -72,6 +72,7 @@ extension WaxCLI {
                 WireHooks.self,
                 RunHook.self,
                 ImportHistory.self,
+                WriteNotes.self,
             ]
         )
     }
