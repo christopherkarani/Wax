@@ -596,7 +596,7 @@ extension MemoryOrchestrator {
             for source in fact.sources where !hasSource {
                 let versions = index.versions(of: source.id)
                 if versions.isDisjoint(with: plan.forgottenIDs) {
-                    hasSource = versions.isDisjoint(with: index.forgottenIDs)
+                    hasSource = !index.forgottenIDs.contains(source.id)
                 } else {
                     lostSource = true
                     let remaining = await entryVersions(of: source.id).contains { !plan.isDeleted($0.id) }

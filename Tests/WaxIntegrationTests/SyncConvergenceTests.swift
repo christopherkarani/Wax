@@ -129,6 +129,39 @@ import WaxCore
         try await memory.close()
     }
 
+    /// One device forgot a memory while another corrected it and learned a fact from the
+    /// correction. Forgetting the fact's other source must not count the correction as gone.
+    @Test func factStaysWhenOnlyAnOlderVersionOfItsSourceIsForgotten() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wax")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let memory = try await MemoryOrchestrator(at: url, config: config)
+        let other = UUID(), old = UUID(), corrected = UUID(), fact = UUID()
+        try await memory.mergeSyncRecords([
+            .entry(SyncEntry(id: other, savedAtMs: 0, text: "Works at a bakery")),
+            .entry(SyncEntry(
+                id: corrected,
+                savedAtMs: 1,
+                text: "Lives in Porto",
+                metadata: [EntryMetadata.replaces: SyncFormat.text(old)]
+            )),
+            .forget(old),
+            .entry(SyncEntry(
+                id: fact,
+                savedAtMs: 2,
+                kind: SyncFormat.factKind,
+                text: "Is a baker in Porto",
+                metadata: [SyncEntry.sourcesKey: "\(other):0-5\n\(corrected):0-5"]
+            )),
+        ])
+        try await memory.perform(.forget(MemoryID(uuid: other), user: nil))
+        #expect(try await Set(memory.currentSyncEntries().map(\.id)) == [corrected, fact])
+        try await memory.perform(.forget(MemoryID(uuid: corrected), user: nil))
+        #expect(try await memory.currentSyncEntries().isEmpty)
+        try await memory.close()
+    }
+
     private func run(_ kind: SyncSimulation.Edits) async throws {
         let workers = max(1, ProcessInfo.processInfo.activeProcessorCount)
         let totals = try await withThrowingTaskGroup(of: SyncSimulation.Tally.self) { group in
