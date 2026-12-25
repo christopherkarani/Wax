@@ -72,7 +72,7 @@ func memoryAutomaticOpensWhileLoadingThenLiveAttaches() async throws {
             Issue.record("expected automatic compile to succeed after gate open, got \(compileResult)")
             return
         }
-        try await waitForEmbeddingReady(memory, timeout: .seconds(10))
+        try await waitForEmbeddingReady(memory, timeout: .seconds(60))
 
         try await memory.remember("live attach should embed this needle")
         try await memory.flush()

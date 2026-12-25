@@ -1115,7 +1115,7 @@ func waxMCPServerCommandAdvertisesVersionAndHTTPBodyCap() throws {
 
 private func firstTextContent(_ result: CallTool.Result) -> String {
     for content in result.content {
-        if case .text(text: let text, annotations: _, _meta: _) = content {
+        if case .text(let text, _, _) = content {
             return text
         }
     }

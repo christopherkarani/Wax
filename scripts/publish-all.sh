@@ -137,9 +137,9 @@ phase "Phase 2: Build binaries"
 
 info "Building darwin-arm64 binaries..."
 if [[ "$DRY_RUN" == true ]]; then
-  echo "  [DRY-RUN] Would build: ./Resources/scripts/build-waxmcp-binaries.sh darwin-arm64 arm64-apple-macosx14.0"
+  echo "  [DRY-RUN] Would build: ./Resources/scripts/build-waxmcp-binaries.sh darwin-arm64 arm64-apple-macosx15.0"
 else
-  ./Resources/scripts/build-waxmcp-binaries.sh darwin-arm64 arm64-apple-macosx14.0
+  ./Resources/scripts/build-waxmcp-binaries.sh darwin-arm64 arm64-apple-macosx15.0
   info "darwin-arm64 binaries built"
 fi
 

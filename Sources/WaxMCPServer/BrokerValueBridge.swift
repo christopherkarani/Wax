@@ -15,8 +15,6 @@ func brokerValue(from value: Value) -> AgentBrokerValue {
         return .double(double)
     case .string(let string):
         return .string(string)
-    case .data(_, let data):
-        return .string(data.base64EncodedString())
     case .array(let array):
         return .array(array.map(brokerValue(from:)))
     case .object(let object):

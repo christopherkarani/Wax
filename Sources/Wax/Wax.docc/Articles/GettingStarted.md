@@ -25,7 +25,7 @@ dependencies: [
 )
 ```
 
-Wax builds for iOS 17 / macOS 14 and later. The built-in e5 embedder needs iOS 18 / macOS 15 and the default `E5Embeddings` trait. Foundation Models adapters need iOS 26 / macOS 26.
+Wax builds for iOS 18 / macOS 15 and later. The built-in e5 embedder needs the default `E5Embeddings` trait. Foundation Models adapters need iOS 26 / macOS 26.
 
 ## Create a Memory Store
 

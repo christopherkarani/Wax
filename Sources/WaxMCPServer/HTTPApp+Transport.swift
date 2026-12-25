@@ -307,8 +307,8 @@ final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         let statusCode = response.statusCode
         let headers = response.headers
 
-        switch response {
-        case .stream(let stream, _):
+        switch response.body {
+        case .stream(let stream):
             let method = request.method
             await hop(eventLoop) {
                 if method.uppercased() == "GET" {
@@ -332,7 +332,7 @@ final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 self.writeEnd()
             }
 
-        default:
+        case .empty, .data:
             let bodyData = response.bodyData
             await hop(eventLoop) {
                 self.writeCompleteResponse(

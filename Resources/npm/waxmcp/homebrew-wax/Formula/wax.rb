@@ -5,7 +5,7 @@ class Wax < Formula
   sha256 "6954625490bf130358e9c22eed74a45e7445ec0f6c6375ac9adb64f29f6ff284"
   license "MIT"
 
-  depends_on xcode: ["26.0", :build]
+  depends_on xcode: ["26.2", :build]
 
   def install
     # The upstream repo defines a `waxTests` target with a custom path of

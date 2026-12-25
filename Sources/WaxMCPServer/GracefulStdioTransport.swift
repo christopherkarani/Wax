@@ -78,7 +78,7 @@ actor GracefulStdioTransport: Transport {
         messageContinuation.finish()
     }
 
-    func send(_ message: Data) async throws {
+    func send(_ message: Data, options: TransportSendOptions) async throws {
         guard isConnected else {
             throw MCPError.transportError(Errno(rawValue: ENOTCONN))
         }
@@ -103,7 +103,7 @@ actor GracefulStdioTransport: Transport {
                     }
                     try await Task.sleep(for: .milliseconds(10))
                 }
-            } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
+            } catch let error where Self.isResourceTemporarilyUnavailable(error) {
                 try await Task.sleep(for: .milliseconds(10))
                 continue
             } catch {
@@ -117,6 +117,11 @@ actor GracefulStdioTransport: Transport {
 
     func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         messageStream
+    }
+
+    private static func isResourceTemporarilyUnavailable(_ error: any Swift.Error) -> Bool {
+        guard let errno = error as? Errno else { return false }
+        return errno == .resourceTemporarilyUnavailable || errno == .wouldBlock
     }
 
     private func setNonBlocking(fileDescriptor: FileDescriptor) throws {
@@ -157,7 +162,7 @@ actor GracefulStdioTransport: Transport {
                 for line in lines.append(buffer[..<bytesRead]) {
                     deliver(line)
                 }
-            } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
+            } catch let error where Self.isResourceTemporarilyUnavailable(error) {
                 try? await Task.sleep(for: .milliseconds(10))
                 continue
             } catch {

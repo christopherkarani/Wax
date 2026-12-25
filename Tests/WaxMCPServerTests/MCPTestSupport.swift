@@ -72,7 +72,7 @@ func openTextOnlyMemory(
 
 func firstText(in result: CallTool.Result) -> String {
     for content in result.content {
-        if case .text(text: let text, annotations: _, _meta: _) = content {
+        if case .text(let text, _, _) = content {
             return text
         }
     }
@@ -97,7 +97,7 @@ func parseJSONText(in result: CallTool.Result) throws -> [String: Any] {
     }
     for content in result.content {
         if case .resource(let resource, _, _) = content,
-           let resourceText = resource.text,
+           case .text(let resourceText) = resource.body,
            let dict = decodeJSONObject(resourceText) {
             return dict
         }
@@ -125,7 +125,7 @@ func parseJSONResource(in result: CallTool.Result, uriSuffix: String) throws -> 
     for content in result.content {
         if case .resource(let resource, _, _) = content,
            resource.uri.hasSuffix(uriSuffix),
-           let text = resource.text,
+           case .text(let text) = resource.body,
            let data = text.data(using: .utf8) {
             let object = try JSONSerialization.jsonObject(with: data)
             guard let dict = object as? [String: Any] else {

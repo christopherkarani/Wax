@@ -22,7 +22,7 @@ echo "-> Release version $RELEASE_VERSION"
 
 cd "$ROOT"
 for target in \
-  "darwin-arm64 arm64-apple-macosx14.0"
+  "darwin-arm64 arm64-apple-macosx15.0"
 do
   read -r platform triple <<<"$target"
   echo "-> Build release binaries ($platform)"

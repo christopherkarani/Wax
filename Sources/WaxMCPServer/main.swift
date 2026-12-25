@@ -178,12 +178,22 @@ struct WaxMCPServerCommand: ParsableCommand {
         switch normalizedTransport {
         case "stdio":
             let connectionKey = MCPServedTransport.makeStdioConnectionKey()
+            let launchEnvironment = ProcessInfo.processInfo.environment
             let server = await makeServer(
                 version: serverVersion,
                 brokerConfiguration: brokerConfiguration,
                 structuredMemoryEnabled: structuredMemoryEnabled,
                 transport: .stdio,
-                connectionKey: connectionKey
+                connectionKey: connectionKey,
+                admissionCheck: { context in
+                    guard let clientInfo = context.clientInfo else { return }
+                    MCPStdioHostConversation.adopt(
+                        connectionKey: connectionKey,
+                        clientName: clientInfo.name,
+                        clientVersion: clientInfo.version,
+                        environment: launchEnvironment
+                    )
+                }
             )
             let signalSources = installSignalHandlers {
                 await server.stop()
@@ -192,16 +202,8 @@ struct WaxMCPServerCommand: ParsableCommand {
             var runError: Error?
             do {
                 let transport = GracefulStdioTransport()
-                let launchEnvironment = ProcessInfo.processInfo.environment
-                try await server.start(transport: transport) { clientInfo, _ in
-                    MCPStdioHostConversation.adopt(
-                        connectionKey: connectionKey,
-                        clientName: clientInfo.name,
-                        clientVersion: clientInfo.version,
-                        environment: launchEnvironment
-                    )
-                }
-                await server.waitUntilCompleted()
+                try await server.start(transport: transport)
+                try await server.waitUntilFinished()
             } catch {
                 runError = error
             }
@@ -268,7 +270,8 @@ struct WaxMCPServerCommand: ParsableCommand {
         brokerConfiguration: AgentBrokerConfiguration,
         structuredMemoryEnabled: Bool,
         transport: MCPServedTransport,
-        connectionKey: String?
+        connectionKey: String?,
+        admissionCheck: Server.AdmissionCheck? = nil
     ) async -> Server {
         let server = Server(
             name: "wax-mcp",
@@ -277,8 +280,12 @@ struct WaxMCPServerCommand: ParsableCommand {
                 version: version,
                 profile: MCPToolProfile.fromEnvironment()
             ),
-            capabilities: .init(tools: .init(listChanged: false)),
-            configuration: .default
+            capabilities: .init(tools: .init()),
+            // Session binding, client identity and `roots/list` all hang off
+            // `initialize`, so only the revisions that have it are served.
+            // Clients that prefer 2026-07-28 fall back to these.
+            configuration: .handshake,
+            admissionCheck: admissionCheck
         )
         if let connectionKey {
             let rootsGate = MCPRootsFetchGate()

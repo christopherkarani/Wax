@@ -20,7 +20,7 @@ actor MCPHTTPApplication {
         var endpoint: String
         var sessionTimeout: TimeInterval
         var sessionCleanupInterval: Duration
-        var retryInterval: Int?
+        var retryInterval: Duration?
         var maxRequestBodyBytes: Int
         var authToken: String?
         /// Live session cap. Creating a session beyond it evicts the least
@@ -36,7 +36,7 @@ actor MCPHTTPApplication {
             endpoint: String = "/mcp",
             sessionTimeout: TimeInterval = 3600,
             sessionCleanupInterval: Duration = .seconds(60),
-            retryInterval: Int? = nil,
+            retryInterval: Duration? = nil,
             maxRequestBodyBytes: Int = 1_048_576,
             authToken: String? = nil,
             maxSessions: Int = 256,
@@ -61,7 +61,7 @@ actor MCPHTTPApplication {
     private let configuration: Configuration
     private let serverFactory: ServerFactory
     private let onTransportTeardown: TransportTeardown?
-    private let validationPipeline: (any HTTPRequestValidationPipeline)?
+    private let validators: [any HTTPRequestValidator]
     private let viewer: MCPMemoryViewer?
     private var channel: Channel?
     private var sessions: [String: SessionContext] = [:]
@@ -87,7 +87,7 @@ actor MCPHTTPApplication {
 
     init(
         configuration: Configuration = Configuration(),
-        validationPipeline: (any HTTPRequestValidationPipeline)? = nil,
+        validators: [any HTTPRequestValidator] = StatefulHTTPServerTransport.defaultValidators,
         viewer: MCPMemoryViewer? = nil,
         onTransportTeardown: TransportTeardown? = nil,
         serverFactory: @escaping ServerFactory,
@@ -97,7 +97,7 @@ actor MCPHTTPApplication {
         self.viewer = viewer
         self.serverFactory = serverFactory
         self.onTransportTeardown = onTransportTeardown
-        self.validationPipeline = validationPipeline
+        self.validators = validators
         self.maxRequestBodyBytes = configuration.maxRequestBodyBytes
         self.logger = logger ?? Logger(
             label: "wax.mcp.http",
@@ -179,8 +179,8 @@ actor MCPHTTPApplication {
     private func admissionRejection(_ request: HTTPRequest, checkBearerToken: Bool = true) -> HTTPResponse? {
         if !HTTPAuthPolicy.requiresAuthentication(host: configuration.host),
            !HTTPAuthPolicy.isSafeLoopbackRequest(
-               hostHeader: request.header("host"),
-               originHeader: request.header("origin")
+               hostHeader: request.value(forHeader: "host"),
+               originHeader: request.value(forHeader: "origin")
            ) {
             return .error(
                 statusCode: 403,
@@ -190,13 +190,13 @@ actor MCPHTTPApplication {
         if checkBearerToken,
            HTTPAuthPolicy.requiresBearerToken(host: configuration.host, configuredToken: configuration.authToken),
            !HTTPAuthPolicy.isAuthorized(
-               requestToken: request.header("authorization"),
+               requestToken: request.value(forHeader: "authorization"),
                configuredToken: configuration.authToken
            ) {
             return .error(
                 statusCode: 401,
                 .invalidRequest("Unauthorized: missing or invalid bearer token"),
-                extraHeaders: ["WWW-Authenticate": "Bearer"]
+                headers: ["WWW-Authenticate": "Bearer"]
             )
         }
         return nil
@@ -221,7 +221,7 @@ actor MCPHTTPApplication {
             return rejection
         }
 
-        let sessionID = request.header(HTTPHeaderName.sessionID)
+        let sessionID = request.value(forHeader: HTTPHeaderName.sessionID)
 
         if let sessionID, var session = sessions[sessionID] {
             session.lastAccessedAt = Date()
@@ -262,7 +262,7 @@ actor MCPHTTPApplication {
 
     private struct FixedSessionIDGenerator: SessionIDGenerator {
         let sessionID: String
-        func generateSessionID() -> String { sessionID }
+        func makeSessionID() -> String { sessionID }
     }
 
     /// Client-chosen ids are kept in memory and echoed in headers and logs.
@@ -343,7 +343,7 @@ actor MCPHTTPApplication {
     /// Counts a session's standalone GET stream as open until it ends or the
     /// client stops reading it. POST responses are short-lived and not tracked.
     private func trackingOpenStream(_ response: HTTPResponse, sessionID: String) -> HTTPResponse {
-        guard case .stream(let upstream, let headers) = response else { return response }
+        guard case .stream(let upstream) = response.body else { return response }
         openStreams[sessionID, default: 0] += 1
         let (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         let pump = Task {
@@ -358,7 +358,7 @@ actor MCPHTTPApplication {
             await self.streamClosed(sessionID: sessionID)
         }
         continuation.onTermination = { _ in pump.cancel() }
-        return .stream(stream, headers: headers)
+        return .stream(stream, headers: response.headers)
     }
 
     private func streamClosed(sessionID: String) {
@@ -410,7 +410,7 @@ actor MCPHTTPApplication {
     private func startSessionAndHandle(_ request: HTTPRequest, sessionID: String) async -> HTTPResponse {
         let transport = StatefulHTTPServerTransport(
             sessionIDGenerator: FixedSessionIDGenerator(sessionID: sessionID),
-            validationPipeline: validationPipeline,
+            validators: validators,
             retryInterval: configuration.retryInterval,
             logger: logger
         )
@@ -428,7 +428,7 @@ actor MCPHTTPApplication {
             ))
 
             let response = await transport.handleRequest(request)
-            if case .error = response {
+            if response.statusCode >= 400 {
                 await closeSession(sessionID, reason: .recoveryReplacement)
             }
             return response
@@ -498,7 +498,7 @@ actor MCPHTTPApplication {
 
         let transport = StatefulHTTPServerTransport(
             sessionIDGenerator: FixedSessionIDGenerator(sessionID: sessionID),
-            validationPipeline: validationPipeline,
+            validators: validators,
             retryInterval: configuration.retryInterval,
             logger: logger
         )
@@ -582,17 +582,16 @@ actor MCPHTTPApplication {
     )
 
     private static func consumeSuccessfulInitializeResponse(_ response: HTTPResponse) async -> Bool {
-        switch response {
-        case .error:
-            return false
-        case .accepted, .ok:
+        guard response.statusCode < 400 else { return false }
+        switch response.body {
+        case .empty:
             // Initialize should return a JSON-RPC result body/stream; bare
             // accepted/ok without payload is not enough to bind the session.
             return false
-        case .data(let data, _):
+        case .data(let data):
             guard let text = String(data: data, encoding: .utf8) else { return false }
             return text.contains("\"result\"")
-        case .stream(let stream, _):
+        case .stream(let stream):
             do {
                 for try await chunk in stream {
                     guard let text = String(data: chunk, encoding: .utf8) else { continue }

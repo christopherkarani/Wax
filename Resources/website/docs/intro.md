@@ -27,8 +27,7 @@ API reference also ships as DocC inside the package (`Sources/Wax/Wax.docc`).
 
 | Feature | Minimum |
 | --- | --- |
-| Wax library | iOS 17 / iPadOS 17 |
-| Built-in e5 embeddings | iOS 18 / iPadOS 18 |
+| Wax library and built-in e5 embeddings | iOS 18 / iPadOS 18 |
 | Foundation Models tools & session | iOS 26 / iPadOS 26 |
 
 ## Public vs internal APIs

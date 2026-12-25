@@ -13,8 +13,8 @@ description: >
 # Wax (Swift Framework)
 
 Wax keeps an app's memory in one file on the device. It makes no network calls and needs no
-server or API key. Requires iOS 17 or macOS 14; the built-in embedding model, which finds text
-by meaning, needs iOS 18 or macOS 15. Building needs Xcode 26.
+server or API key. Requires iOS 18 or macOS 15, where the built-in embedding model finds text
+by meaning. Building needs Xcode 26.
 
 ## Add memory to an app
 
@@ -155,7 +155,7 @@ can be true together. The MCP server's entity and fact graph is separate and has
 ## Good to know
 
 - Search is `.hybrid` by default: words and meaning together. While the built-in model loads
-  after launch, and on iOS 17, it matches words only. `results.diagnostics` says which ran, and
+  after launch, it matches words only. `results.diagnostics` says which ran, and
   `memory.stats().embeddingStatus` says whether the model is ready. `.vectorOnly` throws when it
   isn't.
 - To use your own model, set `$0.embedding = .custom(MyEmbedder())`. For words only, set

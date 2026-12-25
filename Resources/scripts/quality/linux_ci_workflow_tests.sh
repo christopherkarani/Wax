@@ -9,8 +9,8 @@ fail() {
   exit 1
 }
 
-grep -Eq 'swift-actions/setup-swift@[0-9a-f]{40} # v2' "$WORKFLOW" \
-  || fail "Linux CI must install the requested Swift toolchain"
+grep -Eq '^    container: swift:6\.[0-9]+\.[0-9]+-noble$' "$WORKFLOW" \
+  || fail "Linux CI must pin a full Swift toolchain version"
 
 grep -Eq 'swift build --product Wax([[:space:]]|$)' "$WORKFLOW" \
   || fail "Linux CI must build the public Wax product"

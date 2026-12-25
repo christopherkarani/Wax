@@ -78,7 +78,7 @@ jobs:
           # waxmcp packages have effectively been arm64-only since 0.1.21.
           - runs-on: macos-15
             platform: darwin-arm64
-            triple: arm64-apple-macosx14.0
+            triple: arm64-apple-macosx15.0
             source_build: true
     runs-on: ${{ matrix.runs-on }}
     steps:

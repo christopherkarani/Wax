@@ -28,7 +28,7 @@ dependencies: [
 )
 ```
 
-Wax targets iOS 17+. The default `E5Embeddings` trait loads a built-in embedder on iOS 18+ so semantic search works without extra setup. On iOS 17, `Memory` still runs; search falls back to full-text unless you supply a custom `EmbeddingProvider`.
+Wax targets iOS 18+. The default `E5Embeddings` trait loads a built-in embedder so semantic search works without extra setup.
 
 ## 2. Open a store and try it
 
