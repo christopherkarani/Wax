@@ -17,6 +17,7 @@ import unittest
 import uuid
 from argparse import Namespace
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -1237,6 +1238,56 @@ class PrefetchAndSyncTests(unittest.TestCase):
         self.assertIsNotNone(status)
         self.assertGreaterEqual(status.count, 1)
 
+    def test_prefetch_injects_nothing_when_recall_found_nothing(self) -> None:
+        client = FakeClient()
+        client.responses["recall"] = {
+            "ok": True,
+            "text": json.dumps({"project_miss": True, "result_count": 0, "results": []}),
+            "raw": {},
+        }
+        provider = _provider(client)
+        provider.initialize("sess-1")
+        self.assertEqual(provider.prefetch("when do we ship"), "")
+        self.assertIsNone(provider.recall_status())
+
+    def test_recall_status_counts_the_memories(self) -> None:
+        client = FakeClient()
+        client.responses["recall"] = {
+            "ok": True,
+            "text": json.dumps({"results": [{"text": "Harbor"}, {"text": "Cedar"}, {"text": "Loft"}]}),
+            "raw": {},
+        }
+        provider = _provider(client)
+        provider.initialize("sess-1")
+        self.assertIn("Cedar", provider.prefetch("when do we ship"))
+        self.assertEqual(provider.recall_status().count, 3)
+
+    @unittest.skipUnless(plugin._HAS_HTTP, "needs requests")
+    def test_http_replies_are_read_as_utf8(self) -> None:
+        # U+2028 may stand raw in JSON; "Å" holds the byte that Latin-1 reads as a line break.
+        memory = "Åsa prefers café · 東京\u2028and tea"
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers["Content-Length"]))
+                reply = {"result": {"content": [{"type": "text", "text": memory}]}}
+                body = f"data: {json.dumps(reply, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        client = plugin._WaxHTTPClient(f"http://127.0.0.1:{server.server_port}/mcp")
+        self.assertEqual(client.call_tool("recall", {"query": "Åsa"})["text"], memory)
+
     def test_prefetch_does_not_return_stale_query_cache(self) -> None:
         client = FakeClient()
         provider = _provider(client)
@@ -1264,6 +1315,62 @@ class PrefetchAndSyncTests(unittest.TestCase):
         self.assertEqual(args["memory_type"], "note")
         self.assertEqual(args["durability"], "working")
         self.assertEqual(args["session_id"], WAX_SESSION_ID)
+
+    def test_captured_text_is_scrubbed(self) -> None:
+        said = "Deploy it <private>my salary</private> with --password hunter2"
+        captures = {
+            "sync_turn": lambda p: p.sync_turn(said, said),
+            "on_delegation": lambda p: p.on_delegation(said, said),
+            "on_memory_write": lambda p: p.on_memory_write("add", "memory", said),
+        }
+        for hook, capture in captures.items():
+            with self.subTest(hook=hook):
+                client = FakeClient()
+                provider = _provider(client)
+                provider.initialize("sess-1", platform="cli")
+                capture(provider)
+                provider._join_background()
+                content = client.last_args("remember")["content"]
+                self.assertIn("Deploy it", content)
+                self.assertNotIn("salary", content)
+                self.assertNotIn("hunter2", content)
+
+    def test_a_secret_cut_off_by_the_length_limit_is_still_scrubbed(self) -> None:
+        client = FakeClient()
+        provider = _provider(client)
+        provider.initialize("sess-1", platform="cli")
+        key = "ghp_" + "a1B2" * 9
+        provider.sync_turn("x" * 480 + " " + key, "Stored", session_id="sess-1")
+        provider._join_background()
+        self.assertNotIn("ghp_", client.last_args("remember")["content"])
+
+    def test_a_turn_that_is_all_private_is_not_stored(self) -> None:
+        client = FakeClient()
+        provider = _provider(client)
+        provider.initialize("sess-1", platform="cli")
+        provider.sync_turn("<private>my salary is 100</private>", "Noted", session_id="sess-1")
+        provider.on_delegation("<private>my salary is 100</private>", "Noted")
+        provider.on_memory_write("add", "memory", "<private>my salary is 100</private>")
+        provider._join_background()
+        self.assertNotIn("remember", client.tools_called())
+
+    def test_session_handoff_is_scrubbed(self) -> None:
+        said = "Ship Friday <private>my salary</private> password=hunter2"
+        for synthesized in (True, False):
+            with self.subTest(synthesized=synthesized):
+                client = FakeClient()
+                client.responses["session_synthesize"] = {
+                    "ok": synthesized,
+                    "text": json.dumps({"handoff": said}) if synthesized else "",
+                    "raw": {},
+                }
+                provider = _provider(client)
+                provider.initialize("sess-1", platform="cli")
+                provider.on_session_end([{"role": "user", "content": said}])
+                content = client.last_args("session_close")["content"]
+                self.assertIn("Ship Friday", content)
+                self.assertNotIn("salary", content)
+                self.assertNotIn("hunter2", content)
 
     def test_sync_turn_returns_before_remember_completes(self) -> None:
         started = threading.Event()
@@ -1542,6 +1649,7 @@ assert callable(args.func)
         self.assertIn('hermes_agent.memory_providers', text)
         self.assertIn('wax-memory = "hermes_wax_memory:register"', text)
         self.assertIn('"wax_memory_lifecycle"', text)
+        self.assertIn('"wax_memory_privacy"', text)
 
     def test_plugin_yaml_declares_session_hooks(self) -> None:
         text = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
@@ -1568,7 +1676,7 @@ assert callable(args.func)
 
 class LoaderIsolationTests(unittest.TestCase):
     def test_provider_sources_do_not_import_hyphenated_user_memory_module(self) -> None:
-        for name in ("hermes_wax_memory.py", "wax_memory_lifecycle.py"):
+        for name in ("hermes_wax_memory.py", "wax_memory_lifecycle.py", "wax_memory_privacy.py"):
             source = (PLUGIN_DIR / name).read_text(encoding="utf-8")
             self.assertNotIn("importlib.import_module", source, name)
             self.assertNotIn("_hermes_user_memory.wax-memory.", source, name)
@@ -1613,6 +1721,10 @@ assert module.WaxProviderLifecycle.__module__ == (
             )
             (decoy_path / "wax_memory_schemas.py").write_text(
                 "raise RuntimeError('decoy wax_memory_schemas imported')\n",
+                encoding="utf-8",
+            )
+            (decoy_path / "wax_memory_privacy.py").write_text(
+                "raise RuntimeError('decoy wax_memory_privacy imported')\n",
                 encoding="utf-8",
             )
             completed = _run_isolated(script, str(PLUGIN_DIR), str(decoy_path))

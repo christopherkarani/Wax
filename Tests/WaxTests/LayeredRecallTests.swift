@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 @Suite("LayeredRecallTests")
 struct LayeredRecallTests {
@@ -581,7 +582,7 @@ struct LayeredRecallTests {
         #expect(top.preview == "foreign high note")
         #expect(selected.scopeDropped.top.contains { $0.preview == "foreign equal note" })
         #expect(selected.scopeDropped.top.contains { $0.preview == "foreign low note" } == false)
-        #expect(selected.scopeDropped.hint == "retry explicitly with scope=global")
+        #expect(selected.scopeDropped.hint == RecallPresent.foreignMatchHint)
     }
 
     @Test

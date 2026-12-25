@@ -6,7 +6,7 @@ import WaxCore
 import WaxVectorSearch
 
 @Test
-func rewriteLiveSetDropsNonLivePayloadsAndPreservesFrameState() async throws {
+func rewriteLiveSetDropsDeletedContentAndPreservesFrameState() async throws {
     try await TempFiles.withTempFile { sourceURL in
         let destinationURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
@@ -58,7 +58,7 @@ func rewriteLiveSetDropsNonLivePayloadsAndPreservesFrameState() async throws {
             try await orchestrator.close()
         }
 
-        #expect(report.droppedPayloadFrames >= 2)
+        #expect(report.droppedPayloadFrames == 1)
         #expect(report.logicalBytesAfter < report.logicalBytesBefore)
 
         let sourceWax = try await Wax.open(at: sourceURL)
@@ -73,15 +73,17 @@ func rewriteLiveSetDropsNonLivePayloadsAndPreservesFrameState() async throws {
             #expect(sourceMeta.status == rewrittenMeta.status)
             #expect(sourceMeta.supersedes == rewrittenMeta.supersedes)
             #expect(sourceMeta.supersededBy == rewrittenMeta.supersededBy)
-            #expect(sourceMeta.searchText == rewrittenMeta.searchText)
             #expect(sourceMeta.metadata == rewrittenMeta.metadata)
 
             let sourceContent = try await sourceWax.frameContent(frameId: sourceMeta.id)
             let rewrittenContent = try await rewrittenWax.frameContent(frameId: sourceMeta.id)
-            if sourceMeta.status == .active && sourceMeta.supersededBy == nil {
+            if sourceMeta.status == .active {
+                // A replaced memory is history: it keeps its text.
                 #expect(sourceContent == rewrittenContent)
+                #expect(sourceMeta.searchText == rewrittenMeta.searchText)
             } else {
                 #expect(rewrittenContent.isEmpty)
+                #expect(rewrittenMeta.searchText == nil)
             }
         }
 
@@ -474,9 +476,9 @@ func scheduledLiveSetRewriteCreatesValidatedCandidateWhenThresholdMet() async th
 
         #expect(report.outcome == .rewriteSucceeded)
         #expect(report.rollbackPerformed == false)
-        #expect(report.deadPayloadBytes == 393_216)
+        #expect(report.deadPayloadBytes == 196_608)
         #expect(report.totalPayloadBytes == 393_234)
-        #expect(report.deadPayloadFraction == Double(393_216) / Double(393_234))
+        #expect(report.deadPayloadFraction == Double(196_608) / Double(393_234))
         #expect(report.candidateURL != nil)
         if let candidateURL = report.candidateURL {
             #expect(FileManager.default.fileExists(atPath: candidateURL.path))
@@ -609,7 +611,8 @@ func scheduledLiveSetRewritePromotesValidatedCandidateOnCloseAndShrinksSource() 
         let report = try await reopened.runScheduledLiveSetMaintenanceNow()
         #expect(report.outcome == .belowThreshold)
         #expect(report.deadPayloadBytes == 0)
-        #expect(report.totalPayloadBytes == 18)
+        // The replaced frame's 196,608 bytes and the live one's 18.
+        #expect(report.totalPayloadBytes == 196_626)
         #expect(report.deadPayloadFraction == 0)
         try await reopened.close()
 

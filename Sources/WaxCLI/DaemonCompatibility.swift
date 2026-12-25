@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 
 enum AgentDaemonPolicy {
     static func shouldUseDaemonForRemember(store: VectorStoreOptions) -> Bool {

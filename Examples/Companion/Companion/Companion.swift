@@ -29,7 +29,7 @@ final class Companion {
     private func recall(_ message: String) async -> [String] {
         do {
             let memory = try await AppMemory.shared.value
-            return try await memory.search(message) { $0.topK = 5 }.items.map(\.text)
+            return try await memory.recall(message, limit: 5).items.map(\.text)
         } catch {
             // The conversation goes on without its memory.
             print("Recall failed: \(error)")

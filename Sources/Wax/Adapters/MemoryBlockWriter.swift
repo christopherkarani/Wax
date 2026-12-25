@@ -96,14 +96,14 @@ extension MemoryBlockWriter {
             embeddingPolicy: configuration.embeddingPolicy
         ) { widen(&$0) }
         let writer = MemoryBlockWriter(limit: limit, style: configuration.injectionStyle)
-        let block = try await writer.write(context.items, for: query, from: memory, countTokens: countTokens)
+        let block = try await writer.write(context.items.statementsFirst(), for: query, from: memory, countTokens: countTokens)
         return (block, context.items.count)
     }
 
     /// Asks search for every candidate. Only their order is used, so search must not trim them.
-    static func widen(_ options: inout Memory.SearchOptions) {
+    static func widen(_ options: inout Memory.RecallOptions) {
         options.topK = max(options.topK, candidateCount)
-        options.maxContextTokens = Memory.SearchOptions.maxContextTokensRange.upperBound
+        options.maxContextTokens = Memory.RecallOptions.maxContextTokensRange.upperBound
     }
 
     /// Packs the sentences of search results that bear on `question`.

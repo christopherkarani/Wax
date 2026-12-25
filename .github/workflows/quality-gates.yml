@@ -42,6 +42,28 @@ jobs:
       - name: Run installer and MCP handshake tests
         run: npm --prefix Resources/npm/waxmcp test
 
+  # Rules and size ceilings: .swiftlint.yml. The version and its checksum are pinned
+  # together, so a new release can't fail an unrelated PR.
+  swift-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SWIFTLINT_VERSION: "0.62.2"
+      SWIFTLINT_SHA256: d44e21c234cded72e1735abb32e8c641fadaf60270ef49ea6abf979a47a31deb
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install SwiftLint
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o swiftlint.zip \
+            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/swiftlint_linux_amd64.zip"
+          echo "$SWIFTLINT_SHA256  swiftlint.zip" | sha256sum -c -
+          unzip -q swiftlint.zip swiftlint-static -d swiftlint
+      - name: Lint Swift
+        run: |
+          "$RUNNER_TEMP/swiftlint/swiftlint-static" lint --strict --no-cache --reporter github-actions-logging
+
   # Static contract tests for docs, workflows, packaging, and release scripts.
   # Portable bash/python/node/ruby only — no Swift toolchain needed.
   quality-scripts:
@@ -56,8 +78,14 @@ jobs:
         run: bash Resources/scripts/quality/verify_public_snippets.sh
       - name: Release workflow contract
         run: bash Resources/scripts/quality/release_workflow_tests.sh
+      - name: npm publish retry
+        run: bash Resources/scripts/quality/npm_publish_retry_tests.sh
+      - name: Swift install snippets name a published version
+        run: bash Resources/scripts/quality/swift_install_snippets_tests.sh
       - name: Linux CI workflow contract
         run: bash Resources/scripts/quality/linux_ci_workflow_tests.sh
+      - name: Coverage floor
+        run: bash Resources/scripts/quality/coverage_floor_tests.sh
       - name: MiniLM test gating contract
         run: bash Resources/scripts/quality/minilm_test_gating_tests.sh
       - name: Docs generation contract

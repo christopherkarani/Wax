@@ -51,16 +51,17 @@ Waxは、次世代のAIエージェント向けに設計されたSwiftネイテ�
 
 ## パフォーマンス
 
-WaxはMシリーズチップのアーキテクチャに最適化されており、大規模なローカルインデックスでも瞬時のリコールを提供します。
+WaxはMシリーズチップのアーキテクチャに最適化されており、リランキングを無効にすると、ローカルの100,000パッセージを数ミリ秒で検索します。
 
-### リコールレイテンシ (p95)
-*数値が低いほど優れています。ミリ秒単位で測定。*
+### 検索レイテンシ
 
-```text
-Wax (ハイブリッド) |██ 6.1ms
-SQLite (テキスト) |████ 12ms
-クラウドRAG       |██████████████████████████████████████████████████ 150ms+
-```
+| 検索 | コーパス | p50 | p95 |
+|:---|:---|---:|---:|
+| ハイブリッド、リランキングあり（既定） | LongMemEval-S | 232 ms | 331 ms |
+| ハイブリッド、リランキングなし | 100,000パッセージ | 4.6 ms | 14.8 ms |
+| ベクトルのみ | 100,000パッセージ | 1.09 ms | 1.57 ms |
+
+M3 Maxで測定。リランキングありの行は、4つのジョブを同時に実行した高負荷のマシンで測定しました。他の行は事前計算済みのクエリベクトルを使用しています。測定方法: [2026-11-06-memory-benchmarks.md](../docs/benchmarks/2026-11-06-memory-benchmarks.md)
 
 ### コールドオープン時間 (p95)
 *数値が低いほど優れています。ミリ秒単位で測定。*
@@ -125,10 +126,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. メモリを保存
-try await memory.save("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
+try await memory.remember("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
 
 // 3. ハイブリッドリコール（テキスト + ベクトル）で検索
-let results = try await memory.search("ユーザーは何を構築していますか？")
+let results = try await memory.recall("ユーザーは何を構築していますか？")
 
 if let best = results.items.first {
     print("検索結果: \(best.text)")
@@ -155,8 +156,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
-                    let context = try await memory.search("ユーザーは何を構築していますか？")
+                    try await memory.remember("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
+                    let context = try await memory.recall("ユーザーは何を構築していますか？")
 
                     result = context.items.first?.text ?? "見つかりませんでした"
                     try await memory.close()
@@ -182,9 +183,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
+        try await memory.remember("ユーザーはSwiftUIで習慣トラッカーを構築しています。")
 
-        let results = try await memory.search("ユーザーは何を構築していますか？")
+        let results = try await memory.recall("ユーザーは何を構築していますか？")
         if let best = results.items.first {
             print("検索結果: \(best.text)")
         }

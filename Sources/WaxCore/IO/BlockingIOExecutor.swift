@@ -12,22 +12,26 @@ package final class BlockingIOExecutor: @unchecked Sendable {
 
     /// Execute blocking work on the I/O queue. Multiple calls can run in parallel.
     package func run<T>(_ work: @Sendable @escaping () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        let handoff = RaceCheckHandoff()
+        defer { handoff.mark() }
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                do {
-                    continuation.resume(returning: try work())
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+                let result = Result { try work() }
+                handoff.mark()
+                continuation.resume(with: result)
             }
         }
     }
 
     /// Execute non-throwing blocking work on the I/O queue.
     package func run<T>(_ work: @Sendable @escaping () -> T) async -> T {
-        await withCheckedContinuation { continuation in
+        let handoff = RaceCheckHandoff()
+        defer { handoff.mark() }
+        return await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: work())
+                let result = work()
+                handoff.mark()
+                continuation.resume(returning: result)
             }
         }
     }

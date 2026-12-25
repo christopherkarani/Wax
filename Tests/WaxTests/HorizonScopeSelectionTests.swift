@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 /// Pins HorizonSet lane visibility after session-scope resolution to the exact
 /// Bool-table behavior that preceded HorizonSet: a resolved session keeps the

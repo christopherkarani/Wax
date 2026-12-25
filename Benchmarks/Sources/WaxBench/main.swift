@@ -251,18 +251,19 @@ func runJob(
     let memory = try await Memory(at: storeURL, config: config)
 
     let ingestStart = ContinuousClock.now
-    for doc in job.docs {
+    // `remember` refuses empty text, and some corpora have empty documents.
+    for doc in job.docs where doc.text.contains(where: { !$0.isWhitespace }) {
         var metadata = ["doc_id": doc.id]
         metadata[Memory.RelativeDates.observedAtKey] = doc.observedAt
-        try await memory.save(doc.text, metadata: metadata)
+        try await memory.remember(doc.text, metadata: metadata)
     }
     try await memory.flush()
     let ingestMs = elapsedMs(since: ingestStart)
 
-    let searchOptions = Memory.SearchOptions(
-        topK: options.topK,
+    let searchOptions = Memory.RecallOptions(
+        limit: options.topK,
         mode: options.mode,
-        maxContextTokens: Memory.SearchOptions.maxContextTokensRange.upperBound,
+        maxContextTokens: Memory.RecallOptions.maxContextTokensRange.upperBound,
         // Saved-at time is "now" for every doc, so relative phrases in the question
         // ("last week") would filter on wall-clock time, not the conversation's dates.
         inferTimeRange: false
@@ -270,7 +271,7 @@ func runJob(
     var jobResults: [JobResult] = []
     for query in try job.resolvedQueries() {
         let searchStart = ContinuousClock.now
-        let results = try await memory.search(query.query, options: searchOptions)
+        let results = try await memory.recall(query.query, options: searchOptions)
         let searchMs = elapsedMs(since: searchStart)
         var result = rankedResult(
             qid: query.qid,

@@ -104,7 +104,7 @@ private actor TestReadmeEmbedder: EmbeddingProvider {
 
 // MARK: - README save/search snippets find what they save
 
-// These run the literals the README snippets pass to `memory.save` / `memory.search`, so a
+// These run the literals the README snippets pass to `memory.remember` / `memory.recall`, so a
 // README whose query no longer finds its own saved text (or whose snippet stops saving,
 // searching or reading the best hit) fails here. Vector search is disabled so the run is
 // deterministic; the snippets' default hybrid search degrades to text the same way.
@@ -131,26 +131,26 @@ func readmeExampleSwiftAppQuickStartFindsWhatItSaves() async throws {
 /// README query matches what the note says.
 private let readmeDistractorNote = "The user is here."
 
-/// Saves an unrelated distractor and the snippet's one `memory.save` literal, searches its one
-/// `memory.search` literal and requires the best hit to be the saved text. Returns the search
+/// Saves an unrelated distractor and the snippet's one `memory.remember` literal, searches its one
+/// `memory.recall` literal and requires the best hit to be the saved text. Returns the search
 /// result.
 @discardableResult
 private func expectReadmeSnippetFindsWhatItSaves(
     _ block: Substring,
     sourceLocation: SourceLocation = #_sourceLocation
 ) async throws -> RAGContext {
-    let saved = try memoryCallLiterals("save", in: block)
-    let queries = try memoryCallLiterals("search", in: block)
-    try #require(saved.count == 1, "memory.save literals: \(saved)", sourceLocation: sourceLocation)
-    try #require(queries.count == 1, "memory.search literals: \(queries)", sourceLocation: sourceLocation)
+    let saved = try memoryCallLiterals("remember", in: block)
+    let queries = try memoryCallLiterals("recall", in: block)
+    try #require(saved.count == 1, "memory.remember literals: \(saved)", sourceLocation: sourceLocation)
+    try #require(queries.count == 1, "memory.recall literals: \(queries)", sourceLocation: sourceLocation)
 
     return try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { config in
             config.enableVectorSearch = false
         }
-        try await memory.save(saved[0])
-        try await memory.save(readmeDistractorNote)
-        let context = try await memory.search(queries[0])
+        try await memory.remember(saved[0])
+        try await memory.remember(readmeDistractorNote)
+        let context = try await memory.recall(queries[0])
         try await memory.close()
 
         let best = try #require(context.items.first, sourceLocation: sourceLocation)
@@ -197,16 +197,16 @@ func readmeExampleSwiftAppQuickStart() async throws {
     // Models samples repeat some of these lines, so pin them in the quick-start block itself.
     let quickStart = try readmeSwiftBlock(after: "## Swift app", startingWith: "import Foundation\nimport Wax\n")
     #expect(quickStart.contains("let memory = try await Memory(at: url)"))
-    #expect(quickStart.contains(#"try await memory.save("The user is building a habit tracker in SwiftUI.")"#))
-    #expect(quickStart.contains(#"let results = try await memory.search("What is the user building?")"#))
+    #expect(quickStart.contains(#"try await memory.remember("The user is building a habit tracker in SwiftUI.")"#))
+    #expect(quickStart.contains(#"let results = try await memory.recall("What is the user building?")"#))
 
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { config in
             config.enableVectorSearch = false
         }
 
-        try await memory.save("The user is building a habit tracker in SwiftUI.")
-        let results = try await memory.search("What is the user building?")
+        try await memory.remember("The user is building a habit tracker in SwiftUI.")
+        let results = try await memory.recall("What is the user building?")
         let best = try #require(results.items.first)
         #expect(best.text.contains("habit tracker"))
         #expect(results.diagnostics?.effectiveMode == .textOnly)

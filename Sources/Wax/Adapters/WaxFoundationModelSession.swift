@@ -297,14 +297,7 @@ public actor WaxFoundationModelSession {
 
         // Same search + vector→text fallback path as memory tools (M-8).
         // Session embeddingPolicy overrides toolConfig; hybrid alpha comes from toolConfig (M-7).
-        let context = try await WaxMemoryToolExecutor.searchWithFallback(
-            memory: memory,
-            config: configuration.toolConfig,
-            query: userPrompt,
-            topK: max(1, builder.maxItems),
-            alpha: nil,
-            embeddingPolicy: configuration.embeddingPolicy
-        )
+        let context = try await configuration.recall(for: userPrompt, from: memory)
         let prepared = builder.prepare(userPrompt: userPrompt, context: context)
         lastPreparedPrompt = prepared
         return prepared
@@ -473,7 +466,7 @@ public actor WaxFoundationModelSession {
 
     /// Persists content directly into the underlying Wax store.
     public func remember(_ content: String, metadata: [String: String] = [:]) async throws {
-        try await memory.save(content, metadata: metadata)
+        try await memory.remember(content, metadata: metadata)
     }
 
     /// Recalls memory context directly from the underlying Wax store.
@@ -545,7 +538,7 @@ public actor WaxFoundationModelSession {
         if configuration.persistencePolicy.shouldPersistAssistant {
             let trimmedResponse = assistantResponse.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedResponse.isEmpty {
-                try await memory.save(trimmedResponse, metadata: configuration.assistantMetadata)
+                try await memory.remember(trimmedResponse, metadata: configuration.assistantMetadata)
                 didPersistAssistant = true
             }
         }
@@ -561,7 +554,7 @@ public actor WaxFoundationModelSession {
     private func persistUserTracked(_ userPrompt: String) async throws -> Bool {
         let trimmedPrompt = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty else { return false }
-        try await memory.save(trimmedPrompt, metadata: configuration.userMetadata)
+        try await memory.remember(trimmedPrompt, metadata: configuration.userMetadata)
         return true
     }
 

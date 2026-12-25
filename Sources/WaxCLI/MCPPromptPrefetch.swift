@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 import WaxCore
 
 /// Per-session record of the memory lines a hook already injected, so a

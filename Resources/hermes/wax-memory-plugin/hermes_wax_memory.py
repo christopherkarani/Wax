@@ -30,6 +30,7 @@ if __package__:
         WAX_MEMORY_TYPES,
     )
     from .wax_memory_lifecycle import WaxProviderLifecycle
+    from .wax_memory_privacy import scrub
 else:
     from wax_memory_schemas import (
         CORE_TOOL_NAMES,
@@ -40,10 +41,11 @@ else:
         WAX_MEMORY_TYPES,
     )
     from wax_memory_lifecycle import WaxProviderLifecycle
+    from wax_memory_privacy import scrub
 
 logger = logging.getLogger(__name__)
 
-PLUGIN_VERSION = "0.1.54"
+PLUGIN_VERSION = "0.1.56"
 DEFAULT_ENDPOINT = "http://127.0.0.1:3000/mcp"
 CONFIG_FILENAME = "wax-memory.json"
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -241,6 +243,18 @@ def _jsonrpc_error_message(data: Dict[str, Any]) -> str:
     return "Unknown MCP error"
 
 
+def _recall_count(text: Optional[str]) -> int:
+    """How many memories a recall reply holds. Wax replies with JSON even when it found nothing."""
+    if not text or not text.strip():
+        return 0
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return text.count("\n") + 1
+    results = payload.get("results") if isinstance(payload, dict) else None
+    return len(results) if isinstance(results, list) else 1
+
+
 class WaxMCPError(Exception):
     """Raised when the Wax MCP server returns an error."""
 
@@ -271,7 +285,8 @@ class _WaxHTTPClient:
         return headers
 
     def _parse_sse_or_json(self, body: str) -> Dict[str, Any]:
-        for line in body.splitlines():
+        # Not splitlines(): it also splits on characters JSON strings may hold raw, such as U+2028.
+        for line in body.split("\n"):
             if line.startswith("data: "):
                 data_str = line[6:]
                 if data_str.strip():
@@ -293,6 +308,8 @@ class _WaxHTTPClient:
                 self._session_id = session
             if not expect_body:
                 return {}
+            # The server sends UTF-8 without naming it; requests then assumes Latin-1 for text/*.
+            resp.encoding = "utf-8"
             return self._parse_sse_or_json(resp.text or "")
 
     def _ensure_initialized(self) -> None:
@@ -763,8 +780,8 @@ class WaxMemoryProvider(MemoryProvider):
             return self._generation
 
     def _set_prefetch(self, query: str, text: str, generation: Optional[int] = None) -> str:
-        formatted = f"\n[Wax Memory Context]\n{text}\n" if text else ""
-        count = max(1, text.count("\n") + 1) if text and text.strip() else 0
+        count = _recall_count(text)
+        formatted = f"\n[Wax Memory Context]\n{text}\n" if count else ""
         with self._prefetch_lock:
             if generation is not None and generation != self._generation:
                 return ""
@@ -866,13 +883,16 @@ class WaxMemoryProvider(MemoryProvider):
             return
         if is_trivial_prompt(user_content) or _is_internal_gateway_turn(user_content):
             return
+        user_text, assistant_text = scrub(user_content).strip(), scrub(assistant_content).strip()
+        if not user_text or not assistant_text:
+            return
         wax_session_id = self._admitted_session()
         with self._lifecycle_lock:
             if not self._lifecycle.is_admitted(wax_session_id):
                 return
             arguments = self._tool_args_for_session(
                 {
-                    "content": f"User: {user_content[:500]}\nAssistant: {assistant_content[:500]}",
+                    "content": f"User: {user_text[:500]}\nAssistant: {assistant_text[:500]}",
                     "memory_type": "note",
                     "durability": "working",
                     "metadata": {"source": "hermes_sync_turn", "platform": self._platform},
@@ -990,6 +1010,7 @@ class WaxMemoryProvider(MemoryProvider):
         return ""
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
+        task, result = scrub(task).strip(), scrub(result).strip()
         if not task or not result:
             return
         wax_session_id = self._admitted_session()
@@ -1018,6 +1039,7 @@ class WaxMemoryProvider(MemoryProvider):
         content: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        content = scrub(content).strip()
         if action not in {"add", "replace"} or not content:
             return
         memory_type = "user_preference" if target == "user" else "note"

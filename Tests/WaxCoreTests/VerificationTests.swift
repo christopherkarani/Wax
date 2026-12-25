@@ -53,12 +53,12 @@ import Testing
         .deletingLastPathComponent()
 
     let source = try String(
-        contentsOf: repoRoot.appendingPathComponent("Sources/WaxCore/Wax+Lifecycle.swift"),
+        contentsOf: repoRoot.appendingPathComponent("Sources/WaxCore/Wax+Opening.swift"),
         encoding: .utf8
     )
-    let repairBlock = try #require(source.range(of: "if repair, fileSize > requiredEnd {"))
+    let repairBlock = try #require(source.range(of: "guard repair, fileSize > requiredEnd else"))
     let remainder = source[repairBlock.lowerBound...]
-    let blockEnd = try #require(remainder.range(of: "let dataEnd = max(fileSize, requiredEnd)"))
+    let blockEnd = try #require(remainder.range(of: "return requiredEnd"))
     let body = remainder[..<blockEnd.lowerBound]
 
     let truncate = try #require(body.range(of: "try file.truncate(to: requiredEnd)"))

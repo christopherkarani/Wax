@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 private struct InstallFailure: LocalizedError {
     var errorDescription: String? { "verification failed" }

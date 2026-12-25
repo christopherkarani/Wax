@@ -1,5 +1,6 @@
 import Foundation
 import Wax
+import WaxBroker
 
 /// `run-hook --role file-context`: Claude `PreToolUse` on `Read`.
 ///

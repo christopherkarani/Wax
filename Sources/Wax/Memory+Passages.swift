@@ -72,14 +72,14 @@ extension Memory {
     public func context(
         for question: String,
         budget: MemoryTokenBudget = .automatic,
-        options: SearchOptions = .default,
+        options: RecallOptions = .default,
         countTokens: (@Sendable (String) async throws -> Int)? = nil
     ) async throws -> String? {
         let limit = budget.limit()
         guard limit > 0 else { return nil }
         var options = options
         MemoryBlockWriter.widen(&options)
-        let results = try await search(question, options: options)
+        let results = try await recall(question, options: options)
         return try await MemoryBlockWriter(limit: limit, style: nil).write(
             results.items, for: question, from: self, countTokens: countTokens ?? MemoryTokenEstimate.count
         )?.text

@@ -4,6 +4,7 @@ import MCP
 import Testing
 @testable import Wax
 @testable import wax_mcp
+@testable import WaxBroker
 
 private func withAgentDXRecallBroker<T>(
     _ body: (AgentBrokerService, URL) async throws -> T
@@ -557,7 +558,7 @@ struct WaxMCPAgentDXRecallTests {
             #expect(payload["project_miss"]?.boolValue == true)
             #expect(payload["cross_project_matches_available"] == nil)
             #expect(payload["cross_project_match_count"] == nil)
-            #expect(payload["next_action"]?.stringValue == "retry explicitly with scope=global")
+            #expect(payload["next_action"]?.stringValue == RecallPresent.projectMissNextAction)
             #expect(payload["scope_dropped"] == nil)
             #expect(try requireHits(payload).isEmpty)
         }
@@ -650,7 +651,7 @@ struct WaxMCPAgentDXRecallTests {
             #expect(recalled.ok == true)
             let payload = try requireObject(recalled.payload)
             #expect(payload["project_miss"]?.boolValue == true)
-            #expect(payload["next_action"]?.stringValue == "retry explicitly with scope=global")
+            #expect(payload["next_action"]?.stringValue == RecallPresent.projectMissNextAction)
             #expect(try requireHits(payload).isEmpty)
         }
     }

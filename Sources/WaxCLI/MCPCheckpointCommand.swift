@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 struct MCPCheckpointOutcome: Sendable, Equatable {
     var exitCode: Int32

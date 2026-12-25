@@ -38,13 +38,13 @@ private enum Entries {
     }
 
     static func found(_ memory: Memory, _ query: String) async throws -> [String] {
-        try await memory.search(query, options: .init(topK: 20)).items.map(\.text)
+        try await memory.recall(query, options: .init(limit: 20)).items.map(\.text)
     }
 
     /// Every string the store returns through any reading call.
     static func everythingReadable(_ memory: Memory, _ query: String) async throws -> String {
         var texts = try await found(memory, query)
-        texts += try await memory.search(query, options: .init(topK: 20, mode: .textOnly)).items.map(\.text)
+        texts += try await memory.recall(query, options: .init(limit: 20, mode: .textOnly)).items.map(\.text)
         texts += try await memory.entries(limit: 1_000).map(\.text)
         for fact in try await memory.facts(includeOutdated: true) {
             texts.append(fact.text)
@@ -202,7 +202,7 @@ private enum Entries {
             #expect(entries.last?.text == "Dentist on Wednesday")
             #expect(entries.last?.savedAt == savedAt)
             #expect(entries.last?.metadata["source"] == "chat")
-            let results = try await memory.search("Dentist")
+            let results = try await memory.recall("Dentist")
             #expect(results.items.contains { $0.memoryID == fixed })
             #expect(!results.items.contains { $0.text.contains("Tuesday") })
         }
@@ -212,13 +212,57 @@ private enum Entries {
     }
 }
 
+/// Two saves often share a millisecond. Storing the older one again must not move it up.
+@Test func memoriesSavedInOneMillisecondKeepTheirPlaces() async throws {
+    try await TempFiles.withTempFile { url in
+        var config = OrchestratorConfig.default
+        config.enableVectorSearch = false
+        let store = try await MemoryOrchestrator(at: url, config: config)
+        var ids: [MemoryID] = []
+        for text in ["I live in Utrecht. It rains.", "Dentist on Tuesday", "Buy milk"] {
+            let id = MemoryID()
+            ids.append(id)
+            try await store.remember(text, metadata: [
+                MemoryID.metadataKey: id.description,
+                MemoryMetadataKeys.createdAtMs: "1700000000000",
+            ])
+        }
+        let fixed = try #require(try await store.perform(
+            .correct(ids[1], text: "Dentist on Wednesday", user: nil, resolvesRelativeDates: false)
+        ).first?.id)
+        let fact = try #require(try await store.perform(.learn(FactDraft(
+            statement: "Lives in Utrecht",
+            sources: [.init(id: ids[0], location: .quote("I live in Utrecht."))],
+            writer: "test"
+        ))).first?.id)
+        try await store.perform(.forget(fact, user: nil))
+
+        func check(_ store: MemoryOrchestrator) async throws {
+            let all = try await store.memories(user: nil, limit: 10, before: nil)
+            #expect(all.map(\.id) == [ids[2], fixed, ids[0]])
+            #expect(all.last?.text.contains("Utrecht") == false)
+            var paged: [MemoryID] = []
+            while let next = try await store.memories(user: nil, limit: 1, before: paged.last).first {
+                paged.append(next.id)
+                guard paged.count <= 3 else { break }
+            }
+            #expect(paged == all.map(\.id))
+        }
+        try await check(store)
+        try await store.close()
+        let reopened = try await MemoryOrchestrator(at: url, config: config)
+        try await check(reopened)
+        try await reopened.close()
+    }
+}
+
 @Test func aLongMemoryIsCorrectedAndForgottenWithItsChunks() async throws {
     try await Entries.withMemory { memory, _ in
         let long = try await memory.remember(Entries.longText(ending: "zanzibar"))
-        #expect(try await memory.search("zanzibar").items.first?.memoryID == long)
+        #expect(try await memory.recall("zanzibar").items.first?.memoryID == long)
         let fixed = try await memory.correct(long, to: Entries.longText(ending: "madagascar"))
         #expect(try await Entries.everythingReadable(memory, "zanzibar").contains("zanzibar") == false)
-        #expect(try await memory.search("madagascar").items.first?.memoryID == fixed)
+        #expect(try await memory.recall("madagascar").items.first?.memoryID == fixed)
         try await memory.forget(long)
         #expect(try await memory.entries().isEmpty)
         #expect(try await Entries.everythingReadable(memory, "madagascar").contains("madagascar") == false)
@@ -375,7 +419,7 @@ private enum Entries {
         await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.save("x") }
         await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.save("x", "y") }
         await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.learn("x") }
-        await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.search("secret") }
+        await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.recall("secret") }
         await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.entries() }
         await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.facts() }
         await #expect(throws: Memory.EntryError.emptyUserID) { try await nobody.forgetEverything() }
@@ -390,8 +434,8 @@ func aQuietUserIsFoundAmongAnothersManyMatches(vectors: Bool) async throws {
         try await loud.importDocuments((0..<3_000).map { (text: "garden plan \($0)", metadata: [:]) })
         let quiet = memory.user("quiet")
         let id = try await quiet.remember("One long sentence that only mentions the garden near its end")
-        #expect(try await quiet.search("garden plan").items.map(\.memoryID) == [id])
-        #expect(try await memory.search("garden plan").items.isEmpty)
+        #expect(try await quiet.recall("garden plan").items.map(\.memoryID) == [id])
+        #expect(try await memory.recall("garden plan").items.isEmpty)
     }
 }
 
@@ -434,7 +478,7 @@ func aQuietUserIsFoundAmongAnothersManyMatches(vectors: Bool) async throws {
         let entries = try await memory.entries()
         #expect(entries.map(\.text) == ["Old memory two", "Old memory one"])
         #expect(entries.allSatisfy { $0.metadata[MemoryID.metadataKey] == nil })
-        #expect(try await memory.search("Old memory one").items.contains { $0.memoryID == entries[1].id })
+        #expect(try await memory.recall("Old memory one").items.contains { $0.memoryID == entries[1].id })
         try await memory.close()
         #expect(try Data(contentsOf: url) == before, "reading rewrites nothing")
 

@@ -23,8 +23,8 @@ package actor MemoryOrchestrator {
     /// Internal only because of the file split.
     static let contentHashMetadataKey = "wax.content.hash"
 
-    let wax: Wax
-    let config: OrchestratorConfig
+    package nonisolated let wax: Wax
+    package nonisolated let config: OrchestratorConfig
     /// Set for `.automatic` embedding: when the built-in provider cannot load, saves write
     /// text-only (as while it loads) instead of throwing ``WaxError/missingEmbedder``.
     /// Internal only because of the file split; immutable after init.
@@ -76,6 +76,10 @@ package actor MemoryOrchestrator {
     /// can interleave another actor call (e.g. a text-only remember) there.
     /// Internal only because of the file split; set it through `setCoverageScanHookForTesting(_:)`.
     var coverageScanHookForTesting: (@Sendable () async -> Void)? = nil
+    /// Test seam: awaited by a write right after it reads the attached provider, so a test
+    /// can attach one before the write uses what it read.
+    /// Internal only because of the file split; set it through `setWriteEmbedderSnapshotHookForTesting(_:)`.
+    var writeEmbedderSnapshotHookForTesting: (@Sendable () async -> Void)? = nil
 
     /// Test seam: makes every vector-coverage read throw this error.
     /// Internal only because of the file split; set it through `setCoverageReadFailureForTesting(_:)`.

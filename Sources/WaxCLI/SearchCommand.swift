@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 struct SearchCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -16,13 +17,13 @@ struct SearchCommand: AsyncParsableCommand {
     @Option(name: .customLong("mode"), help: "Search mode: text, vector, or hybrid (default: text)")
     var mode: String = "text"
 
-    @Option(name: .customLong("top-k"), help: "Maximum results to return (1-200, default 10)")
-    var topK: Int = 10
+    @Option(name: [.customLong("limit"), .customLong("top-k")], help: "Maximum results to return (1-200, default 10)")
+    var limit: Int = 10
 
     func runAsync() async throws {
         let modeLower = mode.lowercased()
-        guard topK >= 1, topK <= 200 else {
-            throw CLIError("top-k must be between 1 and 200")
+        guard limit >= 1, limit <= 200 else {
+            throw CLIError("limit must be between 1 and 200")
         }
 
         let searchMode = try BrokerCommand.parseSearchMode(modeRaw: modeLower, alpha: nil)
@@ -34,7 +35,7 @@ struct SearchCommand: AsyncParsableCommand {
                 arguments: [
                     "query": .string(query),
                     "mode": .string(modeLower),
-                    "topK": .from(topK),
+                    "limit": .from(limit),
                 ],
                 storePath: store.storePath,
                 embedderChoice: store.embedder.rawValue,
@@ -52,6 +53,7 @@ struct SearchCommand: AsyncParsableCommand {
                     guard let object = item.objectValue else { return nil }
                     return [
                         "rank": brokerInt(object, "rank") ?? 0,
+                        "memory_id": brokerMemoryID(object),
                         "frameId": brokerInt64(object, "frameId") ?? 0,
                         "score": object["score"]?.doubleValue ?? 0,
                         "sources": brokerArray(object, "sources").compactMap(\.stringValue),
@@ -69,7 +71,7 @@ struct SearchCommand: AsyncParsableCommand {
                     for item in items {
                         guard let object = item.objectValue else { continue }
                         print(
-                            "\(brokerInt(object, "rank") ?? 0). frame=\(brokerInt64(object, "frameId") ?? 0) score=\(String(format: "%.4f", object["score"]?.doubleValue ?? 0)) sources=[\(brokerArray(object, "sources").compactMap(\.stringValue).joined(separator: ","))] \(brokerString(object, "preview") ?? "")"
+                            "\(brokerInt(object, "rank") ?? 0). id=\(brokerMemoryID(object)) frame=\(brokerInt64(object, "frameId") ?? 0) score=\(String(format: "%.4f", object["score"]?.doubleValue ?? 0)) sources=[\(brokerArray(object, "sources").compactMap(\.stringValue).joined(separator: ","))] \(brokerString(object, "preview") ?? "")"
                         )
                     }
                 }
@@ -85,13 +87,15 @@ struct SearchCommand: AsyncParsableCommand {
             embedderTuning: store.embedderTuning,
             requireVector: requireVector
         ) { memory in
-            let hits = try await memory.search(query: query, mode: searchMode, topK: topK, frameFilter: nil)
+            let hits = try await memory.search(query: query, mode: searchMode, topK: limit, frameFilter: nil)
+            let memoryIDs = await brokerMemoryIDs(ofFrames: hits.map(\.frameId), in: memory)
 
             switch store.format {
             case .json:
                 let items: [[String: Any]] = hits.enumerated().map { index, hit in
                     [
                         "rank": index + 1,
+                        "memory_id": memoryIDs[hit.frameId] ?? "",
                         "frameId": hit.frameId,
                         "score": Double(hit.score),
                         "sources": hit.sources.map { $0.rawValue },
@@ -110,7 +114,7 @@ struct SearchCommand: AsyncParsableCommand {
                         let sources = hit.sources.map { $0.rawValue }.joined(separator: ",")
                         let preview = hit.previewText ?? ""
                         print(
-                            "\(index + 1). frame=\(hit.frameId) score=\(String(format: "%.4f", hit.score)) sources=[\(sources)] \(preview)"
+                            "\(index + 1). id=\(memoryIDs[hit.frameId] ?? "") frame=\(hit.frameId) score=\(String(format: "%.4f", hit.score)) sources=[\(sources)] \(preview)"
                         )
                     }
                 }

@@ -18,6 +18,12 @@ enum DocumentationPaths {
     static var doccArticles: URL {
         repoRoot.appendingPathComponent("Sources/Wax/Wax.docc/Articles")
     }
+
+    /// The Wax version an install snippet pins. Snippets name a published version, so while a
+    /// release is being prepared they trail `WaxReleaseInfo.version`.
+    static func pinnedWaxVersion(in text: String) -> String? {
+        text.firstMatch(of: /Wax\.git", from: "([0-9]+\.[0-9]+\.[0-9]+)"/).map { String($0.output.1) }
+    }
 }
 
 @Test
@@ -61,14 +67,15 @@ func websiteGettingStartedUsesPublicMemoryQuickStart() throws {
 
     #expect(text.contains("import Foundation\nimport Wax"))
     #expect(text.contains("let memory = try await Memory(at: url)"))
-    #expect(text.contains("try await memory.save("))
-    #expect(text.contains("try await memory.search("))
+    #expect(text.contains("try await memory.remember("))
+    #expect(text.contains("try await memory.recall("))
     #expect(text.contains("URL.documentsDirectory"))
     #expect(text.contains("https://github.com/christopherkarani/Wax.git"))
-    #expect(text.contains("from: \"\(WaxReleaseInfo.version)\""))
     #expect(!text.contains("branch: \"main\""))
     #expect(!text.contains("MemoryOrchestrator"))
-    #expect(!text.contains("remember("))
+    // The old names still compile, so only this keeps them out of the first sample people paste.
+    #expect(!text.contains("memory.save("))
+    #expect(!text.contains("memory.search("))
     #expect(!text.contains("recall(query:"))
 }
 
@@ -125,12 +132,12 @@ func documentationQuickStartSaveSearchRoundTrip() async throws {
             config.enableVectorSearch = false
         }
 
-        try await memory.save("The user is building a habit tracker in SwiftUI.")
-        try await memory.save("Preferred theme: dark mode.")
+        try await memory.remember("The user is building a habit tracker in SwiftUI.")
+        try await memory.remember("Preferred theme: dark mode.")
 
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "What is the user building?",
-            options: .init(topK: 5, mode: .textOnly)
+            options: .init(limit: 5, mode: .textOnly)
         )
         #expect(!results.items.isEmpty)
         let joined = results.items.map(\.text).joined(separator: "\n")
@@ -159,11 +166,11 @@ func documentationMemoryAPITextOnlyConfigOpens() async throws {
             config.ingestBatchSize = 32
         }
 
-        try await memory.save(
+        try await memory.remember(
             "Had coffee with Alice. She mentioned the Q4 roadmap.",
             metadata: ["source": "docs"]
         )
-        let results = try await memory.search(
+        let results = try await memory.recall(
             "Alice roadmap",
             options: .init(mode: .textOnly)
         )

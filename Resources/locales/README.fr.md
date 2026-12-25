@@ -51,16 +51,17 @@ La plupart des systèmes RAG nécessitent une base de données, un stockage vect
 
 ## Performance
 
-Wax est optimisé pour l'architecture de la série M, offrant un rappel quasi instantané même avec des indices locaux à grande échelle.
+Wax est optimisé pour l'architecture de la série M, et cherche dans 100 000 passages locaux en quelques millisecondes lorsque le reranking est désactivé.
 
-### Latence de rappel (p95)
-*Plus c'est bas, mieux c'est. Mesuré en millisecondes.*
+### Latence de recherche
 
-```text
-Wax (Hybride) |██ 6.1ms
-SQLite (Texte) |████ 12ms
-Cloud RAG     |██████████████████████████████████████████████████ 150ms+
-```
+| Recherche | Corpus | p50 | p95 |
+|:---|:---|---:|---:|
+| Hybride avec reranking (par défaut) | LongMemEval-S | 232 ms | 331 ms |
+| Hybride sans reranking | 100 000 passages | 4.6 ms | 14.8 ms |
+| Vectorielle seule | 100 000 passages | 1.09 ms | 1.57 ms |
+
+Mesuré sur un M3 Max. La ligne avec reranking a été mesurée sur une machine chargée avec quatre tâches à la fois ; les autres utilisent des vecteurs de requête précalculés. Méthode : [2026-11-06-memory-benchmarks.md](../docs/benchmarks/2026-11-06-memory-benchmarks.md)
 
 ### Temps d'ouverture à froid (p95)
 *Plus c'est bas, mieux c'est. Mesuré en millisecondes.*
@@ -125,10 +126,10 @@ let url = URL.documentsDirectory.appending(path: "agent.wax")
 let memory = try await Memory(at: url)
 
 // 2. Sauvegarder une mémoire
-try await memory.save("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
+try await memory.remember("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
 
 // 3. Rechercher avec rappel hybride (texte + vecteur)
-let results = try await memory.search("Qu'est-ce que l'utilisateur construit ?")
+let results = try await memory.recall("Qu'est-ce que l'utilisateur construit ?")
 
 if let best = results.items.first {
     print("Trouvé : \(best.text)")
@@ -155,8 +156,8 @@ struct ContentView: View {
                     let url = URL.documentsDirectory.appending(path: "agent.wax")
                     let memory = try await Memory(at: url)
 
-                    try await memory.save("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
-                    let context = try await memory.search("Qu'est-ce que l'utilisateur construit ?")
+                    try await memory.remember("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
+                    let context = try await memory.recall("Qu'est-ce que l'utilisateur construit ?")
 
                     result = context.items.first?.text ?? "Rien trouvé"
                     try await memory.close()
@@ -182,9 +183,9 @@ struct AgentMemory {
         let url = URL.documentsDirectory.appending(path: "agent.wax")
         let memory = try await Memory(at: url)
 
-        try await memory.save("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
+        try await memory.remember("L'utilisateur construit un suivi d'habitudes en SwiftUI.")
 
-        let results = try await memory.search("Qu'est-ce que l'utilisateur construit ?")
+        let results = try await memory.recall("Qu'est-ce que l'utilisateur construit ?")
         if let best = results.items.first {
             print("Trouvé : \(best.text)")
         }

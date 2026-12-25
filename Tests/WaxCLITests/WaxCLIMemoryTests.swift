@@ -1,7 +1,7 @@
 import Foundation
 import Dispatch
 import Testing
-import WaxCore
+@testable import WaxBroker
 @testable import Wax
 @testable import WaxCore
 @testable import wax_cli
@@ -1083,7 +1083,7 @@ struct WaxCLIMemoryTests {
         #expect(readmeText.contains("session_open with recall_query is enough"))
         #expect(readmeText.contains("committed true"))
         #expect(readmeText.contains("leftover_reasons"))
-        #expect(readmeText.contains("Daily tools are `remember`, `recall`, `forget`, and `stats`"))
+        #expect(readmeText.contains("Daily tools are `remember`, `recall`, `correct`, `forget`, and `stats`"))
 
         let hostsText = try String(
             contentsOf: repoRoot.appendingPathComponent("Resources/docs/wax-mcp-hosts.md"),
@@ -1561,6 +1561,8 @@ struct WaxCLIMemoryTests {
         #expect(MCPDoctorSurface.dailyToolNames == [
             "remember",
             "recall",
+            "correct",
+            "forget",
             "stats",
         ])
         #expect(MCPDoctorSurface.legacyToolNames == [

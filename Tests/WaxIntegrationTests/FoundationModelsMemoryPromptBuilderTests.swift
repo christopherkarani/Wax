@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import Wax
 
@@ -357,7 +358,7 @@ func foundationModelsToolConfigBuildsSearchOptionsFromEmbeddingPolicy() {
     let neverOptions = never.searchOptions()
     let alwaysOptions = always.searchOptions()
 
-    #expect(automaticOptions.topK == 5)
+    #expect(automaticOptions.limit == 5)
     #expect(automaticOptions.mode == Memory.RetrievalMode.hybrid(alpha: 0.7))
     #expect(neverOptions.mode == Memory.RetrievalMode.textOnly)
     #expect(alwaysOptions.mode == Memory.RetrievalMode.vectorOnly)
@@ -386,12 +387,50 @@ func foundationModelsPromptBuilderMemoryBlockLeavesOutThePromptAndEscapesItems()
 func memorySearchReturnsSnippetsWithoutHighlightMarkers() async throws {
     try await TempFiles.withTempFile { url in
         let memory = try await Memory(at: url) { $0.enableVectorSearch = false }
-        try await memory.save("Giraffes are tall.")
-        try await memory.save("Tell me about giraffes.")
+        try await memory.remember("Giraffes are tall.")
+        try await memory.remember("Tell me about giraffes.")
 
-        let texts = try await memory.search("giraffes").items.map(\.text)
+        let texts = try await memory.recall("giraffes").items.map(\.text)
 
         #expect(Set(texts) == ["Giraffes are tall.", "Tell me about giraffes."])
         try await memory.close()
     }
+}
+
+@Test
+func chatTurnsThatRarelyHoldAFactComeAfterStatements() {
+    func item(_ id: UInt64, _ role: String?, _ text: String) -> RAGContext.Item {
+        .init(
+            kind: .snippet, frameId: id, score: 1, sources: [.text], text: text,
+            metadata: role.map { ["wax.role": $0] } ?? [:]
+        )
+    }
+    let items = [
+        item(1, "user", "Can I order the salmon?"),
+        item(2, "assistant", "Yes, you can order the salmon."),
+        item(3, "user", "我可以吃鱼吗？"),
+        item(9, "assistant", "I cannot confirm what is on the menu."),
+        item(4, "user", "We moved to Utrecht. Any tips for the first week?"),
+        item(5, nil, "What does the fish menu include?"),
+        item(6, "user", "I don't eat meat or fish."),
+        item(7, "user", "Is Dr. Okafor in? Is it 3.5 km away?"),
+        item(8, "user", "What did I say? I drink it black now"),
+    ]
+
+    #expect(items.statementsFirst().map(\.frameId) == [2, 4, 5, 6, 7, 8, 9, 1, 3])
+}
+
+@Test
+func promptRecallFindsAFactSavedTodayAboutLastWeek() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("wax-\(UUID().uuidString).wax")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let memory = try await Memory(at: url, config: .init(enableVectorSearch: false))
+    var configuration = FoundationModelsMemorySessionConfig.default
+    configuration.embeddingPolicy = .never
+    try await memory.remember("I hiked Monte Rosa last week.", metadata: configuration.userMetadata)
+
+    let context = try await configuration.recall(for: "Which mountain did I hike last week?", from: memory)
+    try await memory.close()
+
+    #expect(context.items.map(\.text) == ["I hiked Monte Rosa last week."])
 }

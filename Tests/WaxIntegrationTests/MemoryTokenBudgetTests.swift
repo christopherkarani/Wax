@@ -77,7 +77,7 @@ import Testing
         config.enableVectorSearch = false
         let memory = try await Memory(at: url, config: config)
         for index in 0..<40 {
-            try await memory.save("Garden note \(index): the tomatoes in bed \(index) need water on day \(index).")
+            try await memory.remember("Garden note \(index): the tomatoes in bed \(index) need water on day \(index).")
         }
         try await memory.flush()
         let configuration = FoundationModelsMemorySessionConfig(embeddingPolicy: .never, memoryTokenBudget: .tokens(400))
@@ -129,14 +129,14 @@ import Testing
         config.reranking = RerankStage(provider: reranker, options: .default, scope: .hybridOnly, builtIn: .msMarcoMiniLM)
         let memory = Memory(orchestrator: try await MemoryOrchestrator(at: url, config: config))
         let user = ["wax.role": "user"]
-        try await memory.save("When should I water the garden this summer?", metadata: ["wax.role": "assistant"])
-        try await memory.save(
+        try await memory.remember("When should I water the garden this summer?", metadata: ["wax.role": "assistant"])
+        try await memory.remember(
             "Oh wow, that is really such a great and lovely question about the garden! "
                 + "I water my tomatoes at 7 on Tuesday evenings.",
             metadata: user
         )
         for index in 0..<12 {
-            try await memory.save("Wow, the garden sounds so lovely, take care and talk soon, number \(index)!", metadata: user)
+            try await memory.remember("Wow, the garden sounds so lovely, take care and talk soon, number \(index)!", metadata: user)
         }
         try await memory.flush()
 
@@ -163,8 +163,8 @@ import Testing
         config.enableVectorSearch = false
         let memory = try await Memory(at: url, config: config)
         #expect(try await memory.context(for: "Where does Maria live?") == nil)
-        try await memory.save("Maria: I live in Utrecht now.", metadata: ["wax.observed_at": "2026-05-08"])
-        try await memory.save("John: Does Maria still live in Delft?", metadata: ["wax.observed_at": "2026-05-07"])
+        try await memory.remember("Maria: I live in Utrecht now.", metadata: ["wax.observed_at": "2026-05-08"])
+        try await memory.remember("John: Does Maria still live in Delft?", metadata: ["wax.observed_at": "2026-05-07"])
         try await memory.flush()
         #expect(try await memory.context(for: "Where does Maria live?") == """
             [2026-05-07]

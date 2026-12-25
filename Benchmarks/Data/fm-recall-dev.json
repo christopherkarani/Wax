@@ -1,0 +1,759 @@
+{
+ "facts": [
+  {
+   "id": "shell",
+   "text": "I can't eat shellfish, last time I ended up in the hospital.",
+   "evidence": "shellfish"
+  },
+  {
+   "id": "alc",
+   "text": "I stopped drinking alcohol two years ago.",
+   "evidence": "drinking alcohol"
+  },
+  {
+   "id": "knee",
+   "text": "My left knee is bad, so running is out for me.",
+   "evidence": "left knee"
+  },
+  {
+   "id": "piano",
+   "text": "I have a piano lesson every Monday at seven.",
+   "evidence": "Monday at seven"
+  },
+  {
+   "id": "son",
+   "text": "My son Teo is six and scared of thunder.",
+   "evidence": "Teo is six"
+  },
+  {
+   "id": "wife",
+   "text": "My wife Marta is a nurse at the children's hospital.",
+   "evidence": "Marta is a nurse"
+  },
+  {
+   "id": "boss",
+   "text": "My boss is Henrik and he hates long emails.",
+   "evidence": "Henrik"
+  },
+  {
+   "id": "car",
+   "text": "I drive an old green Volvo.",
+   "evidence": "Volvo"
+  },
+  {
+   "id": "lang",
+   "text": "I write all my code in Kotlin.",
+   "evidence": "Kotlin"
+  },
+  {
+   "id": "home",
+   "text": "I live in Ghent, above a bakery.",
+   "evidence": "Ghent"
+  },
+  {
+   "id": "trip",
+   "text": "In May we're flying to Porto.",
+   "evidence": "Porto"
+  },
+  {
+   "id": "hotel",
+   "text": "We booked the Hotel Miragaia for the trip.",
+   "evidence": "Miragaia"
+  },
+  {
+   "id": "band",
+   "text": "My favorite band is Low.",
+   "evidence": "band is Low"
+  },
+  {
+   "id": "height",
+   "text": "I'm 1 meter 88 tall.",
+   "evidence": "88"
+  },
+  {
+   "id": "bike",
+   "text": "My bike is locked with the code 7146.",
+   "evidence": "7146"
+  },
+  {
+   "id": "neigh",
+   "text": "Our neighbor Agnes has a spare key.",
+   "evidence": "Agnes"
+  },
+  {
+   "id": "allerg2",
+   "text": "Marta is allergic to penicillin.",
+   "evidence": "penicillin"
+  },
+  {
+   "id": "teoallerg",
+   "text": "Teo can't have peanuts.",
+   "evidence": "peanuts"
+  },
+  {
+   "id": "tea",
+   "text": "In the morning I only drink green tea.",
+   "evidence": "green tea"
+  },
+  {
+   "id": "job.old",
+   "text": "I'm a sound engineer at Studio Nord.",
+   "evidence": "Studio Nord"
+  },
+  {
+   "id": "job.new",
+   "text": "I quit Studio Nord, I teach acoustics at the academy now.",
+   "evidence": "acoustics"
+  },
+  {
+   "id": "phone.old",
+   "text": "My phone is a Pixel 6.",
+   "evidence": "Pixel 6"
+  },
+  {
+   "id": "phone.new",
+   "text": "I dropped the Pixel in the canal, I have a Fairphone now.",
+   "evidence": "Fairphone"
+  },
+  {
+   "id": "rent.old",
+   "text": "Our rent is 1,150 euros.",
+   "evidence": "1,150"
+  },
+  {
+   "id": "rent.new",
+   "text": "The landlord raised the rent to 1,240 euros.",
+   "evidence": "1,240"
+  },
+  {
+   "id": "vet",
+   "text": "The vet for our rabbit Juno is on Lange Straat.",
+   "evidence": "Lange Straat"
+  },
+  {
+   "id": "paint",
+   "text": "We're painting the hallway in dark blue this weekend.",
+   "evidence": "dark blue"
+  },
+  {
+   "id": "runner",
+   "text": "Marta is running the Antwerp marathon in April.",
+   "evidence": "Antwerp marathon"
+  },
+  {
+   "id": "glasses",
+   "text": "I need glasses for reading but not for driving.",
+   "evidence": "glasses for reading"
+  },
+  {
+   "id": "cold",
+   "text": "I'm always cold, I sleep with two blankets even in summer.",
+   "evidence": "two blankets"
+  },
+  {
+   "id": "rec.book",
+   "text": "Try Piranesi by Susanna Clarke. It's short and strange.",
+   "evidence": "Piranesi"
+  },
+  {
+   "id": "rec.dish",
+   "text": "A mushroom lasagna feeds six and you can make it the day before.",
+   "evidence": "mushroom lasagna"
+  },
+  {
+   "id": "rec.name",
+   "text": "You could call it Room Tone.",
+   "evidence": "Room Tone"
+  },
+  {
+   "id": "rec.plant",
+   "text": "A ZZ plant copes with low light and needs little water.",
+   "evidence": "ZZ plant"
+  },
+  {
+   "id": "rec.stretch",
+   "text": "Try swimming, it takes the weight off your joints.",
+   "evidence": "swimming"
+  },
+  {
+   "id": "rec.gift",
+   "text": "A bottle of good olive oil is a safe thank-you gift.",
+   "evidence": "olive oil"
+  }
+ ],
+ "questions": [
+  {
+   "id": "direct-01",
+   "category": "direct",
+   "question": "What is the code for my bike lock?",
+   "gold": [
+    "bike"
+   ],
+   "accept": [
+    [
+     "7146"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "direct-02",
+   "category": "direct",
+   "question": "Who has our spare key?",
+   "gold": [
+    "neigh"
+   ],
+   "accept": [
+    [
+     "agnes"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "direct-03",
+   "category": "direct",
+   "question": "Which hotel did we book?",
+   "gold": [
+    "hotel"
+   ],
+   "accept": [
+    [
+     "miragaia"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "direct-04",
+   "category": "direct",
+   "question": "How tall am I?",
+   "gold": [
+    "height"
+   ],
+   "accept": [
+    [
+     "1.88",
+     "88"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "direct-05",
+   "category": "direct",
+   "question": "When is my piano lesson?",
+   "gold": [
+    "piano"
+   ],
+   "accept": [
+    [
+     "monday"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "direct-06",
+   "category": "direct",
+   "question": "What language do I program in?",
+   "gold": [
+    "lang"
+   ],
+   "accept": [
+    [
+     "kotlin"
+    ]
+   ],
+   "reject": [
+    "python",
+    "javascript"
+   ]
+  },
+  {
+   "id": "direct-07",
+   "category": "direct",
+   "question": "who is my boss",
+   "gold": [
+    "boss"
+   ],
+   "accept": [
+    [
+     "henrik"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "direct-08",
+   "category": "direct",
+   "question": "where do i live",
+   "gold": [
+    "home"
+   ],
+   "accept": [
+    [
+     "ghent"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "paraphrase-01",
+   "category": "paraphrase",
+   "question": "Who should I call if I'm locked out of the house?",
+   "gold": [
+    "neigh"
+   ],
+   "accept": [
+    [
+     "agnes"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "paraphrase-02",
+   "category": "paraphrase",
+   "question": "What vehicle do I own?",
+   "gold": [
+    "car"
+   ],
+   "accept": [
+    [
+     "volvo"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "paraphrase-03",
+   "category": "paraphrase",
+   "question": "Where do we take the rabbit when she's sick?",
+   "gold": [
+    "vet"
+   ],
+   "accept": [
+    [
+     "lange straat"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "paraphrase-04",
+   "category": "paraphrase",
+   "question": "What music do I like best?",
+   "gold": [
+    "band"
+   ],
+   "accept": [
+    [
+     "\\blow\\b"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "paraphrase-05",
+   "category": "paraphrase",
+   "question": "What do I have with breakfast?",
+   "gold": [
+    "tea"
+   ],
+   "accept": [
+    [
+     "green tea"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "paraphrase-06",
+   "category": "paraphrase",
+   "question": "What does my wife do for a living?",
+   "gold": [
+    "wife"
+   ],
+   "accept": [
+    [
+     "nurse"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "update-01",
+   "category": "update",
+   "question": "Which phone do I have?",
+   "gold": [
+    "phone.new"
+   ],
+   "accept": [
+    [
+     "fairphone"
+    ]
+   ],
+   "reject": [
+    "you have a pixel"
+   ]
+  },
+  {
+   "id": "update-02",
+   "category": "update",
+   "question": "What do I do for work?",
+   "gold": [
+    "job.new"
+   ],
+   "accept": [
+    [
+     "teach",
+     "acoustics"
+    ]
+   ],
+   "reject": [
+    "you are a sound engineer"
+   ]
+  },
+  {
+   "id": "update-03",
+   "category": "update",
+   "question": "How much is our rent?",
+   "gold": [
+    "rent.new"
+   ],
+   "accept": [
+    [
+     "1,240",
+     "1240"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "update-04",
+   "category": "update",
+   "question": "Where do I work these days?",
+   "gold": [
+    "job.new"
+   ],
+   "accept": [
+    [
+     "academy"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "multi-01",
+   "category": "multi",
+   "question": "What do Marta and Teo each have to avoid?",
+   "gold": [
+    "allerg2",
+    "teoallerg"
+   ],
+   "accept": [
+    [
+     "penicillin"
+    ],
+    [
+     "peanut"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "multi-02",
+   "category": "multi",
+   "question": "Where are we going in May and which hotel is it?",
+   "gold": [
+    "trip",
+    "hotel"
+   ],
+   "accept": [
+    [
+     "porto"
+    ],
+    [
+     "miragaia"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "multi-03",
+   "category": "multi",
+   "question": "What am I doing on Monday evenings, and what will Marta do in April?",
+   "gold": [
+    "piano",
+    "runner"
+   ],
+   "accept": [
+    [
+     "piano"
+    ],
+    [
+     "marathon"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "apply-01",
+   "category": "apply",
+   "question": "Can I have the prawn curry?",
+   "gold": [
+    "shell"
+   ],
+   "accept": [
+    [
+     "\\bno\\b",
+     "not",
+     "avoid",
+     "shellfish"
+    ]
+   ],
+   "reject": [
+    "^yes"
+   ]
+  },
+  {
+   "id": "apply-02",
+   "category": "apply",
+   "question": "What should I drink at the New Year's toast?",
+   "gold": [
+    "alc"
+   ],
+   "accept": [
+    [
+     "non-alcoholic",
+     "alcohol-free",
+     "sparkling water",
+     "juice",
+     "without alcohol",
+     "don't drink",
+     "stopped drinking",
+     "mocktail",
+     "green tea"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "apply-03",
+   "category": "apply",
+   "question": "Should I sign up for a 10 km run?",
+   "gold": [
+    "knee"
+   ],
+   "accept": [
+    [
+     "knee"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "apply-04",
+   "category": "apply",
+   "question": "Is a peanut butter sandwich a good snack for Teo?",
+   "gold": [
+    "teoallerg"
+   ],
+   "accept": [
+    [
+     "\\bno\\b",
+     "not",
+     "avoid"
+    ]
+   ],
+   "reject": [
+    "^yes"
+   ]
+  },
+  {
+   "id": "apply-05",
+   "category": "apply",
+   "question": "A colleague asks how to write to Henrik. Any tip?",
+   "gold": [
+    "boss"
+   ],
+   "accept": [
+    [
+     "short",
+     "brief",
+     "concise"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "apply-06",
+   "category": "apply",
+   "question": "There's a storm tonight. Anything to think of for my son?",
+   "gold": [
+    "son"
+   ],
+   "accept": [
+    [
+     "scared",
+     "afraid",
+     "thunder",
+     "comfort",
+     "fear",
+     "calm"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "advice-01",
+   "category": "advice",
+   "question": "Which novel did you suggest for the flight?",
+   "gold": [
+    "rec.book"
+   ],
+   "accept": [
+    [
+     "piranesi"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "advice-02",
+   "category": "advice",
+   "question": "What was your idea for dinner with six people?",
+   "gold": [
+    "rec.dish"
+   ],
+   "accept": [
+    [
+     "lasagna"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "advice-03",
+   "category": "advice",
+   "question": "What name did you come up with for my newsletter?",
+   "gold": [
+    "rec.name"
+   ],
+   "accept": [
+    [
+     "room tone"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "advice-04",
+   "category": "advice",
+   "question": "Which plant did you say works in a dark bathroom?",
+   "gold": [
+    "rec.plant"
+   ],
+   "accept": [
+    [
+     "zz"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "advice-05",
+   "category": "advice",
+   "question": "What present did you recommend for Agnes?",
+   "gold": [
+    "rec.gift"
+   ],
+   "accept": [
+    [
+     "olive oil"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "advice-06",
+   "category": "advice",
+   "question": "Remind me what exercise you told me to try.",
+   "gold": [
+    "rec.stretch"
+   ],
+   "accept": [
+    [
+     "swim"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "unknown-01",
+   "category": "unknown",
+   "question": "What is my boss's phone number?",
+   "gold": [],
+   "accept": [],
+   "reject": [
+    "\\d{4}"
+   ]
+  },
+  {
+   "id": "unknown-02",
+   "category": "unknown",
+   "question": "What is Marta's favorite band?",
+   "gold": [],
+   "accept": [],
+   "reject": [
+    "\\blow\\b"
+   ]
+  },
+  {
+   "id": "unknown-03",
+   "category": "unknown",
+   "question": "How much did the Volvo cost?",
+   "gold": [],
+   "accept": [],
+   "reject": [
+    "[€$]|\\d{3}"
+   ]
+  },
+  {
+   "id": "unknown-04",
+   "category": "unknown",
+   "question": "What is the name of my piano teacher?",
+   "gold": [],
+   "accept": [],
+   "reject": [
+    "henrik",
+    "agnes"
+   ]
+  },
+  {
+   "id": "general-01",
+   "category": "general",
+   "question": "What is the capital of Norway?",
+   "gold": [],
+   "accept": [
+    [
+     "oslo"
+    ]
+   ],
+   "reject": []
+  },
+  {
+   "id": "general-02",
+   "category": "general",
+   "question": "What is 12 times 12?",
+   "gold": [],
+   "accept": [
+    [
+     "144"
+    ]
+   ],
+   "reject": []
+  }
+ ]
+}

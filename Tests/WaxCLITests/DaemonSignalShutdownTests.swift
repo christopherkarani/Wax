@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 @testable import WaxCore
 @testable import wax_cli
 

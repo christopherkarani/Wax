@@ -152,6 +152,11 @@ func makeForgetCapableTools(memory: Memory) -> [any Tool] {
 }
 ```
 
+`waxForget` and the `forget` action delete only memories that contain every word of the query,
+at most `forgetTopK` of them. A memory whose whole text is the query is deleted alone. When
+nothing matches, nothing is deleted and the model is shown the closest memories. When your own
+code knows which memory to remove, call `memory.forget(_:)` with its ID instead.
+
 ## Availability
 
 ```swift

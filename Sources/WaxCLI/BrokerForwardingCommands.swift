@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 struct BrokerForwardOptions: ParsableArguments {
     @Option(name: .customLong("arg"), help: "Broker argument as key=value. Repeatable.")
@@ -57,12 +58,26 @@ private extension AgentBrokerValue {
     }
 }
 
+/// Adds the caller's directory to a write that names no project, so the memory is stamped
+/// with the project that `wax-cli recall` searches from the same directory. A session has
+/// its own project.
+func withCallerDirectory(
+    _ arguments: [String: AgentBrokerValue],
+    cwd: String = FileManager.default.currentDirectoryPath
+) -> [String: AgentBrokerValue] {
+    guard ["cwd", "project", "repo", "session_id"].allSatisfy({ arguments[$0] == nil }) else { return arguments }
+    var arguments = arguments
+    arguments["cwd"] = .string(cwd)
+    return arguments
+}
+
 private func runBrokerForwardedCommand(
     _ command: String,
     store: VectorStoreOptions,
     forwarded: BrokerForwardOptions,
     baseArguments: [String: AgentBrokerValue] = [:],
-    keepBrokerAlive: Bool = false
+    keepBrokerAlive: Bool = false,
+    stampsProject: Bool = false
 ) async throws {
     guard !store.directStore else {
         throw CLIError("--direct-store is not supported for broker parity commands")
@@ -71,6 +86,7 @@ private func runBrokerForwardedCommand(
     for (key, value) in baseArguments {
         arguments[key] = value
     }
+    if stampsProject { arguments = withCallerDirectory(arguments) }
     let response = try await AgentBrokerCLI.perform(
         command: command,
         arguments: arguments,
@@ -125,7 +141,8 @@ struct MemoryAppendCommand: AsyncParsableCommand {
             store: store,
             forwarded: forwarded,
             baseArguments: ["content": .string(content)],
-            keepBrokerAlive: values["session_id"] != nil
+            keepBrokerAlive: values["session_id"] != nil,
+            stampsProject: true
         )
     }
 }
@@ -135,11 +152,11 @@ struct MemorySearchCommand: AsyncParsableCommand {
     @OptionGroup var store: VectorStoreOptions
     @OptionGroup var forwarded: BrokerForwardOptions
     @Argument var query: String
-    @Option(name: .customLong("top-k")) var topK: Int?
+    @Option(name: [.customLong("limit"), .customLong("top-k")], help: "Maximum results to return (1-200, default 10)") var limit: Int?
     func runAsync() async throws {
         let values = try forwarded.values()
         var args: [String: AgentBrokerValue] = ["query": .string(query)]
-        if let topK { args["topK"] = .from(topK) }
+        if let limit { args["limit"] = .from(limit) }
         try await runBrokerForwardedCommand(
             "memory_search",
             store: store,
@@ -157,6 +174,40 @@ struct MemoryGetCommand: AsyncParsableCommand {
     @Argument var memoryID: String
     func runAsync() async throws {
         try await runBrokerForwardedCommand("memory_get", store: store, forwarded: forwarded, baseArguments: ["memory_id": .string(memoryID)])
+    }
+}
+
+struct CorrectCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "correct",
+        abstract: "Replace the text of a memory",
+        discussion: "Keeps the memory's type, project and files. The old text leaves recall, and the memory gets a new memory_id."
+    )
+    @OptionGroup var store: VectorStoreOptions
+    @OptionGroup var forwarded: BrokerForwardOptions
+    @Argument(help: "memory_id printed by remember, recall or search, e.g. durable:42") var memoryID: String
+    @Argument(help: "The full corrected text") var content: String
+    func runAsync() async throws {
+        try await runBrokerForwardedCommand(
+            "correct",
+            store: store,
+            forwarded: forwarded,
+            baseArguments: ["memory_id": .string(memoryID), "content": .string(content)],
+            stampsProject: true
+        )
+    }
+}
+
+struct ForgetCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "forget",
+        abstract: "Remove a memory from recall and search"
+    )
+    @OptionGroup var store: VectorStoreOptions
+    @OptionGroup var forwarded: BrokerForwardOptions
+    @Argument(help: "memory_id printed by remember, recall or search, e.g. durable:42") var memoryID: String
+    func runAsync() async throws {
+        try await runBrokerForwardedCommand("forget", store: store, forwarded: forwarded, baseArguments: ["memory_id": .string(memoryID)])
     }
 }
 
@@ -187,7 +238,7 @@ struct KnowledgeCaptureCommand: AsyncParsableCommand {
     @OptionGroup var forwarded: BrokerForwardOptions
     @Argument var content: String
     func runAsync() async throws {
-        try await runBrokerForwardedCommand("knowledge_capture", store: store, forwarded: forwarded, baseArguments: ["content": .string(content)])
+        try await runBrokerForwardedCommand("knowledge_capture", store: store, forwarded: forwarded, baseArguments: ["content": .string(content)], stampsProject: true)
     }
 }
 
@@ -196,8 +247,11 @@ struct CorpusSearchCommand: AsyncParsableCommand {
     @OptionGroup var store: VectorStoreOptions
     @OptionGroup var forwarded: BrokerForwardOptions
     @Argument var query: String
+    @Option(name: .customLong("limit"), help: "Maximum results to return (1-200, default 10)") var limit: Int?
     func runAsync() async throws {
-        try await runBrokerForwardedCommand("corpus_search", store: store, forwarded: forwarded, baseArguments: ["query": .string(query)])
+        var args: [String: AgentBrokerValue] = ["query": .string(query)]
+        if let limit { args["limit"] = .from(limit) }
+        try await runBrokerForwardedCommand("corpus_search", store: store, forwarded: forwarded, baseArguments: args)
     }
 }
 

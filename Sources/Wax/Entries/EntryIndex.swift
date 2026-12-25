@@ -20,6 +20,8 @@ struct EntryIndex {
     /// Frames of each named user, chunks included.
     private(set) var frameCountByUser: [String: Int] = [:]
     private var frameIdByStoredID: [MemoryID: UInt64] = [:]
+    /// The first frame of each ID; ``frameIdByStoredID`` moves on when words are cut.
+    private var firstFrameIdByStoredID: [MemoryID: UInt64] = [:]
     /// For memories whose words were cut, in the frame of ``frameIdByStoredID``.
     private var blankByteCountByStoredID: [MemoryID: Int] = [:]
     private var childFrameIds: [UInt64: [UInt64]] = [:]
@@ -62,6 +64,7 @@ struct EntryIndex {
             framesWithoutStoredID.append(frame.id)
             return
         }
+        if firstFrameIdByStoredID[id] == nil { firstFrameIdByStoredID[id] = frame.id }
         // A memory whose words were cut is stored again under its ID. The frame with the most
         // cuts counts, then the newest: a copy from another device can arrive late and uncut.
         let blankByteCount = Set(ByteRange.decodeList(entries[EntryMetadata.redactionsApplied]).joined()).count
@@ -125,6 +128,15 @@ struct EntryIndex {
             }
         }
         return found
+    }
+
+    /// The frame that first held this entry, before corrections and cuts stored it again.
+    func firstFrameId(of frame: FrameMeta) -> UInt64 {
+        guard let id = frame.entry(MemoryID.metadataKey).flatMap(MemoryID.init) else { return frame.id }
+        guard linkedVersions[id] != nil else { return firstFrameIdByStoredID[id] ?? frame.id }
+        return versions(of: id)
+            .compactMap { firstFrameIdByStoredID[$0] ?? frameIdByDerivedID[$0] }
+            .min() ?? frame.id
     }
 
     /// The frame and everything derived from it: chunks, and what was extracted from them.

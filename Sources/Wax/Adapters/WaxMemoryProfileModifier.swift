@@ -137,13 +137,7 @@ struct WaxMemoryTurnRecorder: Sendable {
                 ).block?.text
                 return turn
             }
-            let context = try await WaxMemoryToolExecutor.searchWithFallback(
-                memory: memory,
-                config: configuration.toolConfig,
-                query: text,
-                topK: max(1, builder.maxItems),
-                embeddingPolicy: configuration.embeddingPolicy
-            )
+            let context = try await configuration.recall(for: text, from: memory)
             turn.memoryBlock = builder.memoryBlock(context: context)
         } catch {
             try Task.checkCancellation()
@@ -169,7 +163,7 @@ struct WaxMemoryTurnRecorder: Sendable {
 
     private func save(_ text: String, metadata: [String: String]) async {
         do {
-            try await memory.save(text, metadata: metadata)
+            try await memory.remember(text, metadata: metadata)
         } catch {
             report(error, doing: "save turn", fallback: "turn not saved")
         }

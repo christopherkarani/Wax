@@ -663,14 +663,35 @@ if ! grep -Eq '^WaxIntegrationTests\.miniLMEmbedderMemoryStaysFlatUnderConcurren
   exit 1
 fi
 
-# soak-smoke and burn-smoke run nightly, not on every PR; the nightly workflow
-# also runs the quarantine mode.
+# race-check fails on a ThreadSanitizer report even when every test passed.
+assert_race_check_contract() {
+  : >"$CAPTURED_COMMANDS"
+  STUB_LOG_CONTENT='Test run with 3 tests in 1 suite passed after 1.0 seconds.'
+  if ! run_race_check >/dev/null 2>&1; then
+    echo "FAIL: race-check must pass when the tests pass without a report" >&2
+    return 1
+  fi
+  if ! grep -Fq -- '--sanitize=thread -Xswiftc -DWAX_RACE_CHECK' "$CAPTURED_COMMANDS"; then
+    echo "FAIL: race-check must build with ThreadSanitizer and WAX_RACE_CHECK" >&2
+    return 1
+  fi
+  STUB_LOG_CONTENT=$'WARNING: ThreadSanitizer: data race (pid=1)\nTest run with 3 tests in 1 suite passed after 1.0 seconds.'
+  if run_race_check >/dev/null 2>&1; then
+    echo "FAIL: race-check must fail when ThreadSanitizer reports a race" >&2
+    return 1
+  fi
+  STUB_LOG_CONTENT="Executed 1 test, with 0 failures"
+}
+assert_race_check_contract
+
+# These run nightly, not on every PR; the nightly workflow also runs the
+# quarantine mode.
 NIGHTLY="$ROOT_DIR/.github/workflows/nightly-gates.yml"
-if grep -Eq 'soak-smoke|burn-smoke' "$QUALITY_GATES"; then
-  echo "FAIL: soak-smoke and burn-smoke belong in nightly-gates.yml, not the PR gate" >&2
+if grep -Eq 'soak-smoke|burn-smoke|race-check' "$QUALITY_GATES"; then
+  echo "FAIL: soak-smoke, burn-smoke and race-check belong in nightly-gates.yml, not the PR gate" >&2
   exit 1
 fi
-for mode in soak-smoke burn-smoke quarantine; do
+for mode in soak-smoke burn-smoke race-check quarantine; do
   if ! grep -Fq "$mode" "$NIGHTLY"; then
     echo "FAIL: nightly-gates.yml must run $mode" >&2
     exit 1

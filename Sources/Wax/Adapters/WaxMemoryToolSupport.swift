@@ -137,7 +137,8 @@ public struct WaxMemoryToolConfig: Sendable, Equatable {
     /// When `embeddingPolicy == .always` and vector search fails, retry with text-only.
     public var fallbackToTextOnVectorFailure: Bool
     public var rememberMetadata: [String: String]
-    /// Default number of frames to delete for `forget` (clamped to `maxSearchTopK`).
+    /// Default number of memories `forget` may delete (clamped to `maxSearchTopK`).
+    /// Only memories that contain every word of the query are deleted, however high this is.
     public var forgetTopK: Int
     /// Controls length of rendered tool messages.
     public var resultVerbosity: WaxMemoryToolResultVerbosity
@@ -198,7 +199,7 @@ public struct WaxMemoryToolConfig: Sendable, Equatable {
     public func searchOptions(
         topK requestedTopK: Int? = nil,
         alpha requestedAlpha: Float? = nil
-    ) -> Memory.SearchOptions {
+    ) -> Memory.RecallOptions {
         // No requested or configured weight leaves the mode unset: hybrid at the store's default.
         let mode: Memory.RetrievalMode? = switch embeddingPolicy {
         case .never:
@@ -210,17 +211,17 @@ public struct WaxMemoryToolConfig: Sendable, Equatable {
                 .hybrid(alpha: alpha(weight))
             }
         }
-        return Memory.SearchOptions(
-            topK: topK(requestedTopK),
+        return Memory.RecallOptions(
+            limit: topK(requestedTopK),
             includeSurrogates: false,
             timeRange: nil,
             mode: mode
         )
     }
 
-    public func textOnlySearchOptions(topK requestedTopK: Int? = nil) -> Memory.SearchOptions {
-        Memory.SearchOptions(
-            topK: topK(requestedTopK),
+    public func textOnlySearchOptions(topK requestedTopK: Int? = nil) -> Memory.RecallOptions {
+        Memory.RecallOptions(
+            limit: topK(requestedTopK),
             includeSurrogates: false,
             timeRange: nil,
             mode: .textOnly
@@ -249,6 +250,21 @@ public struct WaxMemoryToolRenderer: Sendable {
         }
         let noun = count == 1 ? "frame" : "frames"
         return "Deleted \(count) memory \(noun) matching \"\(query)\"."
+    }
+
+    /// Nothing contained every word of the query. Shows what came close, so the model can
+    /// pick one and ask again.
+    package static func renderForgetNoMatch(
+        query: String,
+        closest: [String],
+        maxItemCharacters: Int
+    ) -> String {
+        var lines = ["Nothing deleted: no memory contains every word of \"\(query)\". Closest memories:"]
+        for (index, text) in closest.prefix(3).enumerated() {
+            lines.append("\(index + 1). \(truncate(text, maxCharacters: maxItemCharacters))")
+        }
+        lines.append("To delete one of these, forget again with words copied from it.")
+        return lines.joined(separator: "\n")
     }
 
     /// Partial forget failure after some frames were already deleted.
@@ -506,7 +522,7 @@ public enum WaxMemoryToolExecutor: Sendable {
                 message: "content exceeds maxContentCharacters (\(config.maxContentCharacters))."
             )
         }
-        try await memory.save(content, metadata: config.rememberMetadata)
+        try await memory.remember(content, metadata: config.rememberMetadata)
         return .ok(
             action: .remember,
             message: WaxMemoryToolRenderer.renderRemember(contentLength: content.count)
@@ -580,18 +596,26 @@ public enum WaxMemoryToolExecutor: Sendable {
             return .error(action: "forget", message: "query is required for action=forget.")
         }
 
-        let resolvedTopK = config.resolvedForgetTopK(topK)
-        // Prefer text-only for forget so deletion does not depend on vector availability.
-        let context = try await memory.search(
-            query,
-            options: config.textOnlySearchOptions(topK: resolvedTopK)
-        )
+        // Text-only, so deletion does not depend on vector availability. Search wide and let
+        // `ForgetMatcher` choose: a hit that shares one word with the query is not a match.
+        var options = config.textOnlySearchOptions(topK: config.maxSearchTopK)
+        options.inferTimeRange = false
+        let hits = try await memory.recall(query, options: options).items
+        let candidates = try await memory.forgetCandidates(for: hits)
+        let frameIDs = ForgetMatcher(query: query)
+            .matches(in: candidates)
+            .prefix(config.resolvedForgetTopK(topK))
+            .map(\.rootFrameID)
 
-        var frameIDs: [UInt64] = []
-        var seen = Set<UInt64>()
-        for item in context.items {
-            guard seen.insert(item.frameId).inserted else { continue }
-            frameIDs.append(item.frameId)
+        if frameIDs.isEmpty, !candidates.isEmpty {
+            return .ok(
+                action: .forget,
+                message: WaxMemoryToolRenderer.renderForgetNoMatch(
+                    query: query,
+                    closest: candidates.map(\.memoryText),
+                    maxItemCharacters: config.maxItemCharacters
+                )
+            )
         }
 
         let outcome = await deleteFramesReportingCount(
@@ -646,6 +670,9 @@ public enum WaxMemoryToolExecutor: Sendable {
     /// (`.always` / `.automatic`), a vector failure retries as text-only. When fallback is
     /// false, failures are thrown (fail closed).
     ///
+    /// Date words in the query never filter by save time. "Which mountain did I hike last week?"
+    /// asks when something happened, and the memory that answers it may have been saved today.
+    ///
     /// - Parameter embeddingPolicy: When non-`nil`, overrides ``WaxMemoryToolConfig/embeddingPolicy``
     ///   for this search (used by session prepare to honor session-level policy).
     public static func searchWithFallback(
@@ -672,23 +699,25 @@ public enum WaxMemoryToolExecutor: Sendable {
         query: String,
         alpha: Float? = nil,
         embeddingPolicy: Memory.EmbeddingPolicy?,
-        configure: (inout Memory.SearchOptions) -> Void
+        configure: (inout Memory.RecallOptions) -> Void
     ) async throws -> RAGContext {
         var effective = config
         if let embeddingPolicy {
             effective.embeddingPolicy = embeddingPolicy
         }
         var primary = effective.searchOptions(alpha: alpha)
+        primary.inferTimeRange = false
         configure(&primary)
         do {
-            return try await memory.search(query, options: primary)
+            return try await memory.recall(query, options: primary)
         } catch {
             guard effective.fallbackToTextOnVectorFailure else { throw error }
             switch effective.embeddingPolicy {
             case .always, .automatic:
                 var textOnly = effective.textOnlySearchOptions()
+                textOnly.inferTimeRange = false
                 configure(&textOnly)
-                return try await memory.search(query, options: textOnly)
+                return try await memory.recall(query, options: textOnly)
             case .never:
                 throw error
             }

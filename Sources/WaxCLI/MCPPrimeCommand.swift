@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Wax
+import WaxBroker
 
 enum MCPPrimeHost: String, CaseIterable, ExpressibleByArgument {
     case claude

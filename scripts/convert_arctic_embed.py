@@ -47,7 +47,7 @@ OUTPUT_DIR = os.path.join(
 MLPACKAGE_PATH = os.path.join(OUTPUT_DIR, "snowflake-arctic-embed-s.mlpackage")
 MLMODELC_PATH = os.path.join(OUTPUT_DIR, "snowflake-arctic-embed-s.mlmodelc")
 
-# Must match BertTokenizer.sequenceLengthBuckets in ArcticEmbeddings.swift
+# Must match sequenceLengthBuckets in WaxSentenceEmbedding/SentenceEmbeddings.swift
 SEQ_LENGTHS = [32, 64, 128, 256, 384, 512]
 
 # Batch 1 = CLI/MCP single-query path (makeCommandLineEmbedder uses batchSize=1)

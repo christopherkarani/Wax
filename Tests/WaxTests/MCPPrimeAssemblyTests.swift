@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wax
+@testable import WaxBroker
 
 private let familyEmoji = "👨‍👩‍👧‍👦"
 private let trustHeader = MCPPrimeAssembly.trustHeader

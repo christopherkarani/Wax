@@ -5,7 +5,7 @@ import WaxVectorSearch
 ///
 /// `hybrid(alpha: nil)` means no weight was chosen: the store searching resolves it to the
 /// ``HybridTextWeight`` default for the embedder serving it.
-/// Broker, MCP, CLI, and `Memory.search` requests carry this until a store resolves it.
+/// Broker, MCP, CLI, and `Memory.recall` requests carry this until a store resolves it.
 package enum SearchModeRequest: Sendable, Equatable {
     case textOnly
     case vectorOnly

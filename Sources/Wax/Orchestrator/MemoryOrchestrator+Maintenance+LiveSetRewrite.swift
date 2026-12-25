@@ -1,5 +1,6 @@
 import Foundation
 import WaxCore
+import WaxTextSearch
 
 package extension MemoryOrchestrator {
     /// Rewrite the current committed store into a new `.wax` file.
@@ -91,7 +92,11 @@ package extension MemoryOrchestrator {
             )
         }
         let committedLexManifest = await wax.committedLexIndexManifest()
-        let committedLexBytes = try await wax.readCommittedLexIndexBytes()
+        var committedLexBytes = try await wax.readCommittedLexIndexBytes()
+        if options.dropNonLivePayloads, committedLexBytes != nil,
+           sourceFrames.contains(where: { $0.status == .deleted }) {
+            committedLexBytes = try await FTS5SearchEngine.load(from: wax).serializeWithoutRemovedText()
+        }
         let committedVectors = try await wax.readCommittedVectors()
         let sourceMemoryBinding = await wax.memoryBinding()
 
@@ -124,10 +129,10 @@ package extension MemoryOrchestrator {
                     }
                 }
 
-                let isLiveFrame = frame.status == .active && frame.supersededBy == nil
+                let needsPayload = frame.needsPayload
                 let content: Data
                 let compression: CanonicalEncoding
-                if options.dropNonLivePayloads && !isLiveFrame {
+                if options.dropNonLivePayloads && !needsPayload {
                     content = Data()
                     compression = .plain
                     droppedPayloadFrames += 1
@@ -135,7 +140,7 @@ package extension MemoryOrchestrator {
                     content = try await wax.frameContent(frameId: frame.id)
                     compression = frame.canonicalEncoding
                 }
-                let subset = Self.subsetForRewrite(from: frame)
+                let subset = Self.subsetForRewrite(from: frame, dropsDeletedText: options.dropNonLivePayloads)
                 let rewrittenId = try await rewritten.put(
                     content,
                     options: subset,
@@ -229,8 +234,42 @@ package extension MemoryOrchestrator {
         )
     }
 
-    private static func subsetForRewrite(from frame: FrameMeta) -> FrameMetaSubset {
-        FrameMetaSubset(
+    /// What a deleted frame keeps when its text is dropped: whose it was, its place among the
+    /// others, what it replaced, and what syncing its removal needs.
+    private static let metadataKeptWithoutText: Set<String> = [
+        MemoryID.metadataKey,
+        EntryMetadata.user,
+        MemoryMetadataKeys.createdAtMs,
+        EntryMetadata.replaces,
+        EntryMetadata.factReplaces,
+        EntryMetadata.redactionsApplied,
+        EntryMetadata.deviceOnly,
+        EntryMetadata.target,
+    ]
+
+    /// `searchText` repeats the content, and titles, tags and metadata can quote it, so dropping
+    /// a deleted frame's content drops them too.
+    private static func subsetForRewrite(from frame: FrameMeta, dropsDeletedText: Bool) -> FrameMetaSubset {
+        if dropsDeletedText, frame.status == .deleted {
+            var kept = frame.metadata?.entries.filter { metadataKeptWithoutText.contains($0.key) } ?? [:]
+            if frame.isEntryRoot, kept[MemoryID.metadataKey] == nil {
+                // Without a stored ID, the ID is a hash of all the metadata.
+                kept[MemoryID.metadataKey] = MemoryID(document: frame).description
+            }
+            return FrameMetaSubset(
+                kind: frame.kind,
+                role: frame.role,
+                parentId: frame.parentId,
+                chunkIndex: frame.chunkIndex,
+                chunkCount: frame.chunkCount,
+                chunkManifest: frame.chunkManifest,
+                status: frame.status,
+                supersedes: frame.supersedes,
+                supersededBy: frame.supersededBy,
+                metadata: kept.isEmpty ? nil : Metadata(kept)
+            )
+        }
+        return FrameMetaSubset(
             uri: frame.uri,
             title: frame.title,
             kind: frame.kind,
@@ -287,18 +326,18 @@ package extension MemoryOrchestrator {
         payloadSizes.reserveCapacity(frames.count)
 
         for frame in frames {
-            let isLiveFrame = frame.status == .active && frame.supersededBy == nil
-            let payloadLength = dropNonLivePayloads && !isLiveFrame ? 0 : frame.payloadLength
-            let canonicalEncoding = dropNonLivePayloads && !isLiveFrame
+            let needsPayload = frame.needsPayload
+            let payloadLength = dropNonLivePayloads && !needsPayload ? 0 : frame.payloadLength
+            let canonicalEncoding = dropNonLivePayloads && !needsPayload
                 ? CanonicalEncoding.plain
                 : frame.canonicalEncoding
-            let canonicalLength = dropNonLivePayloads && !isLiveFrame
+            let canonicalLength = dropNonLivePayloads && !needsPayload
                 ? 0
                 : (frame.canonicalLength ?? frame.payloadLength)
             let put = PutFrame(
                 frameId: frame.id,
                 timestampMs: frame.timestamp,
-                options: subsetForRewrite(from: frame),
+                options: subsetForRewrite(from: frame, dropsDeletedText: dropNonLivePayloads),
                 payloadOffset: 0,
                 payloadLength: payloadLength,
                 canonicalEncoding: canonicalEncoding,
