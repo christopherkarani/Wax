@@ -12,6 +12,7 @@ depends on the parent package with the `MiniLMEmbeddings`, `ArcticEmbeddings` an
 | LongMemEval-S retrieval | Does Wax find the evidence sessions/turns? | LongMemEval `src/retrieval` (commit 9e0b455f) |
 | LongMemEval-S QA | Answer accuracy with Wax as the memory | LongMemEval `src/generation`, `src/evaluation` |
 | LoCoMo retrieval + QA | Evidence recall and LLM-judge accuracy (J) | Mem0 `evaluation/` (commit aae5989e) |
+| Foundation Models recall | Does Apple's on-device model answer from `.waxMemory`? | this repo, `Data/fm-recall.json` |
 | Systems | Ingest rate, disk, cold open, query latency, recall@10 vs exact | MS MARCO passages + all-MiniLM-L6-v2 |
 
 ## Layout
@@ -20,6 +21,8 @@ depends on the parent package with the `MiniLMEmbeddings`, `ArcticEmbeddings` an
 Sources/WaxBench/main.swift       wax-bench retrieve: fresh store per job, public Memory API only
 Sources/WaxBench/Perf.swift       wax-bench perf: ingest / query timing on precomputed vectors
 Sources/WaxBench/HTTPEmbeddings.swift  --embedder http://...: embed through scripts/embed_server.py
+Sources/WaxFMBench/               wax-fm-bench: recall through Apple's on-device model
+scripts/fm_recall_score.py        scores wax-fm-bench answers, splitting search misses from model misses
 scripts/longmemeval_prepare.py    LongMemEval JSON -> jobs + gold (official corpus and filter logic)
 scripts/longmemeval_score_retrieval.py  official recall_any/recall_all/ndcg_any, turn->session
 scripts/longmemeval_baselines.py  bm25 / bm25norm / minilm / contriever / stella reference retrievers
@@ -181,3 +184,67 @@ bash $S/perf_run_all.sh                                                     # 1-
 Run it on an idle machine; `machine.json` records the load average at start. Wax runs at
 10k and 100k only: every commit still rewrites the full-text and vector indexes, so ingest
 through the public `Memory` API slows as the store grows and 1M is not practical (see the report).
+
+## 5. Foundation Models recall
+
+Needs macOS 27, Xcode 27 and Apple Intelligence. Results apply to the model variant each row
+records: Macs with M3 or later and at least 12 GB run AFM 3 Core Advanced (20 billion parameters),
+which among iPhones only the 17 Pro, 18 Pro, Air and Duo have. Other supported iPhones run AFM 3
+Core (3 billion), as do M1 and M2 Macs ([Apple's list](https://developer.apple.com/documentation/foundationmodels/detecting-available-apple-foundation-models)).
+
+One person tells the on-device model 61 facts, each
+in its own session, and 84 questions follow in new sessions: same words, paraphrases, changed facts,
+two facts at once, look-alikes, who said it, facts buried in long messages, instructions hidden in
+saved text, things never told, and general knowledge.
+
+```bash
+D=Benchmarks/Data/fm-recall.json; FM=Benchmarks/.build/release/wax-fm-bench
+$FM teach --data $D --out $RUNS/taught.jsonl              # record the model's real replies once
+for c in none full user-only gold tool; do
+  $FM answer --data $D --taught $RUNS/taught.jsonl --condition $c --out $RUNS/$c.jsonl
+done
+$FM answer --data $D --taught $RUNS/taught.jsonl --noise 2000 --out $RUNS/full-2000.jsonl
+$FM answer --data $D --taught $RUNS/taught.jsonl --characters 2400 --items 8 --out $RUNS/full-2400.jsonl
+$FM answer --data $D --taught $RUNS/taught.jsonl --persist yes --passes 3 --out $RUNS/persist.jsonl
+$FM chat --data $D --taught $RUNS/taught.jsonl --session modifier     # or plain, wrapper
+$FM concurrent --data $D --taught $RUNS/taught.jsonl --sessions 8
+python3 -I $S/fm_recall_score.py --data $D --failures $RUNS/{none,full,user-only,gold,tool}.jsonl
+```
+
+- `full` saves both sides of every turn (the default), `user-only` the user's side. `gold` stores only
+  the facts that answer the question, which is the model's ceiling. `tool` gives the model
+  `waxRecall` instead of recalling before the prompt. `none` has no memory.
+- `--persist yes` also saves the questions and answers, as an app would, so later passes search a
+  store that holds earlier questions.
+- `--model stub` skips the model and measures only whether the facts reach it.
+- Scoring uses patterns, not a judge model, so read the output of `--failures` too.
+
+Choose changes on the development set, `Data/fm-recall-dev.json`, then confirm them once on
+`fm-recall.json`. Its earlier chats are written by hand in `Data/fm-recall-dev-taught.jsonl`, so skip
+`teach` and pass that file as `--taught`. They include old questions, refusals, wrong replies and
+advice from the model that later questions ask about.
+
+### On an iPhone
+
+`FMBenchApp` runs the same commands on a phone with iOS 27. Keep it unlocked and the app open: iOS
+limits the model in the background. `--out`, `--taught` and `--prompts` are file names in the
+app's Documents.
+
+```bash
+cd Benchmarks/FMBenchApp
+xcodebuild -project FMBenchApp.xcodeproj -scheme FMBenchApp -configuration Release \
+  -destination "id=$PHONE" -derivedDataPath $RUNS/dd -allowProvisioningUpdates DEVELOPMENT_TEAM=$TEAM build
+xcrun devicectl device install app --device $PHONE $RUNS/dd/Build/Products/Release-iphoneos/FMBenchApp.app
+run() { xcrun devicectl device process launch --console --device $PHONE com.wax.fmbench "$@"; }
+run teach --out taught.jsonl
+run answer --taught taught.jsonl --condition full --out full.jsonl
+xcrun devicectl device copy from --device $PHONE --domain-type appDataContainer \
+  --domain-identifier com.wax.fmbench --source Documents/full.jsonl --destination $RUNS/full.jsonl
+```
+
+The wait Wax adds is `total_ms` of `answer --model stub`, less the same run with `--condition none`.
+
+`prompts --prompts in.jsonl --out out.jsonl` runs any prompts on the on-device model, without Wax: one
+new session per line of `{"id", "system", "prompt"}`, greedy, with permissive content transformations.
+Each output line has `id`, `model`, `reply`, `error` and `ms`. Put the input on the phone with
+`xcrun devicectl device copy to`, using the same options as `copy from`.
