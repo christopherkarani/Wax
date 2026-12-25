@@ -64,6 +64,7 @@ package actor MemoryOrchestrator {
     var readinessFollowTask: Task<Void, Never>?
     private var automaticEmbeddingBackfillEnabled = false
     private var automaticEmbeddingBackfillTask: Task<Void, Never>?
+    private var repeatsAutomaticEmbeddingBackfill = false
     /// Internal only because of the file split; use only from MemoryOrchestrator's own extensions.
     var readinessWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     /// Callers that have suspended for provider readiness, so a test can show a path never waited.
@@ -642,7 +643,8 @@ package actor MemoryOrchestrator {
         hasEnsuredMemoryBinding = true
     }
 
-    /// Broker stores repair historical text-only writes when their provider attaches.
+    /// The store embeds text saved without a vector, now or in an earlier run, once its
+    /// provider attaches.
     /// Loading never blocks the caller; repair survives a timed-out readiness waiter.
     package func enableAutomaticEmbeddingBackfill() {
         automaticEmbeddingBackfillEnabled = true
@@ -655,10 +657,20 @@ package actor MemoryOrchestrator {
                 || (supersededVectorsReason != nil && config.automaticallyReembedSupersededVectors),
               config.enableVectorSearch,
               readyEmbedderSnapshot != nil,
-              !isClosed,
-              automaticEmbeddingBackfillTask == nil else { return }
+              !isClosed else { return }
+        guard automaticEmbeddingBackfillTask == nil else {
+            // The running pass may have listed the frames to embed before this write.
+            repeatsAutomaticEmbeddingBackfill = true
+            return
+        }
         automaticEmbeddingBackfillTask = Task(priority: .utility) { [self] in
-            defer { automaticEmbeddingBackfillTask = nil }
+            defer {
+                automaticEmbeddingBackfillTask = nil
+                if repeatsAutomaticEmbeddingBackfill {
+                    repeatsAutomaticEmbeddingBackfill = false
+                    scheduleAutomaticEmbeddingBackfillIfReady()
+                }
+            }
             do {
                 let repaired = try await backfillUnembedded()
                 try Task.checkCancellation()

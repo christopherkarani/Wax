@@ -121,7 +121,8 @@ private enum WalPressure {
         }
 
         let memory = try await Memory(at: url, config: WalPressure.config())
-        #expect(try await memory.backfillUnembedded() == UInt64(count))
+        try await memory.backfillUnembedded()
+        #expect(await memory.stats().framesWithoutVectors == 0)
         try await memory.close()
 
         let reopened = try await Memory(at: url, config: WalPressure.config())

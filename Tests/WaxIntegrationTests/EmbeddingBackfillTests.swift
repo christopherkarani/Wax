@@ -26,17 +26,8 @@ func backfillUnembeddedLiveChunksClearsDegradedAndRanksKnownHit() async throws {
             $0.embedding = .custom(provider)
         }
 
-        let before = await memory.stats()
-        guard case .degraded = before.embeddingStatus else {
-            Issue.record("expected degraded before backfill, got \(before.embeddingStatus)")
-            try await memory.close()
-            return
-        }
-        #expect(before.framesWithoutVectors > 0)
-        #expect(before.queryEmbedderConfigured)
-
-        let first = try await memory.backfillUnembedded()
-        #expect(first > 0)
+        // The store may already be doing this in the background; the call waits for it.
+        try await memory.backfillUnembedded()
         try await memory.flush()
 
         let after = await memory.stats()
@@ -116,16 +107,7 @@ func backfillUnembeddedClearsDegradedWhenEverySourceFrameHasAVector() async thro
                 embedding: .custom(provider)
             )
         )
-        let before = await memory.stats()
-        #expect(before.framesWithoutVectors == 1)
-        guard case .degraded = before.embeddingStatus else {
-            Issue.record("expected degraded coverage before backfill, got \(before.embeddingStatus)")
-            try await memory.close()
-            return
-        }
-
-        let embedded = try await memory.backfillUnembedded()
-        #expect(embedded == 1)
+        try await memory.backfillUnembedded()
         try await memory.flush()
 
         let after = await memory.stats()
