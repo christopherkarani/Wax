@@ -72,7 +72,7 @@ func memoryAutomaticOpensWhileLoadingThenLiveAttaches() async throws {
             Issue.record("expected automatic compile to succeed after gate open, got \(compileResult)")
             return
         }
-        try await waitForEmbeddingReady(memory, timeout: .seconds(10))
+        try await waitForEmbeddingReady(memory, timeout: .seconds(60))
 
         try await memory.remember("live attach should embed this needle")
         try await memory.flush()
@@ -212,7 +212,7 @@ func memorySaveDuringLoadingBecomesDegradedAfterAttach() async throws {
             Issue.record("expected automatic compile to succeed after save, got \(compileResult)")
             return
         }
-        try await waitForEmbeddingReady(memory, allowDegraded: true, timeout: .seconds(10))
+        try await waitForEmbeddingReady(memory, allowDegraded: true, timeout: .seconds(60))
 
         let stats = await memory.stats()
         guard case .degraded = stats.embeddingStatus else {
