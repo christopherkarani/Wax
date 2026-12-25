@@ -32,7 +32,13 @@ extension Wax {
         )
         let file = try FDFile.open(at: url)
 
-        var pages = try HeaderPages(file: file, url: url)
+        var pages: HeaderPages
+        do {
+            pages = try HeaderPages(file: file, url: url)
+        } catch {
+            guard repair, try finishInterruptedCreation(of: file, at: url) else { throw error }
+            pages = try HeaderPages(file: file, url: url)
+        }
         let commit = try recoverCommit(pages: &pages, file: file, url: url, options: options)
         let log = try replayLog(after: commit, file: file, repair: repair, options: options)
 

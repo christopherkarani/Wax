@@ -179,54 +179,7 @@ func memoryUnavailableKeepsIndexAndThrowsVectorOnly() async throws {
 }
 
 @Test
-func memorySaveDuringLoadingBecomesDegradedAfterAttach() async throws {
-    try await TempFiles.withTempFile { url in
-        let gate = Gate()
-        let readiness = EmbeddingReadiness()
-        let options = BuiltInEmbeddingProviderOptions.default
-        let key = BuiltInEmbeddingCompiler.loadKey(.miniLM, options: options)
-        let factory: @Sendable () async throws -> any EmbeddingProvider = {
-            await gate.wait()
-            return DeterministicTextEmbedder()
-        }
-        let readinessSession = try await readiness.open(
-            .automatic(
-                key: key,
-                waitTimeout: options.tuning.timeoutDuration,
-                factory: factory
-            )
-        )
-        let memory = try await Memory(
-            at: url,
-            config: .init(requireOnDeviceProviders: false, embedding: .automatic),
-            readiness: readiness
-        ) {
-            try await factory()
-        }
-
-        try await memory.remember("saved before the provider attached")
-        await gate.open()
-        let compileResult = await readinessSession.waitUntilCompileFinished()
-        guard case .success = compileResult else {
-            try await memory.close()
-            Issue.record("expected automatic compile to succeed after save, got \(compileResult)")
-            return
-        }
-        try await waitForEmbeddingReady(memory, allowDegraded: true, timeout: .seconds(10))
-
-        let stats = await memory.stats()
-        guard case .degraded = stats.embeddingStatus else {
-            Issue.record("expected degraded, got \(stats.embeddingStatus)")
-            return
-        }
-        #expect(stats.queryEmbedderConfigured)
-
-        try await memory.close()
-    }
-}
-
-@Test
-func memoryReopenWithIndexAndTextOnlyFramesIsDegraded() async throws {
+func memoryReopenWithIndexAndTextOnlyFramesAddsTheMissingVectors() async throws {
     try await TempFiles.withTempFile { url in
         let provider = DeterministicTextEmbedder()
         do {
@@ -260,13 +213,8 @@ func memoryReopenWithIndexAndTextOnlyFramesIsDegraded() async throws {
             at: url,
             config: .init(requireOnDeviceProviders: false, embedding: .custom(provider))
         )
-        let stats = await reopened.stats()
-        guard case .degraded = stats.embeddingStatus else {
-            Issue.record("expected degraded on reopen, got \(stats.embeddingStatus)")
-            try await reopened.close()
-            return
-        }
-        #expect(stats.queryEmbedderConfigured)
+        try await waitForEmbeddingReady(reopened, timeout: .seconds(10))
+        #expect(await reopened.stats().framesWithoutVectors == 0)
         try await reopened.close()
     }
 }
@@ -607,14 +555,11 @@ func framesWithoutVectorsCountsUnembeddedSourceFramesNotChunks() async throws {
             try await textOnly.close()
         }
 
-        let reopened = try await Memory(
-            at: url,
-            config: .init(
-                requireOnDeviceProviders: false,
-                embedding: .custom(provider)
-            )
-        )
-        let stats = await reopened.stats()
+        // `Memory` would add the vector; the orchestrator alone only reports it missing.
+        var config = OrchestratorConfig.default
+        config.requireOnDeviceProviders = false
+        let reopened = try await MemoryOrchestrator(at: url, config: config, embedder: provider)
+        let stats = await reopened.runtimeStats()
         #expect(stats.framesWithoutVectors == 1)
         guard case .degraded = stats.embeddingStatus else {
             Issue.record("expected degraded coverage for the live source without a vector, got \(stats.embeddingStatus)")
@@ -701,6 +646,41 @@ func orchestratorUnavailableWithoutAutomaticSourceStillThrowsMissingEmbedder() a
 
 private enum TestReadinessError: Error {
     case boom
+}
+
+/// What an app saves before the model has loaded must be found by meaning too, once it has:
+/// in this run, or in the next when the app quits first.
+@Test(arguments: [false, true])
+func textSavedWhileTheEmbedderLoadsGetsItsVectors(quitsFirst: Bool) async throws {
+    try await TempFiles.withTempFile { url in
+        let gate = Gate()
+        func open() async throws -> Memory {
+            try await Memory(
+                at: url,
+                config: .init(requireOnDeviceProviders: false, embedding: .automatic),
+                readiness: EmbeddingReadiness()
+            ) {
+                await gate.wait()
+                return DeterministicTextEmbedder()
+            }
+        }
+        var memory = try await open()
+        let saved = try await memory.remember("The spare key is under the flowerpot.")
+        _ = try await memory.learn("Sam is allergic to peanuts.")
+        #expect(await memory.stats().embeddingStatus == .loading)
+        #expect(await memory.stats().framesWithoutVectors == 2)
+        if quitsFirst {
+            try await memory.close()
+            memory = try await open()
+        }
+
+        await gate.open()
+        try await waitForEmbeddingReady(memory, timeout: .seconds(10))
+        #expect(await memory.stats().framesWithoutVectors == 0)
+        let results = try await memory.recall("anything", options: .init(limit: 5, mode: .vectorOnly))
+        #expect(results.items.contains { $0.memoryID == saved })
+        try await memory.close()
+    }
 }
 
 private func waitForEmbeddingReady(

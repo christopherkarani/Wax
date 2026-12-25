@@ -285,6 +285,7 @@ public actor Memory {
                 factoryOverride: readinessFactory
             )
             if syncs { await orchestrator.setDidWrite { didWrite.yield() } }
+            await orchestrator.enableAutomaticEmbeddingBackfill()
             return orchestrator
         }
         if let idle = config.fileLocking.idleRelease(for: url) {
@@ -395,6 +396,9 @@ public actor Memory {
     }
 
     /// Embed live searchable frames that have no vectors, using the attached provider.
+    ///
+    /// The store does this by itself, in the background, once its provider is ready. Call this
+    /// to wait for it.
     ///
     /// Idempotent: frames that already have pending or committed vectors are skipped.
     /// Throws ``WaxError/missingEmbedder`` when no provider is attached — never invents vectors.
