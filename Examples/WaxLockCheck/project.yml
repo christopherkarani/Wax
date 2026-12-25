@@ -1,0 +1,33 @@
+name: WaxLockCheck
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  Wax:
+    path: ../..
+targets:
+  WaxLockCheck:
+    type: application
+    platform: iOS
+    sources: [WaxLockCheck]
+    dependencies:
+      - package: Wax
+    info:
+      path: WaxLockCheck/Info.plist
+      properties:
+        UILaunchScreen: {}
+        # Keeps the app running behind a locked screen; the app plays silence only in locked mode.
+        UIBackgroundModes: [audio]
+        WaxAppGroup: $(WAX_APP_GROUP)
+    entitlements:
+      path: WaxLockCheck/WaxLockCheck.entitlements
+      properties:
+        com.apple.security.application-groups: [$(WAX_APP_GROUP)]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WAX_BUNDLE_ID)
+        WAX_BUNDLE_ID: com.example.WaxLockCheck
+        WAX_APP_GROUP: group.$(WAX_BUNDLE_ID)
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"

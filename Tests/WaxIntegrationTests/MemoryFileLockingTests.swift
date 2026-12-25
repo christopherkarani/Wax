@@ -150,3 +150,71 @@ func automaticLockingReleasesOnlyAppGroupStores() {
     #expect(Memory.FileLocking.whileOpen.idleRelease(for: group) == nil)
     #expect(Memory.FileLocking.whileInUse(idle: .seconds(5)).idleRelease(for: own) == .seconds(5))
 }
+
+/// Plays the system's side of an expiring activity.
+private final class FakeActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var refusals: Int
+    private var requests = 0
+    private var granted: (@Sendable (Bool) -> Void)?
+
+    init(refusals: Int) {
+        self.refusals = refusals
+    }
+
+    var requestCount: Int { lock.withLock { requests } }
+
+    var activity: SuspensionGuard.Activity {
+        { block in
+            let refuses = self.lock.withLock {
+                self.requests += 1
+                guard self.refusals == 0 else {
+                    self.refusals -= 1
+                    return true
+                }
+                self.granted = block
+                return false
+            }
+            Thread.detachNewThread { block(refuses) }
+        }
+    }
+
+    func expire() {
+        guard let block = lock.withLock({ granted }) else { return }
+        Thread.detachNewThread { block(true) }
+    }
+}
+
+@Test
+func suspensionGuardWaitsUntilTheSystemGrantsIt() async {
+    let system = FakeActivity(refusals: 3)
+    let suspension = await SuspensionGuard.take(
+        activity: system.activity,
+        retryDelay: .milliseconds(1)
+    ) { Issue.record("a refusal is not an expiration") }
+    #expect(system.requestCount == 4)
+    suspension.end()
+}
+
+@Test
+func suspensionGuardGoesAheadWhenTheSystemKeepsRefusing() async {
+    let system = FakeActivity(refusals: .max)
+    let suspension = await SuspensionGuard.take(
+        activity: system.activity,
+        attempts: 5,
+        retryDelay: .milliseconds(1)
+    ) { Issue.record("a refusal is not an expiration") }
+    #expect(system.requestCount == 5)
+    suspension.end()
+}
+
+@Test
+func suspensionGuardReportsExpiration() async {
+    let system = FakeActivity(refusals: 0)
+    let (expirations, continuation) = AsyncStream.makeStream(of: Void.self)
+    let suspension = await SuspensionGuard.take(activity: system.activity) { continuation.yield() }
+    system.expire()
+    var iterator = expirations.makeAsyncIterator()
+    #expect(await iterator.next() != nil)
+    suspension.end()
+}

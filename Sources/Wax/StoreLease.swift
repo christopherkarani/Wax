@@ -88,7 +88,7 @@ package actor StoreLease {
             } else {
                 releasesWithoutDelay = false
                 // Taken before the lock: the process must not be suspended while it holds it.
-                let suspension = SuspensionGuard { [weak self] in
+                let suspension = await SuspensionGuard.take { [weak self] in
                     Task { await self?.releaseBeforeSuspension() }
                 }
                 do {
@@ -166,41 +166,69 @@ package actor StoreLease {
 ///
 /// iOS terminates a process (`0xdead10cc`) that is suspended while it holds a lock on a file
 /// in an app group container. When the system runs out of patience, `onExpiration` runs and has a
-/// few seconds to release the lock. Does nothing on macOS and Linux, which do not suspend.
-private final class SuspensionGuard: Sendable {
-    #if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+/// few seconds to release the lock. macOS and Linux do not suspend, so there it is granted at once.
+final class SuspensionGuard: Sendable {
+    /// Calls the block with `false` and lets it run for as long as the process must stay awake,
+    /// then with `true`, concurrently, when time runs out. A first call with `true` is a refusal.
+    typealias Activity = @Sendable (_ block: @escaping @Sendable (_ expired: Bool) -> Void) -> Void
+
+    static let systemActivity: Activity? = {
+        #if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+        return { block in
+            ProcessInfo.processInfo.performExpiringActivity(
+                withReason: "Wax memory store in use",
+                using: block
+            )
+        }
+        #else
+        return nil
+        #endif
+    }()
+
     private let state = State()
 
-    /// Shared with the activity block, which must not retain the guard: `deinit` ends it.
-    private final class State: @unchecked Sendable {
-        private let condition = NSCondition()
-        private var ended = false
-
-        func end() {
-            condition.withLock {
-                ended = true
-                condition.broadcast()
+    /// Waits for the system to grant the activity.
+    ///
+    /// It refuses when the process is about to be suspended. Waiting then is safe, because the
+    /// store's lock is not held yet: the process is suspended here and asks again once it runs.
+    /// After `attempts` refusals the caller goes ahead unprotected, so that a system that
+    /// never grants the activity cannot block the store for good.
+    static func take(
+        activity: Activity? = systemActivity,
+        attempts: Int = 100,
+        retryDelay: Duration = .milliseconds(100),
+        onExpiration: @escaping @Sendable () -> Void
+    ) async -> SuspensionGuard {
+        let suspension = SuspensionGuard()
+        guard let activity else { return suspension }
+        for _ in 0..<attempts {
+            if await suspension.request(activity, onExpiration: onExpiration) { break }
+            do {
+                try await Task.sleep(for: retryDelay)
+            } catch {
+                break
             }
         }
-
-        func wait(until deadline: Date = .distantFuture) {
-            condition.withLock {
-                while !ended, condition.wait(until: deadline) {}
-            }
-        }
+        return suspension
     }
 
-    init(onExpiration: @escaping @Sendable () -> Void) {
-        // The system considers the activity running for as long as the block does, so the
-        // block parks its own background thread until the store is released.
-        ProcessInfo.processInfo.performExpiringActivity(
-            withReason: "Wax memory store in use"
-        ) { [state] expired in
-            if expired {
+    private func request(
+        _ activity: Activity,
+        onExpiration: @escaping @Sendable () -> Void
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let answer = Answer(continuation)
+            // The system considers the activity running for as long as the block does, so the
+            // block parks its own background thread until the store is released.
+            activity { [state] expired in
+                guard expired else {
+                    answer.give(true)
+                    state.wait()
+                    return
+                }
+                if answer.give(false) { return }
                 onExpiration()
                 state.wait(until: Date(timeIntervalSinceNow: 4))
-            } else {
-                state.wait()
             }
         }
     }
@@ -212,9 +240,44 @@ private final class SuspensionGuard: Sendable {
     deinit {
         state.end()
     }
-    #else
-    init(onExpiration: @escaping @Sendable () -> Void) {}
 
-    func end() {}
-    #endif
+    /// Resumes the continuation with the first answer only.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+
+        init(_ continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+
+        /// True when this was the first answer.
+        @discardableResult
+        func give(_ granted: Bool) -> Bool {
+            let first = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            first?.resume(returning: granted)
+            return first != nil
+        }
+    }
+
+    /// Shared with the activity block, which must not retain the guard: `deinit` ends it.
+    private final class State: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var ended = false
+
+        func end() {
+            condition.lock()
+            ended = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        func wait(until deadline: Date = .distantFuture) {
+            condition.lock()
+            while !ended, condition.wait(until: deadline) {}
+            condition.unlock()
+        }
+    }
 }
