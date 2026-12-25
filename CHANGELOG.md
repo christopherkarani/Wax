@@ -5,6 +5,9 @@
 - The MCP server now runs on version 1.0 of the official MCP Swift SDK (was 0.12.1). Tools, results and connection behavior are the same for existing clients. Clients that prefer the 2026-07-28 protocol fall back to `initialize`, which Wax needs to tie a connection to its session. A text argument that looks like a `data:` URL is now stored as sent; the old SDK rewrote it.
 - Behavior change: Wax now needs iOS 18 or macOS 15 (was iOS 17 / macOS 14), the minimums of the new SDK. Apps that use only the `Wax` library still don't download the SDK.
 - Behavior change: building the MCP server from source needs Swift 6.2.3 (Xcode 26.2) or later. The library still builds with Swift 6.2.
+- Behavior change: Foundation Models sessions now recall what people said ahead of old chat. Saved questions and the model's own earlier replies often matched a prompt better than the fact that answers it, so they filled the few memory slots. Recall now looks at the 20 best matches and moves questions the user asked, and every model reply but the best match, behind everything else. This applies to `.waxMemory` and `WaxFoundationModelSession`; `Memory.recall` and the memory tools keep their order.
+- Fixed Foundation Models recall and the `waxRecall` and `waxSearch` tools missing recent facts when a question names a past date. "Which mountain did I hike last week?" searched only memories saved last week, so a fact saved today was skipped. `Memory.recall` still infers a save-time filter by default (`RecallOptions.inferTimeRange`).
+- New benchmark, `Benchmarks/` `wax-fm-bench`: asks Apple's on-device model questions about facts from earlier chats, on a Mac or an iPhone, and separates facts Wax didn't find from facts the model misread.
 
 ## 0.1.56 (2026-12-25)
 
