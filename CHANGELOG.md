@@ -5,6 +5,14 @@
 - Behavior change: Foundation Models sessions now recall what people said ahead of old chat. Saved questions and the model's own earlier replies often matched a prompt better than the fact that answers it, so they filled the few memory slots. Recall now looks at the 20 best matches and moves questions the user asked, and every model reply but the best match, behind everything else. This applies to `.waxMemory` and `WaxFoundationModelSession`; `Memory.recall` and the memory tools keep their order.
 - Fixed Foundation Models recall and the `waxRecall` and `waxSearch` tools missing recent facts when a question names a past date. "Which mountain did I hike last week?" searched only memories saved last week, so a fact saved today was skipped. `Memory.recall` still infers a save-time filter by default (`RecallOptions.inferTimeRange`).
 - New benchmark, `Benchmarks/` `wax-fm-bench`: asks Apple's on-device model questions about facts from earlier chats, on a Mac or an iPhone, and separates facts Wax didn't find from facts the model misread.
+
+## 0.1.56 (2026-12-25)
+
+0.1.55 was tagged but never published. Its changes are included here.
+
+- Fixed closing a store emptying memories that had been replaced. When a store closes, Wax rewrites the file if a quarter of its text is dead, and it counted replaced memories as dead. A small store reaches that at once. In the MCP server, a memory corrected with `supersedes` could then no longer be read by its id or with `include_superseded`, in 0.1.54 and earlier. In Swift, the old versions of facts and corrected memories lost their text. Replaced memories now keep it, also in `wax-cli compact-store`. Text that is already gone can't be restored, except that `recall` by id finds short memories (up to one search chunk) again.
+- Fixed the MCP server still recalling the old text of a long memory (over about 2,000 characters) after `remember` with `supersedes` replaced it, next to the new text and as if it were current. The old text now leaves recall, also for memories replaced with earlier releases. `recall` by id still reads it.
+- Compaction now really removes forgotten text. A forgotten memory's words could stay in the file's frame list and text index after it.
 - Compaction no longer keeps a forgotten memory's title, tags, labels and metadata, which can repeat its words. It keeps only what still identifies it and stops it coming back: its ID, user and save time, links, kind and sync markers.
 - New stores can be read only by the account that created them (0600). They were 0644, so any account on the same machine could read the memories in them. The broker also tightens the stores it serves that still have the old default, and leaves a mode you set yourself alone. Compacting on Linux keeps a store's permissions.
 - Fixed a batch write larger than the store's write-ahead log failing with `capacityExceeded`, as did later writes to the open store.
@@ -14,14 +22,6 @@
 - Releases check npm access before the tests and builds instead of after them, and retry a publish that fails for a passing reason. 0.1.52 to 0.1.55 never reached npm.
 - Apps that import `Wax` no longer compile the agent broker, 42% of the code in that target. It moved to its own target, which only `wax-mcp` and `wax-cli` use. No public API changed.
 - CI now lints Swift code, requires tests to run at least 85% of WaxCore's lines, and checks WaxCore for data races every night.
-
-## 0.1.56 (2026-12-25)
-
-0.1.55 was tagged but never published. Its changes are included here.
-
-- Fixed closing a store emptying memories that had been replaced. When a store closes, Wax rewrites the file if a quarter of its text is dead, and it counted replaced memories as dead. A small store reaches that at once. In the MCP server, a memory corrected with `supersedes` could then no longer be read by its id or with `include_superseded`, in 0.1.54 and earlier. In Swift, the old versions of facts and corrected memories lost their text. Replaced memories now keep it, also in `wax-cli compact-store`. Text that is already gone can't be restored, except that `recall` by id finds short memories (up to one search chunk) again.
-- Fixed the MCP server still recalling the old text of a long memory (over about 2,000 characters) after `remember` with `supersedes` replaced it, next to the new text and as if it were current. The old text now leaves recall, also for memories replaced with earlier releases. `recall` by id still reads it.
-- Compaction now really removes forgotten text. A forgotten memory's words could stay in the file's frame list and text index after it.
 - Fixed saves failing, or being stored without a vector while the status said active, when the embedding model finished loading partway through them. This could happen in the first moments after a store opened. Importing a document that is already stored no longer fails while the model loads.
 - The Swift API now has one set of names, the same as MCP and the CLI: `remember`, `recall`, `correct` and `forget`. New in `Memory`: `recall(_:limit:)`, `recall(_:options:)` and `recall(_:configure:)`, with `Memory.RecallOptions`, whose number of results is `limit`; `remember(contentsOf:)` and the atomic `remember(importing:)`, which return `MemoryID`s; and `memoryID(forFrameID:)`, for apps that stored frame IDs.
 - Deprecated, to be removed in 1.0: `Memory.save`, `search`, `importDocuments` and `delete(frameID:)`, `Memory.SearchOptions` and its `topK`, `SearchStrategy` and `ResultReranker`. They work as before and the compiler names each replacement. `public-api.md` has the full table.
