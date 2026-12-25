@@ -3,6 +3,9 @@
 ## Unreleased
 
 - New `Memory.Config.sync`. With `.iCloud()`, a person's memories stay the same on all their devices through their own iCloud account, in encrypted fields that the app's developer cannot read. Devices can save, correct and forget offline and sync in any order: nothing is lost, and nothing forgotten comes back. Memories saved with `keepOnDevice: true`, and facts learned from them, never leave the device. Off by default. `syncStatus` says what it is doing, and it stops instead of moving memories to another iCloud account.
+- Behavior change: Foundation Models sessions now recall what people said ahead of old chat. Saved questions and the model's own earlier replies often matched a prompt better than the fact that answers it, so they filled the few memory slots. Recall now looks at the 20 best matches and moves questions the user asked, and every model reply but the best match, behind everything else. This applies to `.waxMemory` and `WaxFoundationModelSession`; `Memory.recall` and the memory tools keep their order.
+- Fixed Foundation Models recall and the `waxRecall` and `waxSearch` tools missing recent facts when a question names a past date. "Which mountain did I hike last week?" searched only memories saved last week, so a fact saved today was skipped. `Memory.recall` still infers a save-time filter by default (`RecallOptions.inferTimeRange`).
+- New benchmark, `Benchmarks/` `wax-fm-bench`: asks Apple's on-device model questions about facts from earlier chats, on a Mac or an iPhone, and separates facts Wax didn't find from facts the model misread.
 
 ## 0.1.56 (2026-12-25)
 
