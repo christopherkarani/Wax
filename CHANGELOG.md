@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Text that an app saves while the embedding model is still loading is now also found by meaning. `Memory` kept it without a vector until the app called `backfillUnembedded()`, so only its words could be searched. It now adds missing vectors in the background once the model is ready, also for text saved in an earlier run.
+
 ## 0.1.56 (2026-12-25)
 
 0.1.55 was tagged but never published. Its changes are included here.

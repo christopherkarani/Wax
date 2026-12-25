@@ -258,7 +258,7 @@ public actor Memory {
         let request = Self.openRequest(for: config)
         let waxOptions = WaxOptions(fileProtection: config.fileProtection)
         let open: StoreLease.Opener = {
-            try await EmbeddingReadinessBinding.openOrchestrator(
+            let orchestrator = try await EmbeddingReadinessBinding.openOrchestrator(
                 at: url,
                 config: orchestratorConfig,
                 request: request,
@@ -266,6 +266,8 @@ public actor Memory {
                 readiness: readiness,
                 factoryOverride: readinessFactory
             )
+            await orchestrator.enableAutomaticEmbeddingBackfill()
+            return orchestrator
         }
         if let idle = config.fileLocking.idleRelease(for: url) {
             let lease = StoreLease(idle: idle, open: open)
@@ -358,6 +360,9 @@ public actor Memory {
     }
 
     /// Embed live searchable frames that have no vectors, using the attached provider.
+    ///
+    /// The store does this by itself, in the background, once its provider is ready. Call this
+    /// to wait for it.
     ///
     /// Idempotent: frames that already have pending or committed vectors are skipped.
     /// Throws ``WaxError/missingEmbedder`` when no provider is attached — never invents vectors.
