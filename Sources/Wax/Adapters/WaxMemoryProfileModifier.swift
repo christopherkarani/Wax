@@ -126,13 +126,7 @@ struct WaxMemoryTurnRecorder: Sendable {
         builder.injectionStyle = configuration.injectionStyle
         builder.maxMemoryCharacters = configuration.memoryCharacterBudget
         do {
-            let context = try await WaxMemoryToolExecutor.searchWithFallback(
-                memory: memory,
-                config: configuration.toolConfig,
-                query: text,
-                topK: max(1, builder.maxItems),
-                embeddingPolicy: configuration.embeddingPolicy
-            )
+            let context = try await configuration.recall(for: text, from: memory)
             turn.memoryBlock = builder.memoryBlock(context: context)
         } catch {
             try Task.checkCancellation()
