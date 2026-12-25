@@ -14,7 +14,7 @@ Source: `Sources/Wax/Memory.swift`
 - `public init(at url: URL, configure: (inout Memory.Config) -> Void) async throws` — convenience closure form of the above.
 - `remember`, `recall`, `correct`, `forget` and the rest are under [Memories, facts and users](#memories-facts-and-users).
 - `public func flush() async throws` — commits pending writes (WAL, FTS, vector index) and syncs them to disk. A memory survives the app being killed without it, but not a power failure.
-- `public func backfillUnembedded() async throws -> UInt64` — embeds live searchable frames that have no vectors using the attached provider. Idempotent. Throws `WaxError.missingEmbedder` when no provider is attached; never invents vectors. Call `flush()` to commit.
+- `public func backfillUnembedded() async throws -> UInt64` — embeds live searchable frames that have no vectors using the attached provider. The store does this by itself in the background once the provider is ready, for example for text saved while it was loading; call this to wait for it. Idempotent. Throws `WaxError.missingEmbedder` when no provider is attached; never invents vectors. Call `flush()` to commit.
 - `public func close() async throws` — flushes, then closes.
 - `public func stats() async -> Memory.Stats`
 
@@ -156,7 +156,7 @@ Source: `Sources/Wax/RAG/RAGContext.swift`
 - `.disabled` — vector search was explicitly turned off
 - `.loading` — a provider is compiling; text operations remain available
 - `.active(EmbeddingIdentity?)` — provider ready
-- `.degraded(EmbeddingIdentity?, reason: String)` — provider ready, but some existing frames have no vectors, or (reason `"vectors from superseded MiniLM revision"`) the stored vectors come from the pre-mean-pooling MiniLM, or (reason `"vectors from MiniLM, which this build does not include"`) from MiniLM in a build without its trait. In both cases the store re-embeds every frame that has a vector, starting when it opens, while search uses the text lane. Progress is committed as it goes, so a store closed mid-way resumes where it stopped. When it finishes, the store is rebound to `MiniLMAll-mean` or `E5SmallV2-prefixed`; older Wax builds then refuse to open it.
+- `.degraded(EmbeddingIdentity?, reason: String)` — provider ready, but some existing frames have no vectors yet (the store adds them in the background), or (reason `"vectors from superseded MiniLM revision"`) the stored vectors come from the pre-mean-pooling MiniLM, or (reason `"vectors from MiniLM, which this build does not include"`) from MiniLM in a build without its trait. In both cases the store re-embeds every frame that has a vector, starting when it opens, while search uses the text lane. Progress is committed as it goes, so a store closed mid-way resumes where it stopped. When it finishes, the store is rebound to `MiniLMAll-mean` or `E5SmallV2-prefixed`; older Wax builds then refuse to open it.
 - `.unavailable(reason: String)` — no provider could be activated; a vector index may still exist
 - `isQueryEmbedderConfigured` — `true` only for `active` and `degraded`
 

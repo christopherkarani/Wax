@@ -207,7 +207,7 @@ Vous cherchez à stocker des faits persistants et un raisonnement à long terme 
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.54")
+    .package(url: "https://github.com/christopherkarani/Wax.git", from: "0.1.56")
 ]
 ```
 

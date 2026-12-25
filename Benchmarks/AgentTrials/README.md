@@ -17,8 +17,8 @@ Needs macOS with Xcode, an iOS 18 or later simulator, and signed-in `claude` and
 
 ```bash
 OUT=/tmp/wax-agent-trials
-./trials.py run --agent claude --prompt with-wax --count 20 --guide ../../Resources/skills/public/wax --wax-ref 0.1.54 --out $OUT
-./trials.py run --agent codex  --prompt with-wax --count 20 --guide ../../Resources/skills/public/wax --wax-ref 0.1.54 --out $OUT
+./trials.py run --agent claude --prompt with-wax --count 20 --guide ../../Resources/skills/public/wax --wax-ref 0.1.56 --out $OUT
+./trials.py run --agent codex  --prompt with-wax --count 20 --guide ../../Resources/skills/public/wax --wax-ref 0.1.56 --out $OUT
 ./trials.py grade --out $OUT --simulator <UDID>
 ./trials.py report --out $OUT
 ```

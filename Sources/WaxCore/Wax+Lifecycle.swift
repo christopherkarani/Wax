@@ -139,53 +139,11 @@ extension Wax {
                 }
             }
 
-            let walOffset = Constants.walOffset
-            let dataStart = walOffset + walSize
-
-            var toc = WaxTOC.emptyV1()
-            let tocBytes = try toc.encode()
-            let tocChecksum = tocBytes.suffix(32)
-            toc.tocChecksum = Data(tocChecksum)
-
-            let tocOffset = dataStart
-            try file.writeAll(tocBytes, at: tocOffset)
-            let footerOffset = tocOffset + UInt64(tocBytes.count)
-            let footer = WaxFooter(
-                tocLen: UInt64(tocBytes.count),
-                tocHash: Data(tocChecksum),
-                generation: 0,
-                walCommittedSeq: 0
-            )
-            try file.writeAll(try footer.encode(), at: footerOffset)
-            try file.fsync()
-
-            let headerA = WaxHeaderPage(
-                headerPageGeneration: 1,
-                fileGeneration: 0,
-                footerOffset: footerOffset,
-                walOffset: walOffset,
-                walSize: walSize,
-                walWritePos: 0,
-                walCheckpointPos: 0,
-                walCommittedSeq: 0,
-                // A new file holds no footer but its own, so this session needs no fence.
-                recoveryFence: .init(generation: 0, ceiling: Constants.generationsPerSession),
-                tocChecksum: Data(tocChecksum)
-            )
-            let pageABytes = try headerA.encodeWithChecksum()
-            try file.writeAll(pageABytes, at: 0)
-            var headerB = headerA
-            headerB.headerPageGeneration = 0
-            let pageBBytes = try headerB.encodeWithChecksum()
-            try file.writeAll(pageBBytes, at: Constants.headerPageSize)
-            try file.fsync()
-            // Throws only for real I/O errors; filesystems that cannot sync a directory
-            // (EINVAL/ENOTSUP on some network/FUSE mounts) are skipped inside.
-            try FDFile.fsyncParentDirectory(of: url)
+            let empty = try writeEmptyStore(to: file, at: url, walSize: walSize)
 
             let wal = WALRingWriter(
                 file: file,
-                walOffset: walOffset,
+                walOffset: Constants.walOffset,
                 walSize: walSize,
                 fsyncPolicy: options.walFsyncPolicy
             )
@@ -194,10 +152,10 @@ extension Wax {
             return (
                 file: file,
                 lock: lock,
-                header: headerA,
-                toc: toc,
+                header: empty.header,
+                toc: empty.toc,
                 wal: wal,
-                dataEnd: footerOffset + Constants.footerSize
+                dataEnd: empty.dataEnd
             )
         }
 
