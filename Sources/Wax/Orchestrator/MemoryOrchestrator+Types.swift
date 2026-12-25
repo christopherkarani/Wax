@@ -45,7 +45,7 @@ extension MemoryOrchestrator {
         ) {
             self.frameId = frameId
             self.score = score
-            self.previewText = previewText
+            self.previewText = previewText.map { SharedClaim.Mark(metadata: metadata)?.labeling($0) ?? $0 }
             self.sources = sources
             self.metadata = metadata
             self.explanations = explanations

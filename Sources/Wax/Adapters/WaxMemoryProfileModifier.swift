@@ -145,7 +145,8 @@ struct WaxMemoryTurnRecorder: Sendable {
                 .waxText(includingStructured: configuration.structuredPersistence != .disabled)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
-                await save(text, metadata: configuration.assistantMetadata)
+                let marked = await memory.modelText(text, configuration.assistantMetadata)
+                await save(marked.text, metadata: marked.metadata)
             }
         }
     }

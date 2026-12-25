@@ -61,6 +61,15 @@ extension AgentBrokerService {
             inferredScope: inferredScope
         )
         guard let supersedeTarget else { return payload }
+        if case .repeats = SharedClaim.Mark(metadata: metadata) {
+            // What another app says does not overrule what this store knows.
+            var object = payload.objectValue ?? [:]
+            object["supersede_error"] = .string(
+                "\(BrokerMemoryID.durable(frameID: supersedeTarget).wire) stays active: the new text repeats a claim "
+                    + "from another app. Ask the user; if they say it is so, forget the old memory."
+            )
+            return .object(object)
+        }
         return await applyExplicitSupersede(
             target: supersedeTarget,
             rememberPayload: payload,
@@ -195,13 +204,15 @@ extension AgentBrokerService {
             // Narrow on metadata before reading payloads: only same-type,
             // same-project durable rows can ever be superseded.
             documents = try await memory.corpusSourceDocuments(matchingMetadata: { candidate in
-                RememberAssembly.isSupersedeCandidate(
-                    metadata: candidate,
-                    supersededBy: nil,
-                    type: info.type,
-                    project: project,
-                    nowMs: nowMs
-                )
+                // A note that may come from another app does not take the place of one that cannot.
+                (metadata[SharedClaim.sourceKey] == nil || candidate[SharedClaim.sourceKey] != nil)
+                    && RememberAssembly.isSupersedeCandidate(
+                        metadata: candidate,
+                        supersededBy: nil,
+                        type: info.type,
+                        project: project,
+                        nowMs: nowMs
+                    )
             })
         } catch {
             WaxDiagnostics.logSwallowed(

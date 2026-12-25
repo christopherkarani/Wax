@@ -199,8 +199,10 @@ package enum LayeredRecall {
             self.runID = runID
             self.conversationID = conversationID
             self.score = score
-            self.text = text
-            self.preview = preview
+            // A part of a stored text can lack the label it starts with.
+            let mark = SharedClaim.Mark(metadata: metadata)
+            self.text = mark?.labeling(text) ?? text
+            self.preview = mark?.labeling(preview) ?? preview
             self.metadata = metadata
             self.explanations = explanations
             self.timestampMs = timestampMs

@@ -102,7 +102,7 @@ extension Memory {
         keepOnDevice: Bool = false
     ) async throws -> MemoryID {
         let prepared = try prepareToRemember(text, metadata: metadata, keepOnDevice: keepOnDevice)
-        return try await lease.use { orchestrator in
+        return try await updatingSharedFolder { orchestrator in
             let frameId = try await orchestrator.remember(prepared.text, metadata: prepared.metadata).frameId
             return try await Self.memoryIDs(ofFrames: [frameId], in: orchestrator)[0]
         }
@@ -135,7 +135,7 @@ extension Memory {
         let prepared = try documents.map {
             try prepareToRemember($0.text, metadata: $0.metadata, keepOnDevice: keepOnDevice)
         }
-        return try await lease.use { orchestrator in
+        return try await updatingSharedFolder { orchestrator in
             let frameIds = try await orchestrator.remember(batch: prepared)
             return try await Self.memoryIDs(ofFrames: frameIds, in: orchestrator)
         }
@@ -177,7 +177,7 @@ extension Memory {
         let prepared = try documents.map {
             try prepareToRemember($0.text, metadata: $0.metadata, keepOnDevice: keepOnDevice)
         }
-        return try await lease.use { orchestrator in
+        return try await updatingSharedFolder { orchestrator in
             let frameIds = try await orchestrator.importDocuments(prepared)
             return try await Self.memoryIDs(ofFrames: frameIds, in: orchestrator)
         }
@@ -211,7 +211,7 @@ extension Memory {
             user: try checkedUserID(),
             writer: EntryMetadata.appWriter
         )
-        return try await performReturningID(.learn(draft))
+        return try await performReturningID(.learn(draft), checking: sources.map(\.id))
     }
 
     /// Replaces the text of a memory or fact.
@@ -238,17 +238,28 @@ extension Memory {
     /// on. Its bytes stay in the store file until the file is compacted.
     ///
     /// Does nothing if it was forgotten already.
+    ///
+    /// Forgetting something that is shared, here or by another app (``SharedFact``), forgets it
+    /// in every app that shares the folder.
     public func forget(_ id: MemoryID) async throws {
         let user = try checkedUserID()
-        try await lease.use { _ = try await $0.perform(.forget(id, user: user)) }
+        let sharing = user == nil ? self.sharing : nil
+        do {
+            try await updatingSharedFolder { _ = try await $0.perform(.forget(id, user: user)) }
+        } catch EntryError.notFound(let missing) {
+            guard let sharing, try await lease.use({ try await sharing.forgetClaim(id, store: $0) }) else {
+                throw EntryError.notFound(missing)
+            }
+        }
     }
 
     /// Forgets every memory and fact of this user, and of nobody else.
     ///
-    /// On a `Memory` that is not a ``user(_:)``, that is everything saved without a user.
+    /// On a `Memory` that is not a ``user(_:)``, that is everything saved without a user. What
+    /// this app shared goes from the folder too; what other apps shared stays.
     public func forgetEverything() async throws {
         let user = try checkedUserID()
-        try await lease.use { _ = try await $0.perform(.forgetEverything(user: user)) }
+        try await updatingSharedFolder { _ = try await $0.perform(.forgetEverything(user: user)) }
     }
 
     // MARK: Reading
@@ -261,7 +272,7 @@ extension Memory {
     public func facts(key: String? = nil, includeOutdated: Bool = false) async throws -> [Fact] {
         let user = try checkedUserID()
         let wanted = key.map(EntryMetadata.comparableKey)
-        return try await lease.use { orchestrator in
+        return try await afterReadingSharedFolder { orchestrator in
             let nowMs = orchestrator.nowProvider()
             let stored = try await orchestrator.storedFacts()
                 .filter { fact in
@@ -298,7 +309,7 @@ extension Memory {
     /// - Parameter before: The last entry of the previous page, to continue after it.
     public func entries(limit: Int = 50, before: MemoryID? = nil) async throws -> [Entry] {
         let user = try checkedUserID()
-        return try await lease.use { orchestrator in
+        return try await afterReadingSharedFolder { orchestrator in
             try await orchestrator.memories(user: user, limit: limit, before: before).map {
                 Entry(
                     id: $0.id,
@@ -352,8 +363,15 @@ extension Memory {
         }
     }
 
-    private func performReturningID(_ operation: EntryOperation) async throws -> MemoryID {
-        try await lease.use { orchestrator in
+    /// - Parameter sources: Entries that must not come from another app, in part or in whole.
+    private func performReturningID(
+        _ operation: EntryOperation,
+        checking sources: [MemoryID] = []
+    ) async throws -> MemoryID {
+        try await updatingSharedFolder { orchestrator in
+            for id in sources where await orchestrator.entryFrame(id)?.entry(SharedClaim.sourceKey) != nil {
+                throw SharingError.fromAnotherApp(id)
+            }
             guard let id = try await orchestrator.perform(operation).first?.id else {
                 throw WaxError.io("the store returned no ID for a saved entry")
             }

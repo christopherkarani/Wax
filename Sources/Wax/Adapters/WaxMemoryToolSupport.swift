@@ -522,7 +522,7 @@ public enum WaxMemoryToolExecutor: Sendable {
                 message: "content exceeds maxContentCharacters (\(config.maxContentCharacters))."
             )
         }
-        try await memory.remember(content, metadata: config.rememberMetadata)
+        try await memory.rememberModelText(content, metadata: config.rememberMetadata)
         return .ok(
             action: .remember,
             message: WaxMemoryToolRenderer.renderRemember(contentLength: content.count)
@@ -607,7 +607,17 @@ public enum WaxMemoryToolExecutor: Sendable {
             .prefix(config.resolvedForgetTopK(topK))
             .map(\.rootFrameID)
 
-        if frameIDs.isEmpty, !candidates.isEmpty {
+        // Forgetting in one app forgets in all of them, so matching facts of other apps go too.
+        let sharedFacts = try await memory.sharedFacts()
+        let sharedIDs = ForgetMatcher(query: query)
+            .matches(in: sharedFacts.enumerated().map { index, fact in
+                .init(rootFrameID: UInt64(index), memoryText: fact.text, passages: [fact.text])
+            })
+            .prefix(config.resolvedForgetTopK(topK))
+            .map { sharedFacts[Int($0.rootFrameID)].id }
+        for id in sharedIDs { try await memory.forget(id) }
+
+        if frameIDs.isEmpty, sharedIDs.isEmpty, !candidates.isEmpty {
             return .ok(
                 action: .forget,
                 message: WaxMemoryToolRenderer.renderForgetNoMatch(
@@ -636,8 +646,8 @@ public enum WaxMemoryToolExecutor: Sendable {
 
         return .ok(
             action: .forget,
-            message: WaxMemoryToolRenderer.renderForget(query: query, deletedCount: outcome.deleted),
-            itemCount: outcome.deleted
+            message: WaxMemoryToolRenderer.renderForget(query: query, deletedCount: outcome.deleted + sharedIDs.count),
+            itemCount: outcome.deleted + sharedIDs.count
         )
     }
 

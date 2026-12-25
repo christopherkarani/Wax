@@ -380,7 +380,13 @@ package enum BrokerCommandCatalog {
         Entry(
             canonicalName: "forget",
             summary: "Remove one durable memory from recall and search, for every agent sharing this store. Use it when a memory is obsolete or the user asks; use correct when it should say something else. Locked memories are refused.",
-            arguments: [memoryIDArg]
+            arguments: [
+                Argument(
+                    "memory_id", .string, required: true,
+                    description: "memory_id from remember, or id from recall, e.g. durable:42 or a shared: id. Durable memories only.",
+                    maxLength: BrokerLimits.maxMemoryIDBytes
+                ),
+            ]
         ),
         Entry(
             canonicalName: "memory_search",
@@ -841,6 +847,18 @@ package enum BrokerCommandCatalog {
                 Argument("host", .string, description: "Exact wax.host filter.", maxLength: 128),
                 Argument("limit", .integer, minimumInt: 1, maximumInt: BrokerCommand.MemoryList.maxLimit),
                 Argument("offset", .integer, minimumInt: 0),
+            ],
+            exposure: .control
+        ),
+        Entry(
+            canonicalName: "shared_folder",
+            summary: "Share chosen memories with other apps through a folder.",
+            arguments: [
+                Argument("action", .string, enumValues: BrokerCommand.SharedFolderAction.Name.allCases.map(\.rawValue)),
+                Argument("folder", .string, description: "The folder to share through (action=on).", maxLength: 4096),
+                Argument("name", .string, description: "What other apps show as the source (action=on).", maxLength: 128),
+                Argument("memory_id", .string, maxLength: BrokerLimits.maxMemoryIDBytes),
+                Argument("app", .string, description: "An app in the folder, by name or file.", maxLength: 1024),
             ],
             exposure: .control
         ),

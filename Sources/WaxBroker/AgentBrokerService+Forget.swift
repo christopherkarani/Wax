@@ -67,6 +67,8 @@ extension AgentBrokerService {
         ] {
             kept[key] = nil
         }
+        // An older mark stays: an agent's new wording does not make a claim the user's.
+        if let mark = command.mark { kept[SharedClaim.sourceKey] = mark.metadataValue }
         // The caller's checkout says something about the memory only when they share a project.
         // Otherwise the memory would pick up that project, or the commit of an unrelated one.
         let cwd = command.cwd.flatMap { cwd -> String? in
@@ -164,6 +166,9 @@ extension AgentBrokerService {
             try await memory.supersedeDocument(targetFrameID, by: newFrameID)
             try await memory.flush()
             object["superseded"] = .string(targetMemoryID)
+            if let error = await shareCorrection(of: targetFrameID, by: newFrameID) {
+                object["share_error"] = .string(error)
+            }
         } catch {
             object["supersede_error"] = .string(
                 "remember committed but \(targetMemoryID) stays active: \(error.localizedDescription)"
@@ -179,7 +184,8 @@ extension AgentBrokerService {
     func retirableDurableFrameID(
         _ memoryID: BrokerMemoryID,
         verb: String,
-        allowSuperseded: Bool = false
+        allowSuperseded: Bool = false,
+        allowLocked: Bool = false
     ) async throws -> UInt64 {
         guard case .durable(let rawFrameID) = memoryID else {
             throw BrokerValidationError.invalid(
@@ -206,7 +212,7 @@ extension AgentBrokerService {
             )
         }
         let metadata = meta.metadata?.entries ?? [:]
-        if metadata[MemoryMetadataKeys.durability] == MemoryDurability.locked.rawValue {
+        if !allowLocked, metadata[MemoryMetadataKeys.durability] == MemoryDurability.locked.rawValue {
             throw BrokerValidationError.invalid(
                 "memory_id \(wire) is locked; locked memories are protected from \(verb). Ask the user before changing it."
             )

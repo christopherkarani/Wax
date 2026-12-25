@@ -216,6 +216,8 @@ public actor Memory {
     /// `nil` when sync is off.
     let sync: CloudKitSync?
     #endif
+    /// Does nothing until the person picks a folder. `nil` when wrapping an orchestrator.
+    let sharing: MemorySharing?
     /// ``Config/resolvesRelativeDates``.
     let resolvesRelativeDates: Bool
     /// The person this memory is for, as passed to ``user(_:)``; `nil` for the default person.
@@ -226,6 +228,7 @@ public actor Memory {
         #if canImport(CloudKit)
         self.sync = other.sync
         #endif
+        self.sharing = other.sharing
         self.resolvesRelativeDates = other.resolvesRelativeDates
         self.userID = userID
     }
@@ -237,6 +240,7 @@ public actor Memory {
         #if canImport(CloudKit)
         self.sync = nil
         #endif
+        self.sharing = nil
         self.resolvesRelativeDates = false
         self.userID = nil
     }
@@ -270,6 +274,7 @@ public actor Memory {
         let reranking = try await BuiltInRerankerCompiler.stage(for: config.reranking)
         self.resolvesRelativeDates = config.resolvesRelativeDates
         self.userID = nil
+        self.sharing = MemorySharing(storeURL: url, protection: config.fileProtection)
         let orchestratorConfig = Self.makeOrchestratorConfig(config, reranking: reranking)
         let request = Self.openRequest(for: config)
         let waxOptions = WaxOptions(fileProtection: config.fileProtection)
@@ -335,20 +340,34 @@ public actor Memory {
         let maxContextTokens = options.maxContextTokens.map {
             min(max($0, tokenRange.lowerBound), tokenRange.upperBound)
         }
+        let sharing = user == nil ? self.sharing : nil
         let context = try await lease.use { orchestrator in
+            await sharing?.catchUp(orchestrator)
+            let budget = maxContextTokens ?? orchestrator.config.rag.maxContextTokens
+            let claims = await Self.claims(
+                for: query,
+                mode: options.modeRequest,
+                limit: options.limit,
+                budget: budget,
+                sharing: options.timeRange == nil ? sharing : nil,
+                store: orchestrator
+            )
             var context = try await orchestrator.recallExecution(
                 query: query,
                 mode: options.modeRequest,
                 frameFilter: await orchestrator.userFilter(user, includeSurrogates: options.includeSurrogates),
                 timeRange: mappedTimeRange,
-                topK: options.limit,
-                maxContextTokens: maxContextTokens,
+                topK: options.limit - claims.items.count,
+                maxContextTokens: claims.items.isEmpty ? maxContextTokens : budget - claims.tokens,
                 inferTimeRange: options.inferTimeRange
             ).context
             let ids = await orchestrator.memoryIDs(ofFrames: context.items.map(\.frameId))
             for index in context.items.indices {
                 context.items[index].memoryID = ids[context.items[index].frameId]
             }
+            Self.labelModelText(in: &context)
+            context.items += claims.items
+            context.totalTokens += claims.tokens
             return context
         }
         return Self.removingHighlightMarkers(from: context)
@@ -380,7 +399,7 @@ public actor Memory {
     /// An unknown ID throws before anything is deleted.
     package func delete(frameIDs: [UInt64]) async throws {
         let user = try checkedUserID()
-        try await lease.use { orchestrator in
+        try await updatingSharedFolder { orchestrator in
             if let user, let other = await orchestrator.firstFrame(in: frameIDs, notOf: user) {
                 throw WaxError.frameNotFound(frameId: other)
             }

@@ -19,7 +19,7 @@ extension Memory {
     @discardableResult
     public func save(_ text: String, metadata: [String: String] = [:]) async throws -> UInt64 {
         let prepared = try prepareForSave(text, metadata: metadata)
-        return try await lease.use {
+        return try await updatingSharedFolder {
             try await $0.remember(prepared.text, metadata: prepared.metadata).frameId
         }
     }
@@ -57,7 +57,7 @@ extension Memory {
         contentsOf documents: some Sequence<(text: String, metadata: [String: String])>
     ) async throws -> [UInt64] {
         let prepared = try prepareForSave(documents)
-        return try await lease.use { try await $0.remember(batch: prepared) }
+        return try await updatingSharedFolder { try await $0.remember(batch: prepared) }
     }
 
     /// ``remember(importing:keepOnDevice:)``, returning frame IDs.
@@ -67,7 +67,7 @@ extension Memory {
         _ documents: some Sequence<(text: String, metadata: [String: String])>
     ) async throws -> [UInt64] {
         let prepared = try prepareForSave(documents)
-        return try await lease.use { try await $0.importDocuments(prepared) }
+        return try await updatingSharedFolder { try await $0.importDocuments(prepared) }
     }
 
     /// Persist multiple texts in one call, in order.
@@ -79,7 +79,7 @@ extension Memory {
         var copies: [String] = []
         repeat copies.append(String(each texts))
         let ordered = try prepareForSave(copies.map { (text: $0, metadata: [:]) })
-        try await lease.use { orchestrator in
+        try await updatingSharedFolder { orchestrator in
             for document in ordered {
                 _ = try await orchestrator.remember(document.text, metadata: document.metadata)
             }
