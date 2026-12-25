@@ -10,6 +10,21 @@ extension MemoryOrchestrator {
     /// keep landing between its flush and the start of the import.
     private static let importOpenAttempts = 8
 
+    /// A document an import writes.
+    struct ImportDocument: Sendable {
+        /// What a frame keeps from the device that first saved it. A document with an origin is
+        /// written as given: never matched to a stored duplicate or stamped with this session.
+        struct Origin: Sendable {
+            var savedAtMs: Int64
+            var kind: String?
+            var role: FrameRole = .document
+        }
+
+        var text: String
+        var metadata: [String: String]
+        var origin: Origin?
+    }
+
     /// A frame an import writes, before its embedding (if any) is known.
     /// Internal only because of the file split.
     struct ImportFrame {
@@ -53,13 +68,21 @@ extension MemoryOrchestrator {
         guard !documents.isEmpty else { return [] }
         try beginWrite()
         defer { endWrite() }
-        return try await flushMutex.withLock { [self] in
+        return try await importDocumentsAdmitted(documents.map {
+            ImportDocument(text: $0.text, metadata: $0.metadata)
+        })
+    }
+
+    /// ``importDocuments(_:)`` for a caller that already holds a write admission.
+    /// Internal only because of the file split.
+    func importDocumentsAdmitted(_ documents: [ImportDocument]) async throws -> [UInt64] {
+        try await flushMutex.withLock { [self] in
             try await importDocumentsSerialized(documents)
         }
     }
 
     private func importDocumentsSerialized(
-        _ documents: [(text: String, metadata: [String: String])]
+        _ documents: [ImportDocument]
     ) async throws -> [UInt64] {
         lastWriteActivityAt = .now
         try await openFrameImport()
@@ -158,7 +181,7 @@ extension MemoryOrchestrator {
     /// written: at 100k documents that indexing took about a second of the commit. Text
     /// searches wait from the first window's indexing to the end of the commit.
     private func writeImport(
-        _ documents: [(text: String, metadata: [String: String])],
+        _ documents: [ImportDocument],
         additions: inout ImportAdditions
     ) async throws -> [UInt64] {
         let (windowTexts, indexing) = AsyncStream.makeStream(of: [(frameId: UInt64, text: String)].self)
@@ -189,7 +212,7 @@ extension MemoryOrchestrator {
     }
 
     private func writeImportWindows(
-        _ documents: [(text: String, metadata: [String: String])],
+        _ documents: [ImportDocument],
         additions: inout ImportAdditions,
         indexing: AsyncStream<[(frameId: UInt64, text: String)]>.Continuation
     ) async throws -> [UInt64] {
@@ -236,7 +259,7 @@ extension MemoryOrchestrator {
     /// returns its frame ID: what ``remember(_:metadata:)`` would return for it now.
     /// `chunks` is `ingestChunks(for: document.text)`, chunked with the rest of the window.
     private func planImport(
-        _ document: (text: String, metadata: [String: String]),
+        _ document: ImportDocument,
         chunks: [String],
         firstFrameId: UInt64,
         attached: (any EmbeddingProvider)?,
@@ -247,6 +270,18 @@ extension MemoryOrchestrator {
     ) async throws -> UInt64 {
         let content = Data(document.text.utf8)
         let contentHash = ContentHasher.hash(content).hexString
+        if let origin = document.origin {
+            return try planImport(
+                document,
+                origin: origin,
+                contentHash: contentHash,
+                chunks: chunks,
+                firstFrameId: firstFrameId,
+                attached: attached,
+                frames: &frames,
+                additions: &additions
+            )
+        }
         let docMeta = rememberDocumentMetadata(document.metadata, contentHash: contentHash)
         let key = ImportKey(contentHash: contentHash, docMeta: docMeta)
         if let earlier = seen[key] { return earlier }
@@ -292,6 +327,35 @@ extension MemoryOrchestrator {
         return firstFrameId
     }
 
+    private func planImport(
+        _ document: ImportDocument,
+        origin: ImportDocument.Origin,
+        contentHash: String,
+        chunks: [String],
+        firstFrameId: UInt64,
+        attached: (any EmbeddingProvider)?,
+        frames: inout [ImportFrame],
+        additions: inout ImportAdditions
+    ) throws -> UInt64 {
+        var docMeta = Metadata(document.metadata)
+        if origin.role == .document {
+            docMeta.entries[Self.contentHashMetadataKey] = contentHash
+        }
+        frames += try documentFrames(
+            content: Data(document.text.utf8),
+            chunks: chunks,
+            documentMetadata: docMeta,
+            callerMetadata: document.metadata,
+            kind: origin.kind,
+            role: origin.role,
+            timestampMs: origin.savedAtMs,
+            firstFrameId: firstFrameId,
+            embedderIsAttached: attached != nil,
+            additions: &additions
+        )
+        return firstFrameId
+    }
+
     /// Throws when text can't be saved without a vector. An import that began while the
     /// provider was loading stays text-only if it finishes loading partway;
     /// ``didCommitImport(_:)`` then reports the store degraded until they are backfilled.
@@ -309,12 +373,13 @@ extension MemoryOrchestrator {
         documentMetadata: Metadata,
         callerMetadata: [String: String],
         kind: String? = nil,
+        role: FrameRole = .document,
         timestampMs: Int64? = nil,
         firstFrameId: UInt64,
         embedderIsAttached: Bool,
         additions: inout ImportAdditions
     ) throws -> [ImportFrame] {
-        var options = FrameMetaSubset(kind: kind, role: .document, metadata: documentMetadata)
+        var options = FrameMetaSubset(kind: kind, role: role, metadata: documentMetadata)
         if !chunks.isEmpty, config.enableVectorSearch, !embedderIsAttached {
             try allowTextOnlyImport()
             additions.wroteTextOnly = true

@@ -349,6 +349,7 @@ extension MemoryOrchestrator {
         guard let current = newest.first(where: { MemoryID(document: $0) == id }) ?? newest.last else {
             throw Memory.EntryError.notFound(id)
         }
+        await closeCorrectedVersions(before: current, among: versions, into: &plan)
         return current.kind == EntryMetadata.factKind
             ? try await planFactCorrection(of: MemoryID(document: current), text: text, into: &plan)
             : try await planMemoryCorrection(
@@ -357,6 +358,32 @@ extension MemoryOrchestrator {
                 resolvesRelativeDates: resolvesRelativeDates,
                 into: &plan
             )
+    }
+
+    /// Closes the versions that led to `current` and are still live. A correction from another
+    /// device can sync before the close that came with it, and the person must not see the old
+    /// text beside the new one until that close arrives.
+    private func closeCorrectedVersions(
+        before current: FrameMeta,
+        among versions: [FrameMeta],
+        into plan: inout EntryPlan
+    ) async {
+        let byID = Dictionary(versions.map { (MemoryID(document: $0), $0) }, uniquingKeysWith: { _, last in last })
+        var seen: Set<MemoryID> = [MemoryID(document: current)]
+        var next = current
+        while let id = next.entry(EntryMetadata.replaces).flatMap(MemoryID.init),
+              seen.insert(id).inserted, let older = byID[id] {
+            if older.isLive {
+                plan.close(
+                    id,
+                    frameIds: await frames(of: older.id, in: plan),
+                    deviceOnly: older.isDeviceOnly,
+                    endMs: older.kind == EntryMetadata.factKind ? next.milliseconds(EntryMetadata.validFrom) : nil,
+                    replacement: nil
+                )
+            }
+            next = older
+        }
     }
 
     private func planFactCorrection(
@@ -460,10 +487,25 @@ extension MemoryOrchestrator {
             await planForgetting(version, into: &plan)
             sources += FactSourceReference.decodeList(version.entry(EntryMetadata.sources))
         }
+        await planForgettingMissingVersions(of: id, like: frame, into: &plan)
         if frame.kind == EntryMetadata.factKind {
             try await planCuttingWords(of: sources, into: &plan)
         }
         try await planForgettingFactsWithoutSources(into: &plan)
+    }
+
+    /// Forgets the versions this device knows only by ID, because another version names them and
+    /// they have not synced yet. Their text would otherwise stay on the other devices.
+    private func planForgettingMissingVersions(
+        of id: MemoryID,
+        like frame: FrameMeta,
+        into plan: inout EntryPlan
+    ) async {
+        let index = await currentEntryIndex()
+        for version in index.versions(of: id) where !index.forgottenIDs.contains(version) {
+            guard await entryFrame(version) == nil else { continue }
+            plan.forget(version, frameIds: [], deviceOnly: frame.isDeviceOnly)
+        }
     }
 
     private func planForgetting(_ frame: FrameMeta, into plan: inout EntryPlan) async {
@@ -512,6 +554,9 @@ extension MemoryOrchestrator {
             }
             if forgetsWhole {
                 for version in versions { await planForgetting(version, into: &plan) }
+                if let known = versions.first {
+                    await planForgettingMissingVersions(of: source.id, like: known, into: &plan)
+                }
                 continue
             }
             for (version, ranges, text) in rewrites {
@@ -551,7 +596,7 @@ extension MemoryOrchestrator {
             for source in fact.sources where !hasSource {
                 let versions = index.versions(of: source.id)
                 if versions.isDisjoint(with: plan.forgottenIDs) {
-                    hasSource = versions.isDisjoint(with: index.forgottenIDs)
+                    hasSource = !index.forgottenIDs.contains(source.id)
                 } else {
                     lostSource = true
                     let remaining = await entryVersions(of: source.id).contains { !plan.isDeleted($0.id) }

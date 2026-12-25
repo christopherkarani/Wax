@@ -245,6 +245,8 @@ package extension MemoryOrchestrator {
         EntryMetadata.redactionsApplied,
         EntryMetadata.deviceOnly,
         EntryMetadata.target,
+        // IDs and byte ranges. What a fact was read from decides whether it may leave the device.
+        EntryMetadata.sources,
     ]
 
     /// `searchText` repeats the content, and titles, tags and metadata can quote it, so dropping

@@ -36,6 +36,10 @@ public actor Memory {
         public var fileProtection: StoreFileProtection
         /// How long the store holds its file lock. See ``Memory/FileLocking``.
         public var fileLocking: FileLocking
+        /// Where the store's memories are kept in sync, off by default. Turn it on in the app
+        /// and not in its widgets or extensions, so one process syncs each store. Memories saved
+        /// with `keepOnDevice` never leave the device. See ``Memory/SyncDestination``.
+        public var sync: SyncDestination
 
         public init(
             enableTextSearch: Bool = true,
@@ -50,7 +54,8 @@ public actor Memory {
             reranking: RerankingSource = .automatic,
             resolvesRelativeDates: Bool = true,
             fileProtection: StoreFileProtection = .completeUntilFirstUserAuthentication,
-            fileLocking: FileLocking = .automatic
+            fileLocking: FileLocking = .automatic,
+            sync: SyncDestination = .off
         ) {
             self.enableTextSearch = enableTextSearch
             self.enableVectorSearch = enableVectorSearch
@@ -65,6 +70,7 @@ public actor Memory {
             self.resolvesRelativeDates = resolvesRelativeDates
             self.fileProtection = fileProtection
             self.fileLocking = fileLocking
+            self.sync = sync
         }
 
         public static let `default` = Config()
@@ -206,6 +212,10 @@ public actor Memory {
 
     /// Internal only because of the file split.
     let lease: StoreLease
+    #if canImport(CloudKit)
+    /// `nil` when sync is off.
+    let sync: CloudKitSync?
+    #endif
     /// ``Config/resolvesRelativeDates``.
     let resolvesRelativeDates: Bool
     /// The person this memory is for, as passed to ``user(_:)``; `nil` for the default person.
@@ -213,6 +223,9 @@ public actor Memory {
 
     init(sharing other: Memory, userID: String) {
         self.lease = other.lease
+        #if canImport(CloudKit)
+        self.sync = other.sync
+        #endif
         self.resolvesRelativeDates = other.resolvesRelativeDates
         self.userID = userID
     }
@@ -221,6 +234,9 @@ public actor Memory {
     /// their text as given.
     package init(orchestrator: MemoryOrchestrator) {
         self.lease = StoreLease(pinned: orchestrator)
+        #if canImport(CloudKit)
+        self.sync = nil
+        #endif
         self.resolvesRelativeDates = false
         self.userID = nil
     }
@@ -257,6 +273,8 @@ public actor Memory {
         let orchestratorConfig = Self.makeOrchestratorConfig(config, reranking: reranking)
         let request = Self.openRequest(for: config)
         let waxOptions = WaxOptions(fileProtection: config.fileProtection)
+        let syncs = config.sync != .off
+        let (writes, didWrite) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         let open: StoreLease.Opener = {
             let orchestrator = try await EmbeddingReadinessBinding.openOrchestrator(
                 at: url,
@@ -266,6 +284,7 @@ public actor Memory {
                 readiness: readiness,
                 factoryOverride: readinessFactory
             )
+            if syncs { await orchestrator.setDidWrite { didWrite.yield() } }
             await orchestrator.enableAutomaticEmbeddingBackfill()
             return orchestrator
         }
@@ -277,6 +296,23 @@ public actor Memory {
         } else {
             self.lease = StoreLease(pinned: try await open())
         }
+        #if canImport(CloudKit)
+        if case .iCloud(let container, let name) = config.sync {
+            let sync = CloudKitSync(
+                containerIdentifier: container,
+                zoneName: name,
+                remote: RemoteSync(
+                    lease: lease,
+                    progressURL: url.appendingPathExtension("sync"),
+                    fileProtection: config.fileProtection
+                )
+            )
+            self.sync = sync
+            sync.start(writes: writes)
+        } else {
+            self.sync = nil
+        }
+        #endif
     }
 
     /// Create or open a memory store at the given URL with inline configuration.
@@ -374,6 +410,9 @@ public actor Memory {
 
     /// Close the memory handle and release resources.
     public func close() async throws {
+        #if canImport(CloudKit)
+        await sync?.stop()
+        #endif
         try await lease.close()
     }
 
