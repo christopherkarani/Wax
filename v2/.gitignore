@@ -1,0 +1,5 @@
+/target/
+/models/*.waxm
+.build/
+*.xcodeproj/
+/apple/**/*.a

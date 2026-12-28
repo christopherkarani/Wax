@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.93"
+license = "Apache-2.0"
+repository = "https://github.com/christopherkarani/wax"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+# Older compilers do not know every lint named below.
+unknown_lints = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# The encoder and the index are unusably slow without optimisation.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[workspace.lints.clippy]
+# The two spell the same thing, and the size is clear either way.
+chunks_exact_to_as_chunks = "allow"
+# Loops over several arrays at once read better with an index.
+needless_range_loop = "allow"
+single_range_in_vec_init = "allow"

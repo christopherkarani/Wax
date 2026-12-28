@@ -1,0 +1,611 @@
+//! Finding passages: a shortlist by words and by meaning, then a careful comparison word by word.
+//!
+//! The answer depends only on what is saved, not on how it is cut into segments, so it does not
+//! change when segments are merged.
+
+use crate::{
+    code::{self, BITS, Code, Probe},
+    segment::{BLOCK, Segment},
+};
+use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Passages compared by one thread before it takes more.
+const JOB: usize = 1 << 15;
+/// Below this many passages, starting threads costs more than it saves.
+const WORTH_THREADS: usize = 1 << 16;
+
+/// A segment, and which of its passages must no longer be found.
+#[derive(Clone, Copy)]
+pub struct Part<'a> {
+    pub segment: &'a Segment,
+    /// One bit per passage, 64 to a word. Missing words count as zero.
+    pub gone: &'a [u64],
+}
+
+/// Limits a search. The default finds everything.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Filter<'a> {
+    /// The shelves to look on, one bit each. `None` means all of them.
+    pub shelves: Option<&'a [u64]>,
+    /// The earliest moment, in milliseconds since 1970, and the first moment that is too late.
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+}
+
+fn bit(words: &[u64], i: usize) -> bool {
+    words.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
+}
+
+impl Part<'_> {
+    /// Which passages of a block may be found, one bit each.
+    fn open(&self, f: &Filter, block: usize) -> u64 {
+        let first = block * BLOCK;
+        let n = (self.segment.len() - first).min(BLOCK);
+        let mut open = (u64::MAX >> (BLOCK - n)) & !self.gone.get(block).copied().unwrap_or(0);
+        let mut keep = |ok: &dyn Fn(usize) -> bool| {
+            for i in 0..n {
+                open &= !((!ok(first + i) as u64) << i);
+            }
+        };
+        if let Some(s) = f.shelves {
+            let on = self.segment.shelves();
+            keep(&|i| bit(s, on[i] as usize));
+        }
+        if f.since.is_some() || f.until.is_some() {
+            let at = self.segment.times();
+            let (a, b) = (f.since.unwrap_or(i64::MIN), f.until);
+            keep(&|i| at[i] >= a && b.is_none_or(|b| at[i] < b));
+        }
+        open
+    }
+}
+
+/// A question as the model read it. Each group of [`BITS`] numbers has length 1.
+#[derive(Clone, Debug, Default)]
+pub struct Question {
+    pub pieces: Vec<u16>,
+    /// One group for each piece.
+    pub words: Vec<f32>,
+    /// One group for the question as a whole.
+    pub whole: Vec<f32>,
+}
+
+/// A question, ready to be compared with what is saved in one store.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pieces: Vec<u16>,
+    /// One for each piece.
+    probes: Vec<Probe>,
+    whole: Probe,
+    /// How much each piece says about what is wanted: a rare one says a lot, a common one little.
+    weights: Vec<f32>,
+}
+
+impl Asked {
+    /// `None` if the question has no words in it.
+    pub fn new(parts: &[Part], q: &Question) -> Option<Self> {
+        assert_eq!(q.words.len(), q.pieces.len() * BITS);
+        if q.pieces.is_empty() {
+            return None;
+        }
+        let sum = |f: &dyn Fn(&Segment) -> usize| parts.iter().map(|p| f(p.segment)).sum::<usize>() as f64;
+        let passages = sum(&|s| s.len());
+        let words = lean(parts, |s| s.ones().0, sum(&|s| s.pieces_total()), 2000.0);
+        let whole = lean(parts, |s| s.ones().1, passages, 200.0);
+        let weight = |&t: &u16| {
+            let holds = sum(&|s| s.count(t) as usize);
+            ln(1.0 + (passages - holds + 0.5) / (holds + 0.5)) as f32
+        };
+        Some(Self {
+            weights: q.pieces.iter().map(weight).collect(),
+            probes: q.words.chunks_exact(BITS).map(|w| without(w, &words)).collect(),
+            whole: without(&q.whole, &whole),
+            pieces: q.pieces.clone(),
+        })
+    }
+
+    /// How well a passage fits, given the distance from each probe to the word nearest to it.
+    fn score(&self, near: impl Iterator<Item = u32>) -> f32 {
+        let sum: f32 =
+            self.probes.iter().zip(near).zip(&self.weights).map(|((p, d), w)| p.similarity(d) * w).sum();
+        sum / self.weights.iter().sum::<f32>()
+    }
+
+    /// For each piece of the question, the piece of a passage closest to it, how close it is from 0
+    /// to 1, and its share of the score.
+    pub fn explain(&self, segment: &Segment, passage: usize) -> Vec<Match> {
+        let codes = segment.codes(passage);
+        let whole: f32 = self.weights.iter().sum();
+        let one = |(p, w): (&Probe, &f32)| {
+            let (d, piece) = codes.iter().enumerate().map(|(i, c)| (p.distance(c), i)).min()?;
+            Some(Match { piece, similarity: p.similarity(d), share: w / whole })
+        };
+        self.probes.iter().zip(&self.weights).filter_map(one).collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Match {
+    pub piece: usize,
+    pub similarity: f32,
+    pub share: f32,
+}
+
+/// What everything in this store has in common, as numbers to take off a question so that it is
+/// compared on what sets things apart. In a store about one person, that person says nothing.
+///
+/// The codes hold only signs, but how often each sign is positive gives the average back. Half of
+/// it is taken off, and less while there are few codes to go by (`some` is where it is half of
+/// that): this found the most on the LoCoMo benchmark, against none and against all of it.
+fn lean(parts: &[Part], ones: impl Fn(&Segment) -> &[u64], total: f64, some: f64) -> Vec<f32> {
+    // The average of a number spread like a bell curve around it, from the average of its signs.
+    const FROM_SIGNS: f64 = 1.253_314_137_315_5;
+    let size = 0.5 * total / (total + some) * FROM_SIGNS / (BITS as f64).sqrt();
+    (0..BITS)
+        .map(|i| {
+            let ones: u64 = parts.iter().map(|p| ones(p.segment)[i]).sum();
+            if total > 0.0 { ((2.0 * ones as f64 / total - 1.0) * size) as f32 } else { 0.0 }
+        })
+        .collect()
+}
+
+fn without(v: &[f32], lean: &[f32]) -> Probe {
+    let mut v: Vec<f32> = v.iter().zip(lean).map(|(x, l)| x - l).collect();
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    Probe::new(&v)
+}
+
+/// How many passages each half of the shortlist holds.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub by_words: usize,
+    pub by_meaning: usize,
+    /// 1 never starts a thread.
+    pub threads: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self { by_words: 300, by_meaning: 300, threads: 1 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Found {
+    pub entry: u64,
+    /// The passage of the entry that fits best: which part, and which passage in it.
+    pub part: u32,
+    pub passage: u32,
+    /// 1 would be every word of the question found with exactly its meaning. Below about 0.2 there
+    /// is nothing in common.
+    pub score: f32,
+}
+
+/// Where a passage is. Later in the log is larger.
+type Place = u64;
+fn place(part: usize, i: usize) -> Place {
+    (part as u64) << 32 | i as u64
+}
+
+/// The entries that fit the question best, best first, newest first when equal.
+///
+/// `parts` must be in log order.
+pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Vec<Found> {
+    let total: usize = parts.iter().map(|p| p.segment.len()).sum();
+    let threads = if total < WORTH_THREADS { 1 } else { limits.threads.max(1) };
+    let mut places = std::thread::scope(|s| {
+        let words = || by_words(parts, q, f, limits.by_words);
+        let meaning = |threads| by_meaning(parts, &q.whole, f, limits.by_meaning, threads);
+        if threads == 1 {
+            return [words(), meaning(1)].concat();
+        }
+        let words = s.spawn(words);
+        let mut found = meaning(threads - 1);
+        found.extend(words.join().expect("the word search does not panic"));
+        found
+    });
+    places.sort_unstable();
+    places.dedup();
+
+    let mut near = vec![0u16; q.probes.len()];
+    let mut found: Vec<(f32, Place, u64)> = places
+        .iter()
+        .map(|&at| {
+            let (part, i) = ((at >> 32) as usize, at as u32 as usize);
+            let s = parts[part].segment;
+            code::nearest(&q.probes, s.codes(i), &mut near);
+            (q.score(near.iter().map(|&d| d as u32)), at, s.entries()[i])
+        })
+        .collect();
+    // One passage for each entry, then the best entries first.
+    found.sort_unstable_by(|a, b| a.2.cmp(&b.2).then(b.0.total_cmp(&a.0)).then(a.1.cmp(&b.1)));
+    found.dedup_by_key(|f| f.2);
+    found.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    found
+        .into_iter()
+        .map(|(score, at, entry)| Found { entry, part: (at >> 32) as u32, passage: at as u32, score })
+        .collect()
+}
+
+/// The natural logarithm of a number of at least 1, the same to the last digit everywhere, which
+/// the system's own is not.
+fn ln(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let mut power = (bits >> 52) as i32 - 1023;
+    let mut m = f64::from_bits((bits & ((1 << 52) - 1)) | 1023 << 52);
+    if m > std::f64::consts::SQRT_2 {
+        m /= 2.0;
+        power += 1;
+    }
+    let s = (m - 1.0) / (m + 1.0);
+    let (mut sum, mut term) = (0.0, s);
+    for i in 0..12 {
+        sum += term / (2 * i + 1) as f64;
+        term *= s * s;
+    }
+    power as f64 * std::f64::consts::LN_2 + 2.0 * sum
+}
+
+/// Keeps the `k` largest.
+struct Best<T: Ord> {
+    k: usize,
+    heap: BinaryHeap<Reverse<T>>,
+}
+impl<T: Ord + Copy> Best<T> {
+    fn new(k: usize) -> Self {
+        Self { k, heap: BinaryHeap::with_capacity(k + 1) }
+    }
+    /// What a new one has to beat, once there are enough.
+    fn bar(&self) -> Option<T> {
+        if self.heap.len() < self.k { None } else { self.heap.peek().map(|x| x.0) }
+    }
+    fn offer(&mut self, x: T) {
+        if self.bar().is_none_or(|b| x > b) {
+            if self.heap.len() == self.k {
+                self.heap.pop();
+            }
+            self.heap.push(Reverse(x));
+        }
+    }
+}
+
+/// The passages that share the most telling words with the question, by BM25. This is exact: a
+/// block is skipped only when nothing in it can be good enough.
+fn by_words(parts: &[Part], q: &Asked, f: &Filter, k: usize) -> Vec<Place> {
+    if k == 0 {
+        return Vec::new();
+    }
+    let mut terms: Vec<(u16, u32)> =
+        q.pieces.iter().zip(&q.weights).map(|(&t, w)| (t, (w * 16.0) as u32 + 1)).collect();
+    terms.sort_unstable();
+    terms.dedup_by(|a, b| {
+        a.0 == b.0 && {
+            b.1 += a.1;
+            true
+        }
+    });
+
+    let mut best: Best<(u32, Place)> = Best::new(k);
+    let mut most: Vec<u32> = Vec::new();
+    let mut order: Vec<Vec<u32>> = vec![Vec::new(); 257];
+    // The newest part first, because what is asked about is often recent.
+    for (part, p) in parts.iter().enumerate().rev() {
+        let lists: Vec<_> = terms.iter().map(|&(t, w)| (p.segment.postings(t), w)).collect();
+        most.clear();
+        most.resize(p.segment.len().div_ceil(BLOCK), 0);
+        for (list, w) in &lists {
+            for (block, impact) in list.blocks() {
+                if let Some(m) = most.get_mut(block as usize) {
+                    *m += w * impact;
+                }
+            }
+        }
+        // Most promising blocks first, sorted only roughly, because that is quicker.
+        let step = most.iter().max().map_or(0, |m| m / 256) + 1;
+        order.iter_mut().for_each(Vec::clear);
+        for (b, &m) in most.iter().enumerate() {
+            if m > 0 {
+                order[(m / step) as usize].push(b as u32);
+            }
+        }
+        'part: for (level, blocks) in order.iter().enumerate().rev() {
+            for &b in blocks {
+                if let Some((bar, _)) = best.bar() {
+                    if (level as u32 + 1) * step <= bar {
+                        break 'part;
+                    }
+                    if most[b as usize] < bar {
+                        continue;
+                    }
+                }
+                let mut score = [0u32; BLOCK];
+                for (list, w) in &lists {
+                    for &[i, impact] in list.in_block(b) {
+                        score[i as usize % BLOCK] += w * impact as u32;
+                    }
+                }
+                let mut open = p.open(f, b as usize);
+                while open != 0 {
+                    let i = open.trailing_zeros() as usize;
+                    open &= open - 1;
+                    if score[i] > 0 {
+                        best.offer((score[i], place(part, b as usize * BLOCK + i)));
+                    }
+                }
+            }
+        }
+    }
+    best.heap.into_iter().map(|x| x.0.1).collect()
+}
+
+/// The passages whose meaning as a whole is closest to the question's. Every one is compared.
+fn by_meaning(parts: &[Part], whole: &Probe, f: &Filter, k: usize, threads: usize) -> Vec<Place> {
+    if k == 0 {
+        return Vec::new();
+    }
+    let jobs: Vec<(usize, usize)> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(part, p)| (0..p.segment.len()).step_by(JOB).map(move |from| (part, from)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(u16, Reverse<Place>)>> = Mutex::new(Vec::new());
+    let work = || {
+        let mut far = vec![0u16; JOB];
+        let mut mine: Vec<(u16, Reverse<Place>)> = Vec::new();
+        while let Some(&(part, from)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let p = parts[part];
+            let codes: &[Code] = p.segment.vectors();
+            let codes = &codes[from..codes.len().min(from + JOB)];
+            let far = &mut far[..codes.len()];
+            code::distances(whole, codes, far);
+            // How many are at each distance says where to cut.
+            let mut at = [0u32; 15 * BITS + 1];
+            let open: Vec<u64> =
+                (0..far.len().div_ceil(BLOCK)).map(|b| p.open(f, from / BLOCK + b)).collect();
+            for (i, &d) in far.iter().enumerate() {
+                at[d as usize] += bit(&open, i) as u32;
+            }
+            let mut n = 0;
+            let cut = at
+                .iter()
+                .position(|&c| {
+                    n += c as usize;
+                    n >= k
+                })
+                .unwrap_or(at.len()) as u16;
+            let near = far.iter().enumerate().filter(|&(i, &d)| d <= cut && bit(&open, i));
+            mine.extend(near.map(|(i, &d)| (d, Reverse(place(part, from + i)))));
+            keep_first(&mut mine, k);
+        }
+        found.lock().unwrap().extend(mine);
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads.min(jobs.len()) {
+            s.spawn(work);
+        }
+        work();
+    });
+    let mut found = found.into_inner().unwrap();
+    keep_first(&mut found, k);
+    found.into_iter().map(|x| x.1.0).collect()
+}
+
+fn keep_first<T: Ord>(v: &mut Vec<T>, k: usize) {
+    if v.len() > k {
+        v.select_nth_unstable(k - 1);
+        v.truncate(k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        code::signs,
+        segment::{Aligned, Passage},
+        testing::Rng,
+    };
+    use std::sync::Arc;
+
+    struct Item {
+        pieces: Vec<u16>,
+        codes: Vec<Code>,
+        vector: Code,
+        entry: u64,
+        shelf: u32,
+        at: i64,
+    }
+    fn number(r: &mut Rng) -> Vec<f32> {
+        let v: Vec<f32> = (0..BITS).map(|_| r.unit() - 0.5).collect();
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter().map(|x| x / n).collect()
+    }
+    fn items(r: &mut Rng, n: usize) -> Vec<Item> {
+        (0..n)
+            .map(|i| {
+                let len = 1 + r.below(20) as usize;
+                Item {
+                    pieces: (0..len).map(|_| (r.below(60) * r.below(30)) as u16).collect(),
+                    codes: (0..len).map(|_| signs(&number(r))).collect(),
+                    vector: signs(&number(r)),
+                    entry: i as u64 * 2 / 3,
+                    shelf: r.below(70) as u32,
+                    at: r.below(1000) as i64,
+                }
+            })
+            .collect()
+    }
+    fn segment(items: &[Item]) -> Segment {
+        let p: Vec<Passage> = items
+            .iter()
+            .map(|i| Passage {
+                entry: i.entry,
+                start: 0,
+                end: 1,
+                shelf: i.shelf,
+                at: i.at,
+                vector: i.vector,
+                pieces: &i.pieces,
+                codes: &i.codes,
+            })
+            .collect();
+        Segment::open(Arc::new(Aligned::new(&Segment::build(&p, 2000, 1)))).unwrap()
+    }
+    fn question(r: &mut Rng) -> Question {
+        let n = 1 + r.below(6) as usize;
+        Question {
+            pieces: (0..n).map(|_| (r.below(60) * r.below(30)) as u16).collect(),
+            words: (0..n).flat_map(|_| number(r)).collect(),
+            whole: number(r),
+        }
+    }
+    /// The same search, done the slow and obvious way.
+    fn slow(
+        items: &[Item],
+        gone: &dyn Fn(usize) -> bool,
+        q: &Asked,
+        f: &Filter,
+        k: usize,
+    ) -> Vec<(u64, f32)> {
+        let n = items.len() as f64;
+        let w: Vec<f32> = q
+            .pieces
+            .iter()
+            .map(|t| {
+                let d = items.iter().filter(|i| i.pieces.contains(t)).count() as f64;
+                ln(1.0 + (n - d + 0.5) / (d + 0.5)) as f32
+            })
+            .collect();
+        let ok = |i: usize| {
+            let x = &items[i];
+            !gone(i)
+                && f.shelves.is_none_or(|s| bit(s, x.shelf as usize))
+                && f.since.is_none_or(|t| x.at >= t)
+                && f.until.is_none_or(|t| x.at < t)
+        };
+        let mut words: Vec<(u32, usize)> = (0..items.len())
+            .filter(|&i| ok(i))
+            .map(|i| {
+                let p = &items[i].pieces;
+                let score = q.pieces.iter().zip(&w).map(|(t, w)| {
+                    let times = p.iter().filter(|x| *x == t).count() as f32;
+                    let long = 1.2 * (1.0 - 0.75 + 0.75 * p.len() as f32 / 64.0);
+                    ((w * 16.0) as u32 + 1) * (times / (times + long) * 255.0 + 0.5) as u32
+                });
+                (score.sum(), i)
+            })
+            .filter(|x| x.0 > 0)
+            .collect();
+        words.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(w, q.weights);
+        let mut near: Vec<(u32, Reverse<usize>)> = (0..items.len())
+            .filter(|&i| ok(i))
+            .map(|i| (q.whole.distance(&items[i].vector), Reverse(i)))
+            .collect();
+        near.sort_unstable();
+        let mut places: Vec<usize> =
+            words.iter().take(k).map(|x| x.1).chain(near.iter().take(k).map(|x| x.1.0)).collect();
+        places.sort_unstable();
+        places.dedup();
+        let mut best = std::collections::BTreeMap::<u64, (f32, usize)>::new();
+        for i in places {
+            let s: f32 = q
+                .probes
+                .iter()
+                .zip(&w)
+                .map(|(p, w)| p.similarity(items[i].codes.iter().map(|c| p.distance(c)).min().unwrap()) * w)
+                .sum();
+            let s = s / w.iter().sum::<f32>();
+            let e = best.entry(items[i].entry).or_insert((s, i));
+            if s > e.0 {
+                *e = (s, i);
+            }
+        }
+        let mut out: Vec<_> = best.into_iter().map(|(e, (s, i))| (e, s, i)).collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)));
+        out.into_iter().map(|x| (x.0, x.1)).collect()
+    }
+
+    #[test]
+    fn agrees_with_the_slow_way_however_the_log_is_cut() {
+        let mut r = Rng::new(4);
+        for round in 0..60 {
+            let n = 1 + r.below(700) as usize;
+            let all = items(&mut r, n);
+            let dead: Vec<bool> = (0..n).map(|_| r.below(5) == 0).collect();
+            let q = question(&mut r);
+            let shelves = [r.next(), r.next()];
+            let f = Filter {
+                shelves: (round % 3 == 1).then_some(&shelves),
+                since: (round % 4 == 2).then_some(300),
+                until: (round % 5 == 3).then_some(700),
+            };
+            let k = 1 + r.below(40) as usize;
+            let whole = segment(&all);
+            let one = Asked::new(&[Part { segment: &whole, gone: &[] }], &q).unwrap();
+            let want = slow(&all, &|i| dead[i], &one, &f, k);
+            for cuts in [0, 1, 4] {
+                let mut at: Vec<usize> =
+                    (0..cuts).map(|_| r.below(n as u64) as usize).chain([0, n]).collect();
+                at.sort_unstable();
+                let made: Vec<(Segment, Vec<u64>)> = at
+                    .windows(2)
+                    .map(|w| {
+                        let mut gone = vec![0u64; (w[1] - w[0]).div_ceil(64)];
+                        (w[0]..w[1])
+                            .filter(|&i| dead[i])
+                            .for_each(|i| gone[(i - w[0]) / 64] |= 1 << ((i - w[0]) % 64));
+                        (segment(&all[w[0]..w[1]]), gone)
+                    })
+                    .collect();
+                let parts: Vec<Part> = made.iter().map(|(segment, gone)| Part { segment, gone }).collect();
+                let q = Asked::new(&parts, &q).unwrap();
+                assert_eq!((&q.probes, &q.whole), (&one.probes, &one.whole));
+                let limits = Limits { by_words: k, by_meaning: k, threads: 1 };
+                let got = search(&parts, &q, &f, limits);
+                assert_eq!(got.iter().map(|f| (f.entry, f.score)).collect::<Vec<_>>(), want, "round {round}");
+                assert_eq!(
+                    by_meaning(&parts, &q.whole, &f, k, 1).len(),
+                    by_meaning(&parts, &q.whole, &f, k, 3).len()
+                );
+                for h in &got {
+                    let s = parts[h.part as usize].segment;
+                    let why = q.explain(s, h.passage as usize);
+                    let sum: f32 = why.iter().map(|m| m.similarity * m.share).sum();
+                    assert!((sum - h.score).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_saved_or_nothing_asked_finds_nothing() {
+        let mut r = Rng::new(5);
+        let q = question(&mut r);
+        let find = |parts: &[Part]| {
+            search(parts, &Asked::new(parts, &q).unwrap(), &Filter::default(), Limits::default())
+        };
+        assert!(find(&[]).is_empty());
+        let s = segment(&items(&mut r, 9));
+        assert!(Asked::new(&[Part { segment: &s, gone: &[] }], &Question::default()).is_none());
+        assert!(find(&[Part { segment: &s, gone: &[u64::MAX] }]).is_empty());
+    }
+
+    #[test]
+    fn logarithm() {
+        for i in 0..4000 {
+            let x = 1.0 + i as f64 * i as f64 * 0.37;
+            assert!((ln(x) - x.ln()).abs() < 1e-13 * (1.0 + x.ln()), "{x}");
+        }
+    }
+}

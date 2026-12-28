@@ -1,0 +1,20 @@
+[package]
+name = "wax-model"
+description = "Runs Wax's small text model (e5-small-v2, int8) on the CPU, with identical output on every platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+memmap2 = "0.9"
+unicode-normalization = "0.1"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "pack-model"
+path = "src/main.rs"

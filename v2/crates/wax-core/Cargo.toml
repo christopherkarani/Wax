@@ -1,0 +1,13 @@
+[package]
+name = "wax-core"
+description = "The logic of Wax with no clock, files, network or model in it: codes, index, search, rules and packing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
