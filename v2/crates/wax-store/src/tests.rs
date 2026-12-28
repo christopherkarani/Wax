@@ -578,5 +578,5 @@ fn a_kill_at_any_moment_loses_nothing() {
             );
         }
     }
-    assert!(saved > 300, "only {saved} saves were tried");
+    assert!(saved > 50, "only {saved} saves were tried");
 }

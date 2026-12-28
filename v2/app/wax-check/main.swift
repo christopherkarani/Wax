@@ -4,6 +4,9 @@ import Checks
 import Foundation
 import Wax
 
+// So that every line can be seen at once, also in a log.
+setvbuf(stdout, nil, _IOLBF, 0)
+
 let arguments = CommandLine.arguments.dropFirst()
 
 if arguments.first == "writer", arguments.count == 4 {
@@ -26,6 +29,7 @@ guard !wanted.isEmpty else {
 }
 var failed = 0
 for check in wanted {
+    print("       \(check.title)…")
     let report = await check.run(helper: helper) { _ in }
     print("\(report.passed ? "ok    " : "FAILED") \(check.title) (\(String(format: "%.1f", report.seconds)) s)")
     for line in report.lines { print("       \(line.ok ? " " : "✗") \(line.text)") }
