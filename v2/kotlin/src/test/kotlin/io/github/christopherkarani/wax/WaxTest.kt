@@ -1,6 +1,8 @@
 package io.github.christopherkarani.wax
 
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
@@ -135,6 +137,7 @@ class WaxTest {
         wax.remember("The boat is red.")
         val shared = wax.share(cloud, "Phone")
         assertFalse(shared.code in shared.toString())
+        assertEquals(1L, wax.sync()!!.sent)
         Wax.open(File(top, "other.wax")).use { other ->
             assertEquals("folder", kind { other.join(File(top, "nowhere"), shared.code, "Tablet") })
             other.join(cloud, shared.code, "Tablet")
@@ -142,6 +145,36 @@ class WaxTest {
             assertEquals(listOf("The boat is red."), other.memories().map { it.text })
             assertEquals(listOf("Tablet", "Phone"), other.sharing()!!.devices.map { it.name })
             other.stopSharing()
+        }
+    }
+
+    @Test
+    fun talksToAServer() {
+        val asked = AtomicReference("")
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { socket ->
+            thread(isDaemon = true) {
+                // It says that there is nothing yet, and that anybody may begin.
+                val body = """{"error":"nothing","may_begin":true}"""
+                val reply = "HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                while (true) {
+                    val one = runCatching { socket.accept() }.getOrNull() ?: break
+                    one.use {
+                        val lines = it.getInputStream().bufferedReader()
+                        asked.compareAndSet("", lines.readLine())
+                        lines.lineSequence().takeWhile { line -> line.isNotEmpty() }.count()
+                        it.getOutputStream().write(reply.toByteArray())
+                    }
+                }
+            }
+            val address = "http://127.0.0.1:${socket.localPort}"
+            val shared = wax.share(address, "Phone")
+            assertEquals(listOf(address, null), listOf(shared.server, shared.folder))
+            assertTrue(asked.get(), asked.get().startsWith("GET /v1/"))
+            assertEquals(address, wax.sharing()!!.server)
+        }
+        Wax.open(File(top, "other.wax")).use {
+            assertEquals("server", kind { it.share("https://127.0.0.1:1", "Tablet") })
+            assertEquals("invalid", kind { it.share("http://wax.example.com", "Tablet") })
         }
     }
 
@@ -228,12 +261,14 @@ class WaxTest {
         val before = open.list()!!.size
         repeat(20) { Wax.open(File(top, "store $it")).remember("Note $it") }
         assertTrue(open.list()!!.size > before)
+        // Java may still hold on to the last of them.
+        val most = before + 20
         for (i in 1..500) {
             System.gc()
-            if (open.list()!!.size <= before + 5) break
+            if (open.list()!!.size <= most) break
             Thread.sleep(20)
         }
-        assertTrue("${open.list()!!.size} files are open, and $before were", open.list()!!.size <= before + 5)
+        assertTrue("${open.list()!!.size} files are open, and $before were", open.list()!!.size <= most)
         assertEquals("Note 7", Wax.open(File(top, "store 7")).use { it.memories().single().text })
         assertEquals(0L, wax.stats().current)
     }

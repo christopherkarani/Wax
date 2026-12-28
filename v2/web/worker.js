@@ -13,10 +13,18 @@ const MOMENT = 40;
 const PAUSE = 30;
 /** How often it looks for what is over by now. */
 const OFTEN = 60_000;
+/** How often it looks whether there is something to share with other devices. */
+const SOON = 10_000;
+/** How long a server may take for a small thing that somebody waits for, and for a large one. */
+const PATIENCE = 20_000;
+const LONG = 600_000;
+
+/** What may need a server. Only one of these is done at a time. */
+const SHARES = new Set(["share", "join_sharing", "sync", "stop_sharing"]);
 
 /** What can be asked again if nobody knows whether it was done, because it changes nothing. */
 const HARMLESS = new Set(
-  ["recall", "brief", "rules", "suggestions", "get", "history", "list", "spaces", "stats", "settle", "check"],
+  ["recall", "brief", "rules", "suggestions", "get", "history", "list", "spaces", "stats", "settle", "check", "sharing", "sync"],
 );
 
 const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
@@ -39,9 +47,15 @@ class Store {
   #program;
   /** What was asked is done one after the other. */
   #turn = Promise.resolve();
+  /** The same for what needs a server, which others do not have to wait for. */
+  #talk = Promise.resolve();
+  #hangUp = new AbortController();
+  /** Ends what it shares by itself, because somebody asked for something like that. */
+  #giveWay;
   /** When messages were last let in. */
   #heard = 0;
   #timer;
+  #sharing;
   #isClosed = false;
   #wasOpen = false;
 
@@ -60,17 +74,13 @@ class Store {
    * nobody but this can say any more whether it was done.
    */
   async call({ what, text, patience }, begins = () => {}) {
-    const ask = (text) =>
-      this.#next(async () => {
-        if (this.#isClosed) throw new Closed();
-        if (!this.#program) await this.#start();
-        // If there were too few files the last time, there may be more now.
-        await this.#refill();
-        begins();
-        const reply = this.#ask(text);
-        await this.#refill();
-        return reply;
-      });
+    const ask = (text) => this.#go((program) => program.call(text), { begins });
+    if (SHARES.has(what)) {
+      this.#giveWay?.abort();
+      const reply = await this.#converse(() => ask(text), what === "sync" ? patience : PATIENCE);
+      if (reply.ok) this.share();
+      return reply;
+    }
     if (what !== "settle") return ask(text);
     // In parts, so that others get their turn.
     const end = performance.now() + patience;
@@ -84,7 +94,53 @@ class Store {
   close() {
     this.#isClosed = true;
     clearTimeout(this.#timer);
+    this.#hangUp.abort();
     return this.#next(() => this.#stop());
+  }
+
+  /** Has the program do something once it is its turn, or only `program`, if it is still the same. */
+  #go(what, { begins = () => {}, program } = {}) {
+    return this.#next(async () => {
+      if (this.#isClosed) throw new Closed();
+      if (program && program !== this.#program) throw new Refusal("ended", "something was wrong in Wax itself");
+      if (!this.#program) await this.#start();
+      // If there were too few files the last time, there may be more now.
+      await this.#refill();
+      begins();
+      const reply = this.#try(what);
+      await this.#refill();
+      return reply;
+    });
+  }
+
+  /** Does something that may need a server, and brings what that and the program have to say to each other. */
+  #converse(begin, patience, signals = []) {
+    const done = this.#talk.then(async () => {
+      let reply = await begin();
+      const program = this.#program;
+      const end = performance.now() + patience;
+      while (reply.send) {
+        const heard = await deliver(reply.send, end - performance.now(), [this.#hangUp.signal, ...signals]);
+        reply = await this.#go(() => program.hear(heard), { program });
+      }
+      return reply;
+    });
+    this.#talk = done.catch(() => {});
+    return done;
+  }
+
+  /** Shares what is new by itself, now and every few seconds. In a `hurry`, it does not look whether it is time. */
+  share(hurry = false) {
+    clearTimeout(this.#sharing);
+    if (this.#isClosed || !this.#program) return;
+    const giveWay = new AbortController();
+    this.#giveWay = giveWay;
+    this.#converse(() => this.#go((program) => program.share(hurry)), LONG, [giveWay.signal])
+      .catch(() => {})
+      .finally(() => {
+        if (this.#giveWay !== giveWay || this.#isClosed) return;
+        this.#sharing = setTimeout(() => this.share(), SOON);
+      });
   }
 
   #next(what) {
@@ -122,10 +178,12 @@ class Store {
     }
     this.#wasOpen = true;
     this.#later(0);
+    this.#sharing = setTimeout(() => this.share(), SOON);
   }
 
   #stop() {
     clearTimeout(this.#timer);
+    clearTimeout(this.#sharing);
     try {
       this.#program?.close();
     } finally {
@@ -135,9 +193,9 @@ class Store {
     }
   }
 
-  #ask(text) {
+  #try(what) {
     try {
-      return this.#program.call(text);
+      return what(this.#program);
     } catch (error) {
       // Such as no memory left. What was saved is safe, and the next request starts anew.
       this.#program = undefined;
@@ -157,7 +215,7 @@ class Store {
       () =>
         this.#next(async () => {
           if (this.#isClosed || !this.#program) return;
-          const reply = this.#ask(settle(MOMENT));
+          const reply = this.#try((program) => program.call(settle(MOMENT)));
           await this.#refill();
           // If a request is waiting, it goes first.
           this.#later(reply.ok?.settled === false ? 0 : OFTEN);
@@ -169,6 +227,38 @@ class Store {
 
 function settle(patience) {
   return JSON.stringify({ do: "settle", patience: Math.floor(patience) });
+}
+
+/** Brings what the program has to say to a server, and gives back what that replies, or why it does not. */
+async function deliver({ method, url, headers, body }, time, signals) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), Math.max(0, time));
+  const end = () => stop.abort();
+  for (const signal of signals) {
+    if (signal.aborted) end();
+    signal.addEventListener("abort", end);
+  }
+  try {
+    const reply = await fetch(url, {
+      method,
+      headers,
+      body,
+      signal: stop.signal,
+      cache: "no-store",
+      credentials: "omit",
+      // What shows a server that this may be asked for is not for anybody else.
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+    });
+    const tag = reply.headers.get("etag") ?? "";
+    return { status: reply.status, tag, body: new Uint8Array(await reply.arrayBuffer()) };
+  } catch (error) {
+    const why = stop.signal.aborted ? "it does not answer" : `this browser cannot reach it: ${error.message}`;
+    return { status: 0, body: new TextEncoder().encode(why) };
+  } finally {
+    clearTimeout(timer);
+    for (const signal of signals) signal.removeEventListener("abort", end);
+  }
 }
 
 /** The folder in the browser where the files of a store are. */
@@ -312,6 +402,8 @@ function seen(value) {
   isSeen = value;
   if (isSeen) want();
   else if (isHere) line?.postMessage({ unseen: true });
+  // Others may have something new for whoever looks at the page now, and a phone may soon stop one that nobody sees.
+  if (isHere) store.share(true);
 }
 
 async function handOver() {

@@ -15,27 +15,47 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
         return Err("an agent runs this command, and only the user can decide about this".to_owned().into());
     }
     match what {
-        Some(Share::Start { folder, name }) => {
+        Some(Share::Start { place, name }) => {
             check_not_shared(wax)?;
-            let s = wax.share(&place(folder)?, &name.unwrap_or_else(this_computer))?;
-            writeln!(out, "Your memories are now shared through {}", s.folder.display())?;
+            let name = name.unwrap_or_else(this_computer);
+            let s = match Place::new(place)? {
+                Place::Folder(folder) => wax.share(&folder, &name)?,
+                Place::Server(address) => wax.share_on(&address, &name)?,
+            };
+            writeln!(out, "Your memories are now shared through {}", through(&s))?;
             writeln!(out, "\n  {}\n", s.code)?;
-            writeln!(out, "Keep this code. Every other device needs it, and whoever has it and the folder")?;
-            writeln!(out, "can read your memories. `wax sync code` prints it again.")?;
-            writeln!(out, "\nOn another device, once the folder has arrived there:")?;
-            writeln!(out, "  wax sync join {}\n", quoted(&s))?;
+            if s.server.is_some() {
+                writeln!(
+                    out,
+                    "Keep this code. Every other device needs it, and whoever has it can read your"
+                )?;
+                writeln!(out, "memories. The server cannot. `wax sync code` prints it again.")?;
+                writeln!(out, "\nOn another device:")?;
+            } else {
+                writeln!(
+                    out,
+                    "Keep this code. Every other device needs it, and whoever has it and the folder"
+                )?;
+                writeln!(out, "can read your memories. `wax sync code` prints it again.")?;
+                writeln!(out, "\nOn another device, once the folder has arrived there:")?;
+            }
+            writeln!(out, "  wax sync join {}\n", quoted(&through(&s)))?;
             out.flush()?;
             now(wax, out)
         }
-        Some(Share::Join { folder, name }) => {
+        Some(Share::Join { place, name }) => {
             check_not_shared(wax)?;
-            let folder = place(folder)?;
+            let place = Place::new(place)?;
             if io::stdin().is_terminal() {
                 tell("The code that the other device gave you: ");
             }
             let mut code = String::new();
             io::stdin().lock().read_line(&mut code)?;
-            wax.join(&folder, &code, &name.unwrap_or_else(this_computer))?;
+            let name = name.unwrap_or_else(this_computer);
+            match place {
+                Place::Folder(folder) => wax.join(&folder, &code, &name)?,
+                Place::Server(address) => wax.join_on(&address, &code, &name)?,
+            };
             now(wax, out)?;
             read_all(wax)
         }
@@ -45,7 +65,13 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
         }
         Some(Share::Status) => {
             let s = wax.sharing()?.ok_or_else(not_shared)?;
-            writeln!(out, "Shared through {}", s.folder.display())?;
+            writeln!(out, "Shared through {}", through(&s))?;
+            // What the devices say is on the server, and here only from the last time.
+            if s.server.is_some()
+                && let Err(e) = wax.sync(Duration::from_secs(20), true)
+            {
+                writeln!(out, "{e}. This is how it was the last time:")?;
+            }
             list(wax, &wax.devices()?, out)
         }
         Some(Share::Remove { device }) => {
@@ -86,11 +112,10 @@ fn not_shared() -> String {
 
 fn check_not_shared(wax: &Wax) -> Outcome {
     match wax.sharing()? {
-        Some(s) => Err(format!(
-            "this store is shared through {} already; `wax sync stop` ends that",
-            s.folder.display()
-        )
-        .into()),
+        Some(s) => {
+            Err(format!("this store is shared through {} already; `wax sync stop` ends that", through(&s))
+                .into())
+        }
         None => Ok(()),
     }
 }
@@ -103,6 +128,7 @@ fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
         }
     };
     let Synced { new, sent, erased, waiting, unreadable, .. } = done;
+    let there = there(wax)?;
     let damaged = &done.damaged;
     writeln!(out, "Sent {}, and got {new}.", count(sent, "memory", "memories"))?;
     if erased > 0 {
@@ -111,7 +137,7 @@ fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
     }
     if waiting + unreadable > 0 {
         let some = count(waiting + unreadable, "file", "files");
-        writeln!(out, "{some} in the folder cannot be read yet. They may still be on their way.")?;
+        writeln!(out, "{some} {there} cannot be read yet. They may still be on their way.")?;
     }
     for f in damaged {
         writeln!(out, "{} must be damaged. You can delete it.", f.display())?;
@@ -119,22 +145,20 @@ fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
     list(wax, &done.devices, out)
 }
 
-/// Takes what is forgotten out of the shared folder at once, and says who has yet to erase it.
+/// Takes what is forgotten away from where it is shared at once, and says who has yet to erase it.
 pub fn after_forgetting(wax: &Wax, out: &mut impl Write) -> Outcome {
     if wax.sharing()?.is_none() {
         return Ok(());
     }
+    let there = there(wax)?;
     let Ok(Some(done)) = wax.sync(Duration::from_secs(20), false) else {
-        return Ok(writeln!(
-            out,
-            "It is still in the shared folder, which cannot be used now. Wax tries again later."
-        )?);
+        return Ok(writeln!(out, "It is still {there}, which cannot be used now. Wax tries again later.")?);
     };
     if !done.clean {
         let still = if done.unreadable + done.waiting + done.damaged.len() == 0 {
-            "It is still in the shared folder."
+            format!("It is still {there}.")
         } else {
-            "It may still be in the shared folder, where some files cannot be read yet."
+            format!("It may still be {there}, where some files cannot be read yet.")
         };
         writeln!(out, "{still} Wax tries again later.")?;
     }
@@ -174,21 +198,45 @@ fn list(wax: &Wax, devices: &[Device], out: &mut impl Write) -> Outcome {
     Ok(())
 }
 
-/// The folder for a shell.
-fn quoted(s: &Sharing) -> String {
-    let path = s.folder.display().to_string();
-    let plain = |c: char| c.is_alphanumeric() || "/._-~\\:".contains(c);
-    if path.chars().all(plain) { path } else { format!("\"{path}\"") }
+/// The address of the server, or the folder.
+fn through(s: &Sharing) -> String {
+    s.address().unwrap_or_else(|| s.folder.display().to_string())
 }
 
-fn place(folder: Option<PathBuf>) -> Result<PathBuf, String> {
-    if let Some(f) = folder {
-        return Ok(f);
-    }
-    let drive = std::env::home_dir().map(|h| h.join("Library/Mobile Documents/com~apple~CloudDocs"));
-    match drive.filter(|d| cfg!(target_vendor = "apple") && d.is_dir()) {
-        Some(d) => Ok(d.join("Wax")),
-        None => Err("say which folder, such as one in your Dropbox".into()),
+fn there(wax: &Wax) -> Result<&'static str, wax::Error> {
+    let on_server = wax.sharing()?.is_some_and(|s| s.server.is_some());
+    Ok(if on_server { "on the server" } else { "in the shared folder" })
+}
+
+/// For a shell.
+fn quoted(place: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-~\\:".contains(c);
+    if place.chars().all(plain) { place.into() } else { format!("\"{place}\"") }
+}
+
+enum Place {
+    Folder(PathBuf),
+    Server(String),
+}
+impl Place {
+    fn new(given: Option<PathBuf>) -> Result<Self, String> {
+        if let Some(p) = given {
+            let is_address = |p: &&str| {
+                let p = p.to_ascii_lowercase();
+                p.starts_with("https://") || p.starts_with("http://")
+            };
+            return Ok(match p.to_str().filter(is_address) {
+                Some(address) => Self::Server(address.into()),
+                None => Self::Folder(p),
+            });
+        }
+        let drive = std::env::home_dir().map(|h| h.join("Library/Mobile Documents/com~apple~CloudDocs"));
+        match drive.filter(|d| cfg!(target_vendor = "apple") && d.is_dir()) {
+            Some(d) => Ok(Self::Folder(d.join("Wax"))),
+            None => {
+                Err("say which folder, such as one in your Dropbox, or the address of a Wax server".into())
+            }
+        }
     }
 }
 

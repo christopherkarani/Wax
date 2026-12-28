@@ -22,10 +22,15 @@ export function json(request) {
 /** What can be asked of a store, wherever it is. */
 export class Calls {
   #send;
+  #folder;
 
-  /** `send` takes a request and gives back a promise of the reply. */
-  constructor(send) {
+  /**
+   * `send` takes a request and gives back a promise of the reply. `folder` makes a path that means the same to
+   * whoever gets the request, or throws if there are no folders.
+   */
+  constructor(send, folder) {
     this.#send = send;
+    this.#folder = folder;
   }
 
   async #call(what, more = {}) {
@@ -116,6 +121,44 @@ export class Calls {
   async check() {
     return (await this.#call("check")).damaged;
   }
+
+  async share(where, name) {
+    return sharing(await this.#call("share", { ...this.#through(where), name }));
+  }
+
+  async join(where, code, name) {
+    return sharing(await this.#call("join_sharing", { ...this.#through(where), code, name }));
+  }
+
+  async sharing() {
+    const reply = await this.#call("sharing");
+    return reply.sharing && sharing(reply.sharing);
+  }
+
+  async sync(patience = 60_000) {
+    const { done, ...rest } = await this.#call("sync", { patience: Math.max(0, Math.round(patience)) });
+    return done ? { ...rest, devices: rest.devices.map(device) } : null;
+  }
+
+  async removeDevice(id) {
+    await this.#call("remove_device", { id });
+  }
+
+  async stopSharing() {
+    await this.#call("stop_sharing");
+  }
+
+  #through(where) {
+    return /^https?:\/\//i.test(where) ? { server: `${where}` } : { folder: this.#folder(where) };
+  }
+}
+
+function sharing({ folder = null, server = null, code, name, devices = [], trouble = null }) {
+  return { folder, server, code, name, devices: devices.map(device), trouble };
+}
+
+function device({ at, ...rest }) {
+  return { ...camel(rest), at: new Date(at) };
 }
 
 /** A time as Wax wants it. */

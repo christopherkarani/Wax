@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, talks, both, rules, wax1, devices, sameEverywhere, killed, together, forgets, repairs,
+        meaning, briefs, agents, talks, both, rules, wax1, devices, server, sameEverywhere, killed, together, forgets, repairs,
         speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
@@ -479,6 +479,63 @@ extension Check {
         await bench.expect(left.isEmpty, "Once the Mac has shared again, no file on either device has it.")
         let all = try await phone.sharing()?.devices ?? []
         await bench.expect(all.count == 2 && all.allSatisfy { $0.toForget == 0 }, "The phone knows that the Mac has erased it.")
+    }
+
+    static let server = Check(
+        id: "server", title: "Shares through a server that cannot read it",
+        about: "Starts a small Wax server on this Mac, which only this Mac can reach. Two stores stand for two devices "
+            + "that share through it. What one saves has to come to the other by itself, the server must not have any "
+            + "of it in a form that can be read, and what is forgotten has to be gone there too."
+    ) { bench in
+        let folder = bench.folder.appending(path: "server")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let server = try await Server(in: folder)
+        defer { server.stop() }
+        let mac = try await WaxStore.open(at: bench.folder.appending(path: "mac.wax"))
+        let phone = try await WaxStore.open(at: bench.folder.appending(path: "phone.wax"))
+        try await mac.remember("The boat is called Solveig.")
+        let code = try await mac.share(through: server.address, as: "Mac").code
+        try await mac.sync()
+        try await phone.join(server.address, code: code, as: "Phone")
+        let arrived = try await within(.seconds(30)) { try await texts(of: phone) == ["The boat is called Solveig."] }
+        await bench.expect(arrived, "What the Mac knew is on the phone.")
+
+        let id = try await phone.remember("The dentist is on Friday at nine.")
+        let start = ContinuousClock.now
+        let came = try await within(.seconds(60)) { try await texts(of: mac).count == 2 }
+        await bench.expect(came, "What the phone saves comes to the Mac by itself.")
+        await bench.note("That took \(Int((ContinuousClock.now - start).seconds.rounded())) seconds.")
+
+        let words = ["Solveig", "dentist", "Phone"]
+        let readable = try files(in: folder, holding: words)
+        await bench.expect(readable.isEmpty, "The server has none of it in a form that can be read.")
+        let before = try size(of: folder)
+        await bench.note("It holds \(before.formatted(.byteCount(style: .file))).")
+
+        try await phone.forget(id)
+        let sent = try await phone.sync()
+        await bench.expect(sent?.isClean == true, "The phone forgets the dentist, and the server deletes its files about it.")
+        let gone = try await within(.seconds(60)) { try await texts(of: mac) == ["The boat is called Solveig."] }
+        await bench.expect(gone, "The Mac forgets it by itself.")
+
+        server.stop()
+        let alone = try await ContinuousClock().measure { try await mac.remember("The mooring costs 90 euros a month.") }
+        await bench.expect(alone.seconds < 1, "Without the server, saving still takes only \(milliseconds(alone.seconds)).")
+    }
+
+    /// Looks again and again until something is true, or the time is up.
+    private static func within(_ time: Duration, _ isTrue: () async throws -> Bool) async throws -> Bool {
+        let end = ContinuousClock.now + time
+        while try await !isTrue() {
+            if ContinuousClock.now > end { return false }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return true
+    }
+
+    private static func size(of folder: URL) throws -> Int64 {
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+        return try files.reduce(0) { try $0 + Int64($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
     }
 
     /// Waits until everything is read, however busy the computer is.

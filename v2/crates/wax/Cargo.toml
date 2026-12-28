@@ -22,6 +22,18 @@ wax-model = { path = "../wax-model" }
 wax-store = { path = "../wax-store" }
 wax-v1 = { path = "../wax-v1" }
 
+# To share through a Wax server. In a browser, the page itself talks to it.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+
+# Whom to trust is up to the system, but Android tells only programs in Java.
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls-webpki-roots"] }
+
 [lints]
 workspace = true
 
@@ -32,3 +44,6 @@ wax-model = { path = "../wax-model" }
 miniz_oxide = "0.9"
 rusqlite = { version = "0.44", default-features = false }
 tempfile = "3"
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+wax-server = { path = "../wax-server" }

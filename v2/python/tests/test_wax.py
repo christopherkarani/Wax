@@ -2,6 +2,7 @@ import gc
 import multiprocessing
 import os
 import pickle
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -193,6 +194,29 @@ class WaxTests(unittest.TestCase):
             self.assertEqual([d.name for d in other.sharing().devices], ["Lap"])
             other.stop_sharing()
             self.assertIsNone(other.sharing())
+
+    def test_two_devices_share_through_a_server(self):
+        with self.assertRaises(WaxError) as why:
+            self.wax.share("http://127.0.0.1:1", "Desk")
+        self.assertEqual(why.exception.kind, "server")
+        program = Path(__file__).parents[2] / "target/release" / f"wax-server{'.exe' if os.name == 'nt' else ''}"
+        if not program.exists():
+            self.skipTest("there is no wax-server")
+        database = Path(self.folder).parent / "server.db"
+        server = subprocess.Popen(
+            [program, "--listen", "127.0.0.1:0", "--database", database], stdout=subprocess.PIPE, text=True
+        )
+        self.addCleanup(server.communicate)
+        self.addCleanup(server.kill)
+        address = server.stdout.readline().split()[-1]
+        with Wax(str(self.folder) + "-other") as other:
+            self.wax.remember("The boat is called Seabird.")
+            sharing = self.wax.share(address, "Desk")
+            self.assertEqual((sharing.server, sharing.folder), (address, None))
+            self.wax.sync()
+            other.join(address, sharing.code, "Lap")
+            self.assertEqual(other.sync().new, 1)
+            self.assertEqual([m.text for m in other.memories()], ["The boat is called Seabird."])
 
     def test_goes_away_by_itself(self):
         second = Wax(self.folder)

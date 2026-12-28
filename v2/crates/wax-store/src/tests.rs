@@ -738,7 +738,7 @@ fn a_store_from_before_goes_on() {
     let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
     db.execute_batch(
         "DROP TABLE shared; DROP TABLE shared_lines; DROP TABLE shared_file; DROP TABLE shared_text;
-         DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
+         DROP TABLE server_file; DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
          PRAGMA user_version = 1;",
     )
     .unwrap();

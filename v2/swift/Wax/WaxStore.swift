@@ -204,21 +204,24 @@ public final class WaxStore: Sendable {
 
     // MARK: Sharing with other devices
 
-    /// Shares the store through a folder that is empty or not there yet, and that a service such as
-    /// iCloud Drive brings to the user's other devices. Everything in it is encrypted. `name` is what the
-    /// user calls this device.
+    /// Shares the store with the user's other devices. What goes there is encrypted. `name` is what the user calls
+    /// this device.
     ///
-    /// Every other device needs the folder and the `code` of what this returns to join. From then on, what
+    /// The place is a folder that is empty or not there yet, and that a service such as iCloud Drive brings to the
+    /// other devices. Or it is the address of a Wax server, such as `https://wax.example.com`. If that wants a
+    /// key, it goes in front: `https://key@wax.example.com`.
+    ///
+    /// Every other device needs the same place and the `code` of what this returns to join. From then on, what
     /// is new is shared by itself for as long as the store is open.
     @discardableResult
-    public func share(through folder: URL, as name: String) async throws -> Sharing {
-        try await call(Share(do: "share", folder: folder.path(percentEncoded: false), code: nil, name: name))
+    public func share(through place: URL, as name: String) async throws -> Sharing {
+        try await call(Share(do: "share", place: place, code: nil, name: name))
     }
 
     /// Makes this store and one that another device shares the same. Both keep all they have.
     @discardableResult
-    public func join(_ folder: URL, code: String, as name: String) async throws -> Sharing {
-        try await call(Share(do: "join_sharing", folder: folder.path(percentEncoded: false), code: code, name: name))
+    public func join(_ place: URL, code: String, as name: String) async throws -> Sharing {
+        try await call(Share(do: "join_sharing", place: place, code: code, name: name))
     }
 
     /// How the store is shared, or nil if it is not.
@@ -235,7 +238,8 @@ public final class WaxStore: Sendable {
         return reply.synced
     }
 
-    /// Stops sharing on this device. The memories stay here, in the folder and on the other devices.
+    /// Stops sharing on this device. The memories stay here, in the folder and on the other devices. A server
+    /// deletes what it has if there is no other device.
     public func stopSharing() async throws {
         let _: Nothing = try await call(Plain(do: "stop_sharing"))
     }
@@ -463,9 +467,16 @@ private struct SetRule: Encodable {
 
 private struct Share: Encodable {
     let `do`: String
-    let folder: String
+    let folder: String?
+    let server: String?
     let code: String?
     let name: String
+
+    init(do what: String, place: URL, code: String?, name: String) {
+        (`do`, self.code, self.name) = (what, code, name)
+        folder = place.isFileURL ? place.path(percentEncoded: false) : nil
+        server = place.isFileURL ? nil : place.absoluteString
+    }
 }
 
 private struct Sync: Encodable {

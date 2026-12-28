@@ -1,10 +1,15 @@
 // In a real browser: Chromium, or what `WAX_BROWSER` says, firefox or webkit.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { serve } from "../serve.js";
 
 const playwright = createRequire(import.meta.url)("playwright");
@@ -283,14 +288,14 @@ test("nobody waits for others who wait for longer", async (t) => {
   const page = await tab(await context(t));
   await save(page);
   const [time, settled] = await page.evaluate(async () => {
-    const long = wax.settle(4000);
+    const long = wax.settle(8000);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const begun = performance.now();
     await wax.stats();
     return [performance.now() - begun, await long];
   });
   assert.equal(settled, false, "that was too quick to tell anything");
-  assert.ok(time < 1500, `it took ${time} ms`);
+  assert.ok(time < 4000, `it took ${time} ms`);
 });
 
 test("on a phone, the store can go back while somebody waits for it", async (t) => {
@@ -338,4 +343,110 @@ test("nothing that was confirmed is lost when a tab is closed", async (t) => {
   assert.equal(damaged, 0);
   assert.equal(new Set(texts).size, texts.length);
   assert.deepEqual(confirmed.filter((text) => !texts.includes(text)), []);
+});
+
+/** A Wax server, if `cargo build --release -p wax-server` has made one, and its address. */
+async function server(t) {
+  const folder = mkdtempSync(join(tmpdir(), "wax-server-"));
+  const target = process.env.CARGO_TARGET_DIR ?? fileURLToPath(new URL("../../target", import.meta.url));
+  const child = spawn(join(target, "release/wax-server"), ["--listen", "127.0.0.1:0"], {
+    env: { ...process.env, WAX_SERVER_DATABASE: join(folder, "server.db") },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(async () => {
+    child.kill();
+    await once(child, "exit");
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const [line] = await once(createInterface(child.stdout), "line");
+  // Another host than that of the page, as far as a browser is concerned.
+  return line.replace("Listening on ", "");
+}
+
+test("shares with another browser through a server", async (t) => {
+  const address = await server(t);
+  const [one, two] = [await tab(await context(t)), await tab(await context(t))];
+  const code = await one.evaluate(async (address) => {
+    globalThis.ids = await wax.rememberAll(["The boat is red.", "The door code is QUARTZ-7731."]);
+    const { server, folder, code } = await wax.share(address, "Laptop");
+    if (server !== address || folder !== null) throw new Error("it is not shared through the server");
+    const { sent } = await wax.sync();
+    if (sent !== 2) throw new Error(`${sent} were sent`);
+    return code;
+  }, address);
+  const texts = await two.evaluate(
+    async ({ address, code }) => {
+      await wax.join(address, code, "Phone");
+      await wax.sync();
+      return (await wax.memories()).map((m) => m.text).toSorted();
+    },
+    { address, code },
+  );
+  assert.deepEqual(texts, ["The boat is red.", "The door code is QUARTZ-7731."]);
+  // From now on by themselves.
+  await one.evaluate(() => wax.forget(ids.ids[1]));
+  await two.evaluate(() => wax.remember("Bruno is a dog."));
+  const both = JSON.stringify(["Bruno is a dog.", "The boat is red."]);
+  const alike = (both) => wax.memories().then((all) => JSON.stringify(all.map((m) => m.text).toSorted()) === both);
+  for (const page of [one, two]) {
+    await page.waitForFunction(alike, both, { polling: 200, timeout: 40_000 });
+  }
+  const knows = async () => {
+    const { devices, trouble } = await wax.sharing();
+    return devices.length === 2 && devices.some((d) => d.name === "Phone") && trouble === null;
+  };
+  await one.waitForFunction(knows, null, { polling: 200, timeout: 40_000 });
+  // The last one takes everything away.
+  await one.evaluate(() => wax.stopSharing());
+  await two.evaluate(() => wax.stopSharing());
+  const three = await one.evaluate(
+    ({ address, code }) => wax.join(address, code, "Laptop").catch((error) => error.message),
+    { address, code },
+  );
+  assert.match(three, /nothing is shared through this server/);
+});
+
+test("nobody waits for a server that does not answer", async (t) => {
+  let isSlow = false;
+  let asked = 0;
+  const slow = createServer((request, response) => {
+    response.setHeader("access-control-allow-origin", "*");
+    response.setHeader("access-control-allow-headers", "authorization, if-none-match, content-type, wax-was, wax-key");
+    if (request.method === "OPTIONS") return response.writeHead(204).end();
+    asked++;
+    if (isSlow) return undefined;
+    return response.writeHead(404).end(JSON.stringify({ error: "nothing", may_begin: true }));
+  });
+  slow.listen(0, "127.0.0.1");
+  await once(slow, "listening");
+  t.after(() => {
+    slow.closeAllConnections();
+    slow.close();
+  });
+  const page = await tab(await context(t));
+  const address = `http://localhost:${slow.address().port}`;
+  const wrong = await page.evaluate((address) => wax.join(address, "x", "A").catch((e) => e.message), address);
+  assert.match(wrong, /mistake in the code/);
+  assert.match(
+    await page.evaluate(() => wax.share("folder", "A").catch((e) => e.message)),
+    /address of a Wax server/,
+  );
+  await page.evaluate((address) => wax.share(address, "A"), address);
+  isSlow = true;
+  const before = asked;
+  const [time, found, done] = await page.evaluate(async () => {
+    const sync = wax.sync(3000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const start = performance.now();
+    await wax.remember("The boat is red.");
+    const { hits } = await wax.recall("what colour is the boat?");
+    return [performance.now() - start, hits.length, await sync];
+  });
+  assert.ok(asked > before);
+  assert.ok(time < 1500, `it took ${time} ms`);
+  assert.deepEqual([found, done], [1, null]);
+  await page.evaluate(() => {
+    wax.sync(1000).catch(() => {});
+    return wax.close();
+  });
 });

@@ -1,0 +1,181 @@
+//! How a request gets to a server and its reply back. A program sends it itself, on the side. In a browser only the
+//! page can do that, so whatever needs a server is a future there: it stops until the page brings the reply.
+
+#[cfg(target_family = "wasm")]
+pub(crate) use page::send;
+#[cfg(target_family = "wasm")]
+pub use page::{Task, begin};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use program::{now, send};
+
+/// A request to a server.
+#[derive(Debug)]
+pub struct Letter {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// What came back.
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    /// Which version of the list this is.
+    pub version: Option<String>,
+    pub body: Vec<u8>,
+}
+
+pub(crate) enum Trouble {
+    /// There is something else to do by now.
+    Stopped,
+    Because(String),
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod program {
+    use super::{Letter, Reply, Trouble};
+    use rustls::crypto::ring;
+    use std::{
+        pin::pin,
+        sync::{Arc, LazyLock, mpsc},
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
+    use ureq::{
+        Agent, SendBody,
+        http::{Request, header},
+        tls::{RootCerts, TlsConfig},
+    };
+
+    /// No file that Wax writes is larger, and a list of all of them is much smaller.
+    const LARGEST: u64 = 256 << 20;
+    /// How often to look whether there is still time for this.
+    const NAP: Duration = Duration::from_millis(50);
+
+    /// All that ask servers in this program share the connections.
+    #[expect(
+        deprecated,
+        reason = "what goes through this is sealed already, and the other choice is hard to build"
+    )]
+    static AGENT: LazyLock<Agent> = LazyLock::new(|| {
+        let android = cfg!(target_os = "android");
+        let roots = if android { RootCerts::WebPki } else { RootCerts::PlatformVerifier };
+        let tls = TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(Arc::new(ring::default_provider()))
+            .root_certs(roots)
+            .build();
+        let config = Agent::config_builder()
+            .tls_config(tls)
+            .http_status_as_error(false)
+            // The token is not for anybody else.
+            .max_redirects(0)
+            .user_agent(concat!("wax/", env!("CARGO_PKG_VERSION")))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            // A large file on a slow line.
+            .timeout_global(Some(Duration::from_secs(600)));
+        config.build().into()
+    });
+
+    /// Sends it on the side, so that nobody waits for a slow server who has something else to do by now. It may
+    /// arrive all the same then.
+    pub async fn send(letter: Letter, go: &dyn Fn() -> bool) -> Result<Reply, Trouble> {
+        let because = |e: &dyn ToString| Trouble::Because(e.to_string());
+        let (tell, told) = mpsc::channel();
+        let side = std::thread::Builder::new().name("wax server".into());
+        side.spawn(move || {
+            let _ = tell.send(ask(letter));
+        })
+        .map_err(|e| because(&e))?;
+        loop {
+            match told.recv_timeout(NAP) {
+                Ok(done) => return done.map_err(|e| because(&e)),
+                Err(mpsc::RecvTimeoutError::Timeout) if go() => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(Trouble::Stopped),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(because(&"something went wrong")),
+            }
+        }
+    }
+
+    fn ask(letter: Letter) -> Result<Reply, ureq::Error> {
+        let mut asked = Request::builder().method(letter.method).uri(letter.url);
+        for (name, value) in letter.headers {
+            asked = asked.header(name, value);
+        }
+        let mut reply = match letter.body {
+            Some(body) => AGENT.run(asked.body(&body[..])?)?,
+            None => AGENT.run(asked.body(SendBody::none())?)?,
+        };
+        let version = reply.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(Into::into);
+        let status = reply.status().as_u16();
+        let body = reply.body_mut().with_config().limit(LARGEST).read_to_vec()?;
+        Ok(Reply { status, version, body })
+    }
+
+    /// Does what never has to wait for a page.
+    pub fn now<T>(what: impl Future<Output = T>) -> T {
+        match pin!(what).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(done) => done,
+            Poll::Pending => unreachable!("only a page lets others go on meanwhile"),
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+mod page {
+    use super::{Letter, Reply, Trouble};
+    use std::{
+        cell::RefCell,
+        future::poll_fn,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    enum Post {
+        Nothing,
+        Out(Letter),
+        In(Result<Reply, String>),
+    }
+    thread_local! {
+        /// Only between here and whoever goes on with the task, so there is never more than one.
+        static POST: RefCell<Post> = const { RefCell::new(Post::Nothing) };
+    }
+
+    pub async fn send(letter: Letter, go: &dyn Fn() -> bool) -> Result<Reply, Trouble> {
+        POST.set(Post::Out(letter));
+        let reply = poll_fn(|_| match POST.replace(Post::Nothing) {
+            Post::In(reply) => Poll::Ready(reply),
+            other => {
+                POST.set(other);
+                Poll::Pending
+            }
+        });
+        reply.await.map_err(|why| if go() { Trouble::Because(why) } else { Trouble::Stopped })
+    }
+
+    /// Something that needs a server, and waits for the reply to a letter.
+    pub struct Task(Pin<Box<dyn Future<Output = String>>>);
+
+    /// Does it, until the first letter is to be sent.
+    pub fn begin(what: impl Future<Output = String> + 'static) -> Result<String, (Task, Letter)> {
+        Task(Box::pin(what)).go_on()
+    }
+
+    impl Task {
+        /// Goes on with the reply, or with why there is none.
+        pub fn hear(self, reply: Result<Reply, String>) -> Result<String, (Task, Letter)> {
+            POST.set(Post::In(reply));
+            self.go_on()
+        }
+
+        fn go_on(mut self) -> Result<String, (Task, Letter)> {
+            let done = self.0.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            match (done, POST.replace(Post::Nothing)) {
+                (Poll::Ready(done), _) => Ok(done),
+                (Poll::Pending, Post::Out(letter)) => Err((self, letter)),
+                (Poll::Pending, _) => unreachable!("it waits only for replies"),
+            }
+        }
+    }
+}

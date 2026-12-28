@@ -23,6 +23,7 @@
 use crate::{
     Error, Id, Result, Store, begin, log,
     merge::{Line, merge},
+    mirror::Server,
     ranges::Ranges,
     segments::{Lock, sync_folder},
 };
@@ -45,7 +46,7 @@ const FULL: usize = if cfg!(test) { 1 << 16 } else { 1 << 20 };
 const MANY: usize = 8;
 const SMALL: [u64; 3] = [FULL as u64 / 64, FULL as u64 / 8, FULL as u64 / 2];
 /// No file that Wax writes is larger.
-const LARGEST: u64 = 256 << 20;
+pub(crate) const LARGEST: u64 = 256 << 20;
 /// Nor is `wax.json` larger than this.
 const LARGEST_WHOSE: u64 = 1 << 16;
 /// How long to wait for a file with earlier lines before going on without it, or for one that cannot be
@@ -54,17 +55,27 @@ const LATE: i64 = 86_400_000;
 /// How often to say that this device is still there, in milliseconds.
 const STILL_HERE: i64 = 3_600_000;
 
-const ABOUT: &str = "Wax keeps the memories on your devices the same through this folder. All of it is encrypted. \
+pub(crate) const ABOUT: &str = "Wax keeps the memories on your devices the same through this folder. All of it is encrypted. \
 Please leave the files as they are. See https://github.com/christopherkarani/wax";
 
-/// The folder through which a store is kept the same as its other copies.
+/// Through what a store is kept the same as its other copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sharing {
+    /// If it is through a server, this one is inside the store and has the same files as the server.
     pub folder: PathBuf,
+    /// The address of a Wax server, with its key if it has one. Show only [`address`](Self::address).
+    pub server: Option<String>,
     /// What another device needs to join.
     pub code: Code,
     /// What the user calls this device.
     pub name: String,
+}
+
+impl Sharing {
+    /// What another device needs beside the code, if this is through a server.
+    pub fn address(&self) -> Option<String> {
+        Some(Server::new(self.server.as_deref()?, &self.code).ok()?.address)
+    }
 }
 
 /// A device that has a copy of the store.
@@ -105,11 +116,11 @@ pub struct Synced {
 
 /// What `wax.json` says.
 #[derive(Serialize, Deserialize)]
-struct Whose {
-    wax: u32,
-    about: String,
-    id: String,
-    proof: String,
+pub(crate) struct Whose {
+    pub wax: u32,
+    pub about: String,
+    pub id: String,
+    pub proof: String,
 }
 
 /// What a file in `devices` says.
@@ -140,10 +151,10 @@ impl Part {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn plain(id: Id) -> String {
+pub(crate) fn plain(id: Id) -> String {
     hex(&id.0)
 }
 
@@ -396,11 +407,11 @@ fn is_old(m: &fs::Metadata) -> bool {
 fn part_name(file: Id) -> String {
     format!("log/{}.wax", plain(file))
 }
-fn device_name(id: Id) -> String {
+pub(crate) fn device_name(id: Id) -> String {
     format!("devices/{}.wax", plain(id))
 }
 
-fn write(path: &Path, what: &[u8]) -> Result<()> {
+pub(crate) fn write(path: &Path, what: &[u8]) -> Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let part = path.with_file_name(format!(".{name}.part"));
     let written = (|| {
@@ -434,10 +445,11 @@ impl Store {
 
     fn shared_folder(&self) -> Result<Option<(Sharing, Id)>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached("SELECT place, code, name, id FROM shared")?;
+        let mut q = r.db.prepare_cached("SELECT place, code, name, id, server FROM shared")?;
         let row = |r: &Row| {
             let sharing = Sharing {
                 folder: r.get::<_, String>(0)?.into(),
+                server: r.get(4)?,
                 code: Code::from_bytes(r.get(1)?),
                 name: r.get(2)?,
             };
@@ -473,7 +485,7 @@ impl Store {
             fs::create_dir_all(folder.join(within))?;
         }
         write(&folder.join("wax.json"), &serde_json::to_vec_pretty(&whose).expect("it is plain text"))?;
-        self.share_through(folder, id, code, name)
+        self.share_through(folder, id, code, name, None)
     }
 
     /// Makes this store the same as one that is shared through a folder already. Both keep what they have.
@@ -487,21 +499,28 @@ impl Store {
         if whose.proof != hex(&Seal::new(&code, &id.0).proof()) {
             return Err(Error::Invalid("the code belongs to another folder"));
         }
-        self.share_through(folder, id, code, name)
+        self.share_through(folder, id, code, name, None)
     }
 
-    fn share_through(&self, folder: &Path, id: Id, code: Code, name: &str) -> Result<Sharing> {
+    pub(crate) fn share_through(
+        &self,
+        folder: &Path,
+        id: Id,
+        code: Code,
+        name: &str,
+        server: Option<&str>,
+    ) -> Result<Sharing> {
         self.same_file()?;
         let place = folder.to_str().ok_or(Error::Invalid("the name of the folder is not readable text"))?;
         let c = self.writer();
         let t = begin(&c, self.patience)?;
         unshare(&t)?;
         t.execute(
-            "INSERT INTO shared (place, id, code, name) VALUES (?, ?, ?, ?)",
-            params![place, id, code.bytes(), name],
+            "INSERT INTO shared (place, id, code, name, server) VALUES (?, ?, ?, ?, ?)",
+            params![place, id, code.bytes(), name, server],
         )?;
         t.commit()?;
-        Ok(Sharing { folder: folder.into(), code, name: name.into() })
+        Ok(Sharing { folder: folder.into(), server: server.map(Into::into), code, name: name.into() })
     }
 
     /// Stops sharing. What is here stays, and so does what other devices and the folder have.
@@ -518,6 +537,9 @@ impl Store {
         {
             for own in self.own_origins()? {
                 folder.remove(&device_name(own));
+            }
+            if s.server.is_some() {
+                self.clear_mirror()?;
             }
         }
         Ok(())
@@ -544,7 +566,7 @@ impl Store {
         Ok(q.query_map([&self.this], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn change<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+    pub(crate) fn change<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let c = self.writer();
         let t = begin(&c, self.patience)?;
         let done = f(&t)?;
@@ -653,7 +675,9 @@ impl Store {
 const NOT_SHARED: Error = Error::Invalid("this store is not shared with other devices");
 
 fn unshare(t: &Transaction) -> Result<()> {
-    Ok(t.execute_batch("DELETE FROM shared; DELETE FROM shared_file; DELETE FROM shared_text;")?)
+    Ok(t.execute_batch(
+        "DELETE FROM shared; DELETE FROM shared_file; DELETE FROM shared_text; DELETE FROM server_file;",
+    )?)
 }
 
 /// Such as `.DS_Store`.

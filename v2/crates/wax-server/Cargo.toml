@@ -1,0 +1,24 @@
+[package]
+name = "wax-server"
+description = "Keeps the sealed files through which devices share a Wax store, for those without a service such as iCloud Drive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
+clap = { version = "4", features = ["derive", "env"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.6", features = ["cors", "timeout"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

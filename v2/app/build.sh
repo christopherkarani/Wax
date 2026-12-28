@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 
 # What the Swift package asks for. The app itself needs a later one.
-MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --quiet --manifest-path ../Cargo.toml -p wax-ffi -p wax-cli
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --quiet --manifest-path ../Cargo.toml -p wax-ffi -p wax-cli -p wax-server
 # Swift does not notice when only the Rust part has changed.
 rm -f .build/release/WaxApp .build/release/wax-check
 swift build -c release
@@ -16,6 +16,8 @@ cp .build/release/WaxApp "$app/Contents/MacOS/Wax"
 cp .build/release/wax-check "$app/Contents/MacOS/wax-check"
 # In a folder of its own, because for most Macs "wax" and "Wax" are the same name.
 cp ../target/release/wax "$app/Contents/Helpers/wax"
+# For one of the checks.
+cp ../target/release/wax-server "$app/Contents/Helpers/wax-server"
 # For one of the checks: stores that Wax 1 wrote.
 mkdir "$app/Contents/Resources/wax-1"
 for store in everything earlier later; do
@@ -38,6 +40,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app/Contents/Helpers/wax" "$app/Contents/MacOS/wax-check"
+codesign --force --sign - "$app/Contents/Helpers/wax" "$app/Contents/Helpers/wax-server" "$app/Contents/MacOS/wax-check"
 codesign --force --sign - "$app"
 echo "$PWD/$app"

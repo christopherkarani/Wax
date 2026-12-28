@@ -1,17 +1,24 @@
 //! The same memories on several devices, through a folder that some service keeps the same on all of
-//! them, such as iCloud Drive, Dropbox or Syncthing. Everything in it is encrypted.
+//! them, such as iCloud Drive, Dropbox or Syncthing, or through a Wax server. Everything there is encrypted.
 
-use crate::{Id, Result, Wax};
+#[cfg(not(target_family = "wasm"))]
+use crate::net::now;
+use crate::{
+    Id, Result, Wax,
+    server::{Client, Listed},
+};
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use wax_store::{Device, Error, Sharing, Synced};
+use wax_store::{Code, Device, Error, Server, Sharing, Synced};
 
 /// Programs look this often whether there is something to share, in the store or in the folder.
 pub(crate) const SOON: Duration = Duration::from_secs(10);
 /// And try again this often if something did not work or was not there yet.
 pub(crate) const OFTEN: Duration = Duration::from_secs(60);
+/// A server is asked only that often once nothing has happened for this long.
+pub(crate) const QUIET: Duration = Duration::from_secs(600);
 /// Not before a program has run for this long. Most of those that are done sooner have nothing to share,
 /// and somebody waits for them.
 pub(crate) const FIRST: Duration = Duration::from_secs(3);
@@ -70,7 +77,55 @@ impl Wax {
         Ok(sharing)
     }
 
-    /// The folder through which this store is shared, if it is.
+    /// Shares the store through a Wax server. Every other device needs the address and the code that this gives
+    /// back to [join](Self::join_on). If the server wants a key, it goes in front: `https://key@wax.example.com`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn share_on(&self, address: &str, name: &str) -> Result<Sharing> {
+        now(self.begin_on(address, name))
+    }
+    pub(crate) async fn begin_on(&self, address: &str, name: &str) -> Result<Sharing> {
+        let code = Code::new();
+        match self.ask_server(address, &code).await? {
+            Listed::Unknown { may_begin: true } => self.go_on_server(address, code, name),
+            _ => Err(Error::Server(
+                Server::new(address, &code)?.address,
+                "it wants its key to be in front of the address, like https://key@wax.example.com".into(),
+            )),
+        }
+    }
+
+    /// Makes this store and one that is shared through a Wax server already the same. Both keep all they have.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn join_on(&self, address: &str, code: &str, name: &str) -> Result<Sharing> {
+        now(self.enter_on(address, code, name))
+    }
+    pub(crate) async fn enter_on(&self, address: &str, code: &str, name: &str) -> Result<Sharing> {
+        let code = Code::parse(code).ok_or(Error::Invalid("there is a mistake in the code"))?;
+        match self.ask_server(address, &code).await? {
+            Listed::Unknown { .. } => {
+                Err(Error::Invalid("nothing is shared through this server with this code"))
+            }
+            _ => self.go_on_server(address, code, name),
+        }
+    }
+
+    async fn ask_server(&self, address: &str, code: &Code) -> Result<Listed> {
+        let end = Instant::now() + STUCK;
+        let go = || Instant::now() < end && !self.shared.is_paused();
+        let server = Server::new(address, code)?;
+        let late = Error::Server(server.address.clone(), "it does not answer".into());
+        match (Client { server, go: &go }).list(None).await {
+            Err(Error::Paused) if !self.shared.is_paused() => Err(late),
+            listed => listed,
+        }
+    }
+    fn go_on_server(&self, address: &str, code: Code, name: &str) -> Result<Sharing> {
+        let sharing = self.shared.store()?.share_on(address, code, name)?;
+        self.shared.share_now();
+        Ok(sharing)
+    }
+
+    /// The folder or the server through which this store is shared, if it is.
     pub fn sharing(&self) -> Result<Option<Sharing>> {
         self.shared.store()?.sharing()
     }
@@ -81,9 +136,32 @@ impl Wax {
         self.shared.store()?.devices()
     }
 
-    /// Stops sharing. The memories stay here, on the other devices and in the folder.
+    /// Stops sharing. The memories stay here, on the other devices and in the folder. A server deletes its files
+    /// if there is no other device.
+    #[cfg(not(target_family = "wasm"))]
     pub fn stop_sharing(&self) -> Result<()> {
+        now(self.leave())
+    }
+    pub(crate) async fn leave(&self) -> Result<()> {
+        // If the server is out of reach, others can still take this device off their list.
+        let _ = self.leave_server().await;
         self.shared.store()?.stop_sharing()
+    }
+    async fn leave_server(&self) -> Result<()> {
+        let end = Instant::now() + STUCK;
+        let go = || Instant::now() < end && !self.shared.is_paused();
+        let store = self.shared.store()?;
+        let Some(server) = store.server()? else { return Ok(()) };
+        let client = Client { server, go: &go };
+        let own = store.device_files()?;
+        let Listed::Now { files, .. } = client.list(None).await? else { return Ok(()) };
+        if !files.keys().any(|f| f.starts_with("devices/") && !own.contains(f)) {
+            return client.clear().await;
+        }
+        for file in &own {
+            client.delete(file, None).await?;
+        }
+        Ok(())
     }
 
     /// Takes a device off the list, such as one that is lost. It keeps its memories and the code.
@@ -96,7 +174,11 @@ impl Wax {
     ///
     /// The numbers are of all that was shared since this last returned some, by itself or not. Otherwise
     /// they would depend on who was quicker.
+    #[cfg(not(target_family = "wasm"))]
     pub fn sync(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
+        now(self.sync_all(most, hurry))
+    }
+    pub(crate) async fn sync_all(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
         let end = Instant::now() + most;
         let nap = || std::thread::sleep(Duration::from_millis(50));
         let mut before: Option<Synced> = None;
@@ -109,7 +191,7 @@ impl Wax {
         };
         loop {
             // Another program may be at it. It may not have seen what was saved last.
-            let done = match self.shared.sync(Some(end)) {
+            let done = match self.shared.sync_with_server(Some(end)).await {
                 Ok(None) if Instant::now() < end => {
                     nap();
                     continue;
@@ -130,6 +212,12 @@ impl Wax {
             }
             before = Some(done);
         }
+    }
+
+    /// Shares by itself, if it is time for that, or in a `hurry`. A page has to call this every few seconds.
+    #[cfg(target_family = "wasm")]
+    pub async fn share_if_due(&self, hurry: bool) -> Result<()> {
+        self.shared.share_if_due(hurry).await
     }
 
     /// Why sharing by itself failed the last time, if it did.

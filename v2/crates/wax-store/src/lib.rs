@@ -13,6 +13,7 @@
 mod local_time;
 mod log;
 mod merge;
+mod mirror;
 mod ranges;
 mod segments;
 mod sync;
@@ -25,6 +26,7 @@ mod view;
 pub use log::{
     Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
 };
+pub use mirror::{Errand, Errands, Listing, Server, mark};
 pub use segments::{Read, Ready, Todo};
 pub use sync::{Device, Sharing, Synced};
 pub use view::View;
@@ -64,6 +66,8 @@ pub enum Error {
     Model(String),
     /// The folder that a store is shared through cannot be used, and why.
     Folder(PathBuf, &'static str),
+    /// The server that a store is shared through, and why it cannot be used.
+    Server(String, String),
     /// What was asked for makes no sense, and why.
     Invalid(&'static str),
 }
@@ -81,6 +85,7 @@ impl fmt::Display for Error {
             }
             Self::Model(why) => write!(f, "{why}"),
             Self::Folder(folder, why) => write!(f, "the folder {} cannot be used: {why}", folder.display()),
+            Self::Server(address, why) => write!(f, "the server {address} cannot be used: {why}"),
             Self::Invalid(why) => write!(f, "{why}"),
         }
     }

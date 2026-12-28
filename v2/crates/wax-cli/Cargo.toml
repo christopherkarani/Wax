@@ -20,8 +20,11 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 wax = { path = "../wax" }
 
 [dev-dependencies]
+axum = "0.8"
 miniz_oxide = "0.9"
 tempfile = "3"
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
+wax-server = { path = "../wax-server" }
 
 [lints]
 workspace = true

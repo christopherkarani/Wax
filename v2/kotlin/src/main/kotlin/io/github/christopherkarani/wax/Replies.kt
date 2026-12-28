@@ -113,7 +113,8 @@ internal fun Reply.device() =
     Device(text("id"), text("name"), flag("here"), time("at"), number("behind"), number("to_forget"))
 
 internal fun Reply.sharing() = Sharing(
-    File(text("folder")),
+    textOrNull("folder")?.let { File(it) },
+    textOrNull("server"),
     text("code"),
     text("name"),
     maps("devices").map { it.device() },

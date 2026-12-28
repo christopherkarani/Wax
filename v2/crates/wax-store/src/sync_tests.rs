@@ -6,9 +6,11 @@ use crate::{
     *,
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     time::SystemTime,
 };
 use tempfile::TempDir;
@@ -57,9 +59,70 @@ fn forge(p: &Phone, code: &Code, lines: serde_json::Value) {
 /// be one.
 type State = (Option<String>, bool, String, Who, Option<Id>, Option<bool>);
 
+/// A Wax server, on which things may go wrong.
+struct Fake {
+    /// `None` if it knows nothing of this store.
+    files: Option<BTreeMap<String, Vec<u8>>>,
+    /// Whether it is out of reach now and then.
+    whims: Option<Rng>,
+}
+impl Fake {
+    fn fails(&mut self) -> bool {
+        self.whims.as_mut().is_some_and(|rng| rng.below(6) == 0)
+    }
+    fn listing(&self) -> Option<Listing> {
+        let files = self.files.as_ref()?;
+        Some(files.iter().map(|(name, file)| (name.clone(), mark(file))).collect())
+    }
+    /// Does all errands there are, or as many as work. Returns whether one of them brought something.
+    fn serve(&mut self, s: &Store) -> bool {
+        let _errands = s.begin_errands().unwrap().unwrap();
+        let there = self.listing();
+        let mut news = false;
+        for e in s.errands(there.as_ref()).unwrap() {
+            if self.fails() {
+                return news;
+            }
+            match e {
+                Errand::Get { name, mark } => {
+                    news = true;
+                    let file = &self.files.as_ref().unwrap()[&name];
+                    assert!(!s.take_in(&name, &mark, &file[1..]).unwrap());
+                    assert!(s.take_in(&name, &mark, file).unwrap());
+                }
+                Errand::Drop { name, mark } => {
+                    news = true;
+                    s.drop_here(&name, &mark).unwrap();
+                }
+                Errand::Put { name, was } => {
+                    let Some((new, file)) = s.file_to_send(&name).unwrap() else { continue };
+                    let files = self.files.get_or_insert_default();
+                    assert_eq!(files.get(&name).map(|f| mark(f)), was);
+                    files.insert(name.clone(), file);
+                    // The answer may not arrive.
+                    if self.fails() {
+                        return news;
+                    }
+                    s.is_there(&name, &new).unwrap();
+                }
+                Errand::Delete { name, mark: old } => {
+                    let gone = self.files.as_mut().unwrap().remove(&name).unwrap();
+                    assert_eq!(mark(&gone), old);
+                    if self.fails() {
+                        return news;
+                    }
+                    s.is_gone(&name).unwrap();
+                }
+            }
+        }
+        news
+    }
+}
+
 struct Phone {
     dir: TempDir,
     store: Option<Store>,
+    server: Option<Rc<RefCell<Fake>>>,
     /// What the service last saw in the folder of this device, and what it still has to bring there.
     seen: BTreeMap<String, Vec<u8>>,
     coming: BTreeMap<String, VecDeque<Option<Vec<u8>>>>,
@@ -70,10 +133,10 @@ impl Phone {
         fs::create_dir_all(dir.path().join("cloud/log")).unwrap();
         fs::create_dir_all(dir.path().join("cloud/devices")).unwrap();
         let store = Some(open(&dir.path().join("store")));
-        Self { dir, store, seen: BTreeMap::new(), coming: BTreeMap::new() }
+        Self { dir, store, server: None, seen: BTreeMap::new(), coming: BTreeMap::new() }
     }
     fn cloud(&self) -> PathBuf {
-        self.dir.path().join("cloud")
+        self.dir.path().join(if self.server.is_some() { "store/server" } else { "cloud" })
     }
     fn store(&self) -> &Store {
         self.store.as_ref().unwrap()
@@ -103,6 +166,10 @@ impl Phone {
 
 /// Notes what changed in the folder of one device, so that it comes to the others.
 fn upload(phones: &mut [Phone], from: usize) {
+    if let Some(server) = &phones[from].server {
+        server.borrow_mut().serve(phones[from].store());
+        return;
+    }
     let now = files(&phones[from].cloud());
     let before = std::mem::replace(&mut phones[from].seen, now.clone());
     let changed =
@@ -118,6 +185,9 @@ fn upload(phones: &mut [Phone], from: usize) {
 }
 /// Brings one file that is on its way.
 fn download(p: &mut Phone, rng: &mut Rng) -> bool {
+    if let Some(server) = &p.server {
+        return server.borrow_mut().serve(p.store());
+    }
     let names: Vec<String> = p.coming.keys().cloned().collect();
     if names.is_empty() {
         return false;
@@ -157,8 +227,23 @@ fn shared(n: usize) -> (Vec<Phone>, Code) {
     (phones, code)
 }
 
+/// The same through a server.
+fn shared_on_server(n: usize) -> (Vec<Phone>, Code) {
+    let server = Rc::new(RefCell::new(Fake { files: None, whims: None }));
+    let mut phones: Vec<Phone> = (0..n).map(|_| Phone::new()).collect();
+    phones.iter_mut().for_each(|p| p.server = Some(server.clone()));
+    let code = Code::new();
+    for (i, p) in phones.iter().enumerate() {
+        p.store().share_on("https://a.b", code.clone(), &format!("phone {i}")).unwrap();
+    }
+    (phones, code)
+}
+
 /// Syncs until nothing changes any more.
 fn settle_all(phones: &mut [Phone], rng: &mut Rng) {
+    if let Some(server) = &phones[0].server {
+        server.borrow_mut().whims = None;
+    }
     for round in 0.. {
         assert!(round < 30, "it goes on and on");
         let mut news = false;
@@ -223,7 +308,13 @@ fn same_everywhere(phones: &[Phone], code: &Code) {
             }
         }
         assert_eq!(there, all_ids(p));
-        assert_eq!(files(&p.cloud()), files(&phones[0].cloud()));
+        let mut files = files(&p.cloud());
+        assert_eq!(files, self::files(&phones[0].cloud()));
+        if let Some(server) = &p.server {
+            files.remove("/wax.json");
+            assert_eq!(Some(files), server.borrow().files);
+            assert!(!p.store().has_errands().unwrap());
+        }
     }
 }
 
@@ -236,11 +327,19 @@ fn all_ids(p: &Phone) -> BTreeSet<Id> {
 
 /// Makes the store of a device what it was some time ago, or what that of another one is, without Wax
 /// having a way to know: the file itself stays the same one.
-fn set_back(p: &mut Phone, to: &[u8]) {
+fn set_back(p: &mut Phone, (to, mirror): &Backup) {
     let this = p.store().this.clone();
     p.store = None;
     let log = p.dir.path().join("store/log.db");
     fs::write(&log, to).unwrap();
+    if p.server.is_some() {
+        for name in files(&p.cloud()).keys().filter(|n| !mirror.contains_key(*n)) {
+            fs::remove_file(p.cloud().join(name.trim_start_matches('/'))).unwrap();
+        }
+        for (name, file) in mirror {
+            fs::write(p.cloud().join(name.trim_start_matches('/')), file).unwrap();
+        }
+    }
     let db = rusqlite::Connection::open(&log).unwrap();
     db.execute("UPDATE origin SET file = ? WHERE file IS NOT NULL", [this]).unwrap();
     // On a cloned disk, the folder is in the same place.
@@ -248,30 +347,44 @@ fn set_back(p: &mut Phone, to: &[u8]) {
     db.close().unwrap();
     p.store = Some(open(&p.dir.path().join("store")));
 }
-fn backup(p: &mut Phone) -> Vec<u8> {
+/// The log, and the files that are in the store if it is shared through a server.
+type Backup = (Vec<u8>, BTreeMap<String, Vec<u8>>);
+fn backup(p: &mut Phone) -> Backup {
     p.store = None;
     let log = fs::read(p.dir.path().join("store/log.db")).unwrap();
+    let mirror = if p.server.is_some() { files(&p.cloud()) } else { BTreeMap::new() };
     p.store = Some(open(&p.dir.path().join("store")));
-    log
+    (log, mirror)
 }
 
 #[test]
 fn devices_that_change_things_at_once_end_up_the_same() {
-    (0..12).for_each(|seed| simulate(seed, false));
+    (0..12).for_each(|seed| simulate(seed, false, false));
 }
 
 #[test]
 fn backups_and_cloned_disks_do_no_harm() {
-    (100..116).for_each(|seed| simulate(seed, true));
+    (100..116).for_each(|seed| simulate(seed, true, false));
+}
+
+#[test]
+fn a_server_does_as_well_as_a_folder() {
+    (200..206).for_each(|seed| simulate(seed, false, true));
+    (300..306).for_each(|seed| simulate(seed, true, true));
 }
 
 /// Devices do things at random, and the service brings files at random. With `mishaps`, some stores are set
-/// back to a backup, or become a copy of another one.
-fn simulate(seed: u64, mishaps: bool) {
+/// back to a backup, or become a copy of another one. With a `server`, that loses things now and then.
+fn simulate(seed: u64, mishaps: bool, server: bool) {
     {
         let mut rng = Rng(seed);
-        let (mut phones, code) = shared(2 + seed as usize % 3);
-        let mut backups: Vec<Vec<u8>> = phones.iter_mut().map(backup).collect();
+        let share = if server { shared_on_server } else { shared };
+        let (mut phones, code) = share(2 + seed as usize % 3);
+        if let Some(server) = &phones[0].server {
+            server.borrow_mut().whims = Some(Rng(seed + 1));
+        }
+        let mut lost = None;
+        let mut backups: Vec<Backup> = phones.iter_mut().map(backup).collect();
         // What was in the folder at some time, and what was forgotten there.
         let (mut told, mut told_gone) = (BTreeSet::new(), BTreeSet::new());
         let mut texts: BTreeMap<Id, String> = BTreeMap::new();
@@ -312,8 +425,6 @@ fn simulate(seed: u64, mishaps: bool) {
                     let done = s.sync(&|| left.replace(left.get().saturating_sub(1)) > 0);
                     assert!(matches!(done, Ok(Some(_)) | Err(Error::Paused)), "{done:?}");
                     let lines = lines_in(&phones[i].cloud(), &code);
-                    told.extend(lines.iter().map(|(_, l)| l.id));
-                    told_gone.extend(lines.iter().filter(|(_, l)| l.kind == 2).filter_map(|(_, l)| l.target));
                     if let Ok(Some(done)) = done {
                         let state = phones[i].state();
                         let gone = |id: &Id| state.get(id).is_some_and(|e| e.0.is_none());
@@ -326,6 +437,25 @@ fn simulate(seed: u64, mishaps: bool) {
                         }
                     }
                     upload(&mut phones, i);
+                    let arrived = |name: &str| {
+                        let files =
+                            phones[i].server.as_ref().map(|s| s.borrow().listing().unwrap_or_default());
+                        files.is_none_or(|f| f.contains_key(name))
+                    };
+                    for (_, l) in lines.iter().filter(|(name, _)| arrived(name)) {
+                        told.insert(l.id);
+                        told_gone.extend(l.target.filter(|_| l.kind == 2));
+                    }
+                }
+                // Only if no store is set back, because then the server may be the only one that has something.
+                (13, _) if server && !mishaps && rng.below(4) == 0 => {
+                    let mut server = phones[0].server.as_ref().unwrap().borrow_mut();
+                    match rng.below(4) {
+                        0 => lost = server.files.clone(),
+                        1 => server.files = lost.clone(),
+                        2 => server.files = None,
+                        _ => drop(server.files.as_mut().and_then(|f| f.pop_first())),
+                    }
                 }
                 (12, _) if mishaps => match rng.below(6) {
                     0..2 => backups[i] = backup(&mut phones[i]),
@@ -541,7 +671,7 @@ fn what_is_not_right_is_noticed() {
     let (a, b) = (phones[0].store(), phones[1].store());
     assert_eq!(
         a.sharing().unwrap().unwrap(),
-        Sharing { folder: phones[0].cloud(), code: code.clone(), name: "phone 0".into() }
+        Sharing { folder: phones[0].cloud(), server: None, code: code.clone(), name: "phone 0".into() }
     );
     // Not a second time, not among other things, and not with a wrong code.
     let why = |r: Result<Sharing>| r.unwrap_err().to_string();

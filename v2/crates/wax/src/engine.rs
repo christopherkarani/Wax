@@ -1,8 +1,8 @@
 //! The store and the model together, and the thread that keeps the index up to date.
 
 use crate::{
-    Reader,
-    sharing::{FIRST, OFTEN, SOON},
+    Reader, server,
+    sharing::{FIRST, OFTEN, QUIET, SOON},
 };
 use std::{
     collections::HashSet,
@@ -26,6 +26,7 @@ const ALL: RangeInclusive<u64> = 0..=u64::MAX;
 const BATCH: usize = 1 << 15;
 /// Text that a search reads itself at once, and a text that others do not have to wait for.
 const SHORT: usize = 1 << 14;
+pub(crate) const MISTAKE: &str = "something is wrong in Wax itself; please report it";
 /// In a browser there is one thread and one program. What is done in the background elsewhere is done
 /// there by [`Wax::settle`], which is to be called whenever there is time.
 const ALONE: bool = cfg!(target_family = "wasm");
@@ -51,6 +52,7 @@ pub(crate) struct Shared {
     changed: Condvar,
     /// The same as in the state, for looking at it often.
     closing: AtomicBool,
+    seen: Mutex<Option<server::Seen>>,
 }
 
 struct State {
@@ -76,6 +78,10 @@ struct State {
     share: Instant,
     /// Something was not there yet the last time, or did not work.
     unfinished: bool,
+    /// When something was last shared or saved.
+    stirred: Instant,
+    /// The thread that shares now, and does not keep the background thread from reading what is new.
+    sharer: Option<JoinHandle<()>>,
 }
 
 impl Wax {
@@ -105,6 +111,8 @@ impl Wax {
             shared: None,
             share: Instant::now() + FIRST,
             unfinished: false,
+            stirred: Instant::now(),
+            sharer: None,
         });
         let shared = Arc::new(Shared {
             place: store.place(),
@@ -115,6 +123,7 @@ impl Wax {
             state,
             changed: Condvar::new(),
             closing: AtomicBool::new(false),
+            seen: Mutex::new(None),
         });
         let work = || {
             let shared = shared.clone();
@@ -282,6 +291,10 @@ impl Drop for Wax {
             // It stops after the passages it is busy with.
             let _ = w.join();
         }
+        let sharer = self.shared.state().sharer.take();
+        if let Some(s) = sharer {
+            let _ = s.join();
+        }
     }
 }
 
@@ -316,7 +329,7 @@ impl Shared {
     }
     fn wake(&self) {
         let mut s = self.state();
-        s.news = true;
+        (s.news, s.stirred) = (true, Instant::now());
         // Not after every single memory.
         let soon = s.shared.map_or(s.share, |t| t + SOON);
         s.share = s.share.min(soon);
@@ -335,8 +348,7 @@ impl Shared {
 
     /// Shares what is new, for as long as there is time.
     pub fn sync(&self, end: Option<Instant>) -> Result<Option<Synced>> {
-        let go = || !self.stops() && end.is_none_or(|e| Instant::now() < e);
-        let done = self.store()?.sync(&go)?;
+        let done = self.store()?.sync(&|| self.may_go_on(end))?;
         if let Some(d) = &done {
             let mut s = self.state();
             s.sharing_trouble = None;
@@ -347,32 +359,114 @@ impl Shared {
         Ok(done)
     }
 
-    /// Shares by itself, if it is time and the store is shared.
-    fn share_some(&self) -> Result<()> {
-        if self.stops() || self.state().share > Instant::now() {
+    /// Shares by itself, if it is time and the store is shared. That goes on beside this.
+    fn share_some(self: &Arc<Self>) -> Result<()> {
+        let mut s = self.state();
+        if self.stops() || s.share > Instant::now() || s.sharer.as_ref().is_some_and(|t| !t.is_finished()) {
             return Ok(());
         }
-        let done = self
-            .store()
-            .and_then(|s| Ok(s.sharing()?.is_some() && s.has_news()?))
-            .and_then(|due| if due { self.sync(None).map(|_| ()) } else { Ok(()) });
-        // Whether all that was there is here now, and the other way round.
-        let is_done = done.is_ok()
-            && self.store().and_then(|s| Ok(s.sharing()?.is_none() || s.is_in_step())).unwrap_or(false);
-        let mut s = self.state();
-        if let Err(Error::Paused) = done {
-            return done;
+        s.share = Instant::now() + SOON;
+        drop(s);
+        if self.store()?.sharing()?.is_none() {
+            return Ok(());
         }
-        // To see whether something came is quick. To try again what did not work is not.
-        let now = Instant::now();
-        // The first time, a file may just have been on its way.
-        let again = if is_done || !s.unfinished { SOON } else { OFTEN };
-        (s.shared, s.share, s.unfinished) = (Some(now), now + again, !is_done);
-        s.sharing_trouble = done.err().map(|e| e.to_string());
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let shared = self.clone();
+            let share = move || {
+                let done = catch_unwind(AssertUnwindSafe(|| crate::net::now(shared.share_and_note())));
+                if done.is_err() {
+                    shared.state().sharing_trouble = Some(MISTAKE.into());
+                }
+                // The other thread may have to wait for less long now.
+                shared.changed.notify_all();
+            };
+            let sharer = std::thread::Builder::new().name("wax sharing".into()).spawn(share)?;
+            self.state().sharer = Some(sharer);
+        }
         Ok(())
     }
 
-    fn work(&self) {
+    /// The same in a browser, where this is to be called now and then.
+    #[cfg(target_family = "wasm")]
+    pub async fn share_if_due(&self, hurry: bool) -> Result<()> {
+        let is_due = hurry || self.state().share <= Instant::now();
+        if is_due && self.store()?.sharing()?.is_some() {
+            self.share_and_note().await;
+        }
+        Ok(())
+    }
+
+    async fn share_and_note(&self) {
+        let done = self.share_what_is_new().await;
+        let (is_done, on_server) = self
+            .store()
+            .and_then(|store| {
+                let sharing = store.sharing()?;
+                let on_server = sharing.as_ref().is_some_and(|s| s.server.is_some());
+                // Whether all that was there is here now, and the other way round.
+                Ok((done.is_ok() && (sharing.is_none() || store.is_in_step()), on_server))
+            })
+            .unwrap_or_default();
+        let mut s = self.state();
+        let now = Instant::now();
+        if let Err(Error::Paused) = done {
+            // At once when it goes on.
+            s.share = now;
+            return;
+        }
+        if let Ok(true) = done {
+            s.stirred = now;
+        }
+        // To see whether something came is quick. To try again what did not work is not. The first time, a file may
+        // just have been on its way. And a server has many to answer.
+        let is_quiet = on_server && now - s.stirred > QUIET;
+        let again = if (is_done || !s.unfinished) && !is_quiet { SOON } else { OFTEN };
+        (s.shared, s.share, s.unfinished) = (Some(now), now + again, !is_done);
+        s.sharing_trouble = done.err().map(|e| e.to_string());
+    }
+
+    /// Whether there is time for more.
+    fn may_go_on(&self, end: Option<Instant>) -> bool {
+        !self.stops() && end.is_none_or(|e| Instant::now() < e)
+    }
+
+    /// Returns whether there was anything.
+    async fn share_what_is_new(&self) -> Result<bool> {
+        let done = self.run_errands(None).await;
+        // Even if that did not work: a server may be full until it hears what was forgotten.
+        if self.store()?.has_news()? {
+            self.sync(None)?;
+            self.run_errands(None).await?;
+            return Ok(true);
+        }
+        Ok(done?.is_some_and(|count| count > 0))
+    }
+
+    /// Like [`sync`](Self::sync), and a server gets and gives what is new before this returns. `None` if another
+    /// program is at one or the other.
+    pub async fn sync_with_server(&self, end: Option<Instant>) -> Result<Option<Synced>> {
+        match self.run_errands(end).await {
+            Ok(None) => return Ok(None),
+            Err(Error::Paused) => return Err(Error::Paused),
+            // If it did not work, that shows again below.
+            _ => {}
+        }
+        let done = self.sync(end)?;
+        let is_sent = done.is_some() && self.run_errands(end).await?.is_some();
+        Ok(done.filter(|_| is_sent))
+    }
+
+    /// Makes the folder in the store the same as the one on the server, and says how much there was to do. `None` if
+    /// another program is at it.
+    async fn run_errands(&self, end: Option<Instant>) -> Result<Option<usize>> {
+        // As long as this is there, a pause waits. That is never long, because nothing here waits for the server
+        // when there is a pause.
+        let store = self.store()?;
+        server::run_errands(&store, &self.seen, &|| self.may_go_on(end)).await
+    }
+
+    fn work(self: &Arc<Self>) {
         let mut wait = Duration::from_secs(1);
         loop {
             {
@@ -393,7 +487,7 @@ impl Shared {
                 s.news = false;
             }
             let result = catch_unwind(AssertUnwindSafe(|| self.do_all().and_then(|()| self.share_some())))
-                .unwrap_or(Err(Error::Invalid("something is wrong in Wax itself; please report it")));
+                .unwrap_or(Err(Error::Invalid(MISTAKE)));
             let mut s = self.state();
             if let Err(Error::Paused) = result {
                 s.news = true;

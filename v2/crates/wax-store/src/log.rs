@@ -17,7 +17,7 @@ use std::{
 use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 7;
+const VERSION: i32 = 8;
 /// How many entries to look through for rules at once. This takes about a tenth of a second.
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
@@ -120,8 +120,11 @@ CREATE TABLE shared (
   place TEXT NOT NULL,
   id    BLOB NOT NULL,              -- the same for every copy
   code  BLOB NOT NULL,              -- what it takes to read the files in it
-  name  TEXT NOT NULL               -- what the user calls this device
+  name  TEXT NOT NULL,              -- what the user calls this device
+  server TEXT                       -- the address of a Wax server that has the same files as the place
 );
+-- The files that were the same there and here, and what tells them from others with their names.
+CREATE TABLE server_file (name TEXT PRIMARY KEY, mark TEXT NOT NULL) WITHOUT ROWID;
 -- The files in it that this copy has merged, and which entries of the log each holds.
 CREATE TABLE shared_file (
   file  BLOB PRIMARY KEY,
@@ -163,6 +166,8 @@ const SINCE: [&str; VERSION as usize - 1] = [
      DELETE FROM shared_file;
      CREATE TABLE shared_lines (file BLOB NOT NULL REFERENCES shared_file ON DELETE CASCADE,
        first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (file, first)) WITHOUT ROWID;",
+    "ALTER TABLE shared ADD COLUMN server TEXT;
+     CREATE TABLE server_file (name TEXT PRIMARY KEY, mark TEXT NOT NULL) WITHOUT ROWID;",
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort

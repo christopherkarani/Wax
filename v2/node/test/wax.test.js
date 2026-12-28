@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { command } from "../command.js";
@@ -170,6 +171,28 @@ test("two devices remember the same", async (t) => {
   assert.deepEqual((await other.sharing()).devices.map((d) => d.name), ["Lap"]);
   await other.stopSharing();
   assert.equal(await other.sharing(), null);
+});
+
+test("two devices share through a server", async (t) => {
+  const { wax, folder } = await store(t);
+  const { wax: other } = await store(t);
+  await assert.rejects(wax.share("http://127.0.0.1:1", "Desk"), { kind: "server" });
+  const program = join(dirname(command()), process.platform === "win32" ? "wax-server.exe" : "wax-server");
+  if (!existsSync(program)) return t.skip("there is no wax-server");
+  const server = spawn(program, ["--listen", "127.0.0.1:0", "--database", join(folder, "server.db")]);
+  const ended = once(server, "exit");
+  t.after(async () => {
+    server.kill();
+    await ended;
+  });
+  const address = `${(await once(server.stdout, "data"))[0]}`.trim().split(" ").at(-1);
+  await wax.remember("The boat is called Seabird.");
+  const { code, server: where, folder: none } = await wax.share(address, "Desk");
+  assert.deepEqual([where, none], [address, null]);
+  await wax.sync();
+  await other.join(address, code, "Lap");
+  assert.equal((await other.sync()).new, 1);
+  assert.equal((await other.memories())[0].text, "The boat is called Seabird.");
 });
 
 test("does not keep a program from ending", async (t) => {

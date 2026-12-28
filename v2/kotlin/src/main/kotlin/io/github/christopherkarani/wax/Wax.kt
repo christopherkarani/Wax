@@ -212,16 +212,26 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
     // Sharing with other devices
 
     /**
-     * Shares the store through a folder that is empty or not there yet, and that a service such as Dropbox or
-     * Syncthing brings to other devices. Everything in it is encrypted. Every other device needs the folder and
+     * Shares the store through a Wax server, such as `https://wax.example.com`. If it wants a key, that goes in
+     * front: `https://key@wax.example.com`. What goes there is encrypted. Every other device needs the address and
      * the code to [join]. [name] is what this device is called.
      *
-     * From then on, what is new is shared by itself while the store is open.
+     * From then on, what is new is shared by itself while the store is open. On Android, the app needs the
+     * permission `android.permission.INTERNET`.
+     */
+    fun share(server: String, name: String): Sharing = call("share", "server" to server, "name" to name).sharing()
+
+    /**
+     * The same, through a folder that is empty or not there yet, and that a service such as Dropbox or Syncthing
+     * brings to other devices.
      */
     fun share(folder: File, name: String): Sharing =
         call("share", "folder" to folder.absolutePath, "name" to name).sharing()
 
     /** Makes this store and one that another device shares the same. Both keep all they have. */
+    fun join(server: String, code: String, name: String): Sharing =
+        call("join_sharing", "server" to server, "code" to code, "name" to name).sharing()
+
     fun join(folder: File, code: String, name: String): Sharing =
         call("join_sharing", "folder" to folder.absolutePath, "code" to code, "name" to name).sharing()
 
@@ -255,7 +265,10 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
         call("remove_device", "id" to id)
     }
 
-    /** The memories stay here, in the folder and on the other devices. */
+    /**
+     * The memories stay here, in the folder and on the other devices. A server deletes what it has if there is no
+     * other device.
+     */
     fun stopSharing() {
         call("stop_sharing")
     }

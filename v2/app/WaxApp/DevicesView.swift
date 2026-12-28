@@ -20,7 +20,7 @@ struct DevicesView: View {
                 if let sharing {
                     shared(sharing)
                 } else if isKnown {
-                    Text("Your memories can be the same on every Mac you use. They travel through a folder that a service such as iCloud Drive, Dropbox or Syncthing keeps the same everywhere. All of it is encrypted, so the service cannot read them, and there is no server of ours.")
+                    Text("Your memories can be the same on every Mac you use. They travel through a folder that a service such as iCloud Drive, Dropbox or Syncthing keeps the same everywhere, or through a small Wax server that you or a friend runs. All of it is encrypted, so neither can read them.")
                     StartView(isBusy: $isBusy) { sharing = $0 }
                     JoinView(isBusy: $isBusy) { sharing = $0 }
                 }
@@ -72,20 +72,22 @@ struct DevicesView: View {
         ) { device in
             Button("Remove", role: .destructive) { change { try await $0.remove(device) } }
         } message: { _ in
-            Text("It keeps its memories and the code, so it is on the list again if it comes back. If someone else has it now, stop sharing on all your devices, delete the folder and start again. That gives you a new code.")
+            Text("It keeps its memories and the code, so it is on the list again if it comes back. If someone else has it now, stop sharing on all your devices, \(sharing.place.isFileURL ? "delete the folder " : "")and start again. That gives you a new code.")
         }
         VStack(alignment: .leading, spacing: 10) {
             Text("Add a Device").font(.title3.weight(.semibold))
-            Text("Open Wax there, choose the same folder on this page, and enter this code. Whoever has both can read your memories.")
+            Text("Open Wax there, choose the same \(sharing.place.isFileURL ? "folder" : "server") on this page, and enter this code. Whoever has both can read your memories.")
             if isCodeShown {
                 Copyable(sharing.code)
             } else {
                 Button("Show Code") { isCodeShown = true }
             }
             HStack(spacing: 12) {
-                Text(short(sharing.folder)).font(.callout.monospaced()).textSelection(.enabled)
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([sharing.folder]) }
-                    .controlSize(.small)
+                Text(short(sharing.place)).font(.callout.monospaced()).textSelection(.enabled)
+                if sharing.place.isFileURL {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([sharing.place]) }
+                        .controlSize(.small)
+                }
             }
         }
         Button("Stop Sharing…") { isStopping = true }
@@ -93,7 +95,10 @@ struct DevicesView: View {
             .confirmationDialog("Stop sharing on this Mac?", isPresented: $isStopping) {
                 Button("Stop Sharing", role: .destructive) { change { try await $0.stopSharing() } }
             } message: {
-                Text("All memories stay here, in the folder and on your other devices.")
+                Text(
+                    sharing.place.isFileURL
+                        ? "All memories stay here, in the folder and on your other devices."
+                        : "All memories stay here and on your other devices. If there is no other one, the server deletes what it has.")
             }
     }
 
@@ -128,7 +133,7 @@ struct DevicesView: View {
                         + ($0.erased > 0 ? ", erased \($0.erased.formatted())" : "")
                         + ($0.waiting > 0 ? ". \($0.waiting.formatted()) files are still on their way" : "")
                         + ($0.damaged.isEmpty ? "" : ". Damaged files, which you can delete: " + $0.damaged.map(\.lastPathComponent).formatted())
-                        + ($0.isClean ? "" : ". Something that you had it forget may still be in the folder")
+                        + ($0.isClean ? "" : ". Something that you had it forget may still be where it is shared")
                 } ?? "There is more to share. It goes on by itself."
             }
             await look()
@@ -152,23 +157,23 @@ private struct StartView: View {
     @Environment(Model.self) private var model
     @Binding var isBusy: Bool
     let done: (Sharing) -> Void
-    @State private var folder = usualFolder
+    @State private var place = usualFolder
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Share from This Mac").font(.title3.weight(.semibold))
             Text("Begin here on the first of your devices. You get a code for the others.")
-            FolderPicker(folder: $folder, prompt: "It needs a folder of its own.")
+            PlacePicker(place: $place, prompt: "It needs a folder of its own.")
             Button("Start Sharing") {
-                guard let folder else { return }
+                guard let place else { return }
                 isBusy = true
                 Task {
-                    if let new = await model.attempt({ try await $0.share(through: folder, as: thisMac) }) { done(new) }
+                    if let new = await model.attempt({ try await $0.share(through: place, as: thisMac) }) { done(new) }
                     isBusy = false
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(isBusy || folder == nil)
+            .disabled(isBusy || place == nil)
         }
     }
 }
@@ -178,49 +183,76 @@ private struct JoinView: View {
     @Environment(Model.self) private var model
     @Binding var isBusy: Bool
     let done: (Sharing) -> Void
-    @State private var folder = usualFolder
+    @State private var place = usualFolder
     @State private var code = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Join Another Device").font(.title3.weight(.semibold))
             Text("Another device shares its memories already. Both keep all they have.")
-            FolderPicker(folder: $folder, prompt: "Choose the same folder as there.")
+            PlacePicker(place: $place, prompt: "Choose the same folder as there.")
             HStack(spacing: 12) {
                 TextField("Code", text: $code, prompt: Text("The code from the other device"))
                     .textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 380)
                     .onSubmit(join)
-                Button("Join", action: join).disabled(isBusy || folder == nil || code.isEmpty)
+                Button("Join", action: join).disabled(isBusy || place == nil || code.isEmpty)
             }
         }
     }
 
     private func join() {
-        guard let folder, !code.isEmpty, !isBusy else { return }
+        guard let place, !code.isEmpty, !isBusy else { return }
         isBusy = true
         Task {
-            if let new = await model.attempt({ try await $0.join(folder, code: code, as: thisMac) }) { done(new) }
+            if let new = await model.attempt({ try await $0.join(place, code: code, as: thisMac) }) { done(new) }
             isBusy = false
         }
     }
 }
 
-private struct FolderPicker: View {
-    @Binding var folder: URL?
+/// A folder, or the address of a server.
+private struct PlacePicker: View {
+    @Binding var place: URL?
     let prompt: String
+    @State private var isServer = false
+    @State private var folder = usualFolder
+    @State private var address = ""
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(folder.map(short) ?? "No folder yet").font(.callout.monospaced())
-                .foregroundStyle(folder == nil ? .secondary : .primary)
-            Button("Choose…") {
-                let panel = NSOpenPanel()
-                (panel.canChooseFiles, panel.canChooseDirectories, panel.canCreateDirectories) = (false, true, true)
-                (panel.message, panel.prompt) = (prompt, "Choose")
-                if panel.runModal() == .OK { folder = panel.url }
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Through", selection: $isServer) {
+                Text("A Folder").tag(false)
+                Text("A Wax Server").tag(true)
             }
-            .controlSize(.small)
+            .pickerStyle(.segmented).fixedSize()
+            if isServer {
+                TextField("Address", text: $address, prompt: Text("https://wax.example.com"))
+                    .textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 380)
+                Text("If the server wants a key, put it in front, like https://key@wax.example.com.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 12) {
+                    Text(folder.map(short) ?? "No folder yet").font(.callout.monospaced())
+                        .foregroundStyle(folder == nil ? .secondary : .primary)
+                    Button("Choose…", action: choose).controlSize(.small)
+                }
+            }
         }
+        .onChange(of: isServer) { set() }
+        .onChange(of: address) { set() }
+        .onChange(of: folder) { set() }
+    }
+
+    private func set() {
+        let url = URL(string: address.trimmingCharacters(in: .whitespaces))
+        place = isServer ? url.flatMap { ["http", "https"].contains($0.scheme?.lowercased()) && $0.host() != nil ? $0 : nil } : folder
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        (panel.canChooseFiles, panel.canChooseDirectories, panel.canCreateDirectories) = (false, true, true)
+        (panel.message, panel.prompt) = (prompt, "Choose")
+        if panel.runModal() == .OK { folder = panel.url }
     }
 }
 
@@ -233,8 +265,9 @@ private var usualFolder: URL? {
 
 private var thisMac: String { Host.current().localizedName ?? "Mac" }
 
-/// A folder as a person would name it.
+/// A folder as a person would name it, or an address.
 private func short(_ folder: URL) -> String {
+    guard folder.isFileURL else { return folder.absoluteString }
     let path = folder.path(percentEncoded: false)
     let drive = URL.homeDirectory.appending(path: "Library/Mobile Documents/com~apple~CloudDocs/").path(percentEncoded: false)
     if path.hasPrefix(drive) { return "iCloud Drive/" + path.dropFirst(drive.count) }

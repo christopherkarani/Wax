@@ -12,10 +12,7 @@ use crate::{
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    time::Duration,
-};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -182,20 +179,22 @@ enum Request {
         stores: Option<Vec<std::path::PathBuf>>,
     },
     /// Shares the store with other devices through a `folder` of its own, which a service such as iCloud
-    /// Drive brings to all of them. `name` is what the user calls this device. Replies with the `code`
-    /// that another device needs to join.
+    /// Drive brings to all of them, or through the Wax `server` at this address. `name` is what the user calls
+    /// this device. Replies with the `code` that another device needs to join.
     Share {
-        folder: std::path::PathBuf,
+        folder: Option<std::path::PathBuf>,
+        server: Option<String>,
         name: String,
     },
     /// Makes this store and one that is shared already the same.
     JoinSharing {
-        folder: std::path::PathBuf,
+        folder: Option<std::path::PathBuf>,
+        server: Option<String>,
         code: String,
         name: String,
     },
-    /// Replies with the `sharing`, or null: its `folder`, `code` and `name`, the `devices`, and the
-    /// `trouble` that there was the last time.
+    /// Replies with the `sharing`, or null: its `folder` or `server`, its `code` and `name`, the `devices`, and
+    /// the `trouble` that there was the last time.
     Sharing {},
     /// Shares what is new now, for at most `patience` milliseconds. Replies whether it is `done`, and what
     /// came of it. This also happens by itself, for as long as a program has the store open.
@@ -224,23 +223,29 @@ fn yes() -> bool {
     true
 }
 
+const ONE_OF_THEM: Error = Error::Invalid("it can be shared through a folder or a server");
+
 impl Wax {
     /// Does what `request` says. Never panics: a mistake in Wax itself is a reply of the kind
     /// `internal`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn call(&self, request: &str) -> String {
-        let run = || {
-            // Not from a list, which would make the order of the fields matter.
-            match object(request).and_then(|r| Request::deserialize(Value::Object(r))) {
-                Ok(r) => self.answer(r).unwrap_or_else(|e| failure(&e)),
-                Err(e) => error("invalid", &format!("the request cannot be read: {e}")),
-            }
-        };
+        let run = || crate::net::now(self.reply(request));
         // Nothing is left half done by a panic: every change to the store is one transaction, and
         // locks are taken again even if the thread that held them panicked.
-        catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| mistake()).to_string()
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| mistake()).to_string()
     }
 
-    fn answer(&self, r: Request) -> crate::Result<Value> {
+    /// Does what `request` says. This waits only if it needs a server.
+    pub async fn reply(&self, request: &str) -> Value {
+        // Not from a list, which would make the order of the fields matter.
+        match object(request).and_then(|r| Request::deserialize(Value::Object(r))) {
+            Ok(r) => self.answer(r).await.unwrap_or_else(|e| failure(&e)),
+            Err(e) => error("invalid", &format!("the request cannot be read: {e}")),
+        }
+    }
+
+    async fn answer(&self, r: Request) -> crate::Result<Value> {
         let ok = match r {
             Request::Remember { memories } => {
                 let new = |m: Memory| New {
@@ -399,8 +404,16 @@ impl Wax {
                     "private": m.private,
                 })
             }
-            Request::Share { folder, name } => shared(&self.share(&folder, &name)?),
-            Request::JoinSharing { folder, code, name } => shared(&self.join(&folder, &code, &name)?),
+            Request::Share { folder, server, name } => shared(&match (folder, server) {
+                (Some(folder), None) => self.share(&folder, &name)?,
+                (None, Some(address)) => self.begin_on(&address, &name).await?,
+                _ => return Err(ONE_OF_THEM),
+            }),
+            Request::JoinSharing { folder, server, code, name } => shared(&match (folder, server) {
+                (Some(folder), None) => self.join(&folder, &code, &name)?,
+                (None, Some(address)) => self.enter_on(&address, &code, &name).await?,
+                _ => return Err(ONE_OF_THEM),
+            }),
             Request::Sharing {} => {
                 let sharing = self.sharing()?.map(|s| {
                     let mut all = shared(&s);
@@ -415,26 +428,28 @@ impl Wax {
                 });
                 json!({ "sharing": sharing })
             }
-            Request::Sync { patience } => match self.sync(Duration::from_millis(patience), false)? {
-                None => json!({"done": false}),
-                Some(s) => json!({
-                    "done": true,
-                    "new": s.new,
-                    "sent": s.sent,
-                    "erased": s.erased,
-                    "waiting": s.waiting,
-                    "unreadable": s.unreadable,
-                    "damaged": s.damaged.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
-                    "clean": s.clean,
-                    "devices": s.devices.iter().map(device).collect::<Vec<_>>(),
-                }),
-            },
+            Request::Sync { patience } => {
+                match self.sync_all(Duration::from_millis(patience), false).await? {
+                    None => json!({"done": false}),
+                    Some(s) => json!({
+                        "done": true,
+                        "new": s.new,
+                        "sent": s.sent,
+                        "erased": s.erased,
+                        "waiting": s.waiting,
+                        "unreadable": s.unreadable,
+                        "damaged": s.damaged.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
+                        "clean": s.clean,
+                        "devices": s.devices.iter().map(device).collect::<Vec<_>>(),
+                    }),
+                }
+            }
             Request::RemoveDevice { id } => {
                 self.remove_device(id.parse()?)?;
                 json!({})
             }
             Request::StopSharing {} => {
-                self.stop_sharing()?;
+                self.leave().await?;
                 json!({})
             }
             Request::Check {} => json!({"damaged": self.check()?}),
@@ -453,7 +468,11 @@ impl Wax {
 }
 
 fn shared(s: &Sharing) -> Value {
-    json!({"folder": s.folder.to_string_lossy(), "code": s.code.to_string(), "name": s.name})
+    let (through, what) = match s.address() {
+        Some(address) => ("server", address),
+        None => ("folder", s.folder.to_string_lossy().into_owned()),
+    };
+    json!({through: what, "code": s.code.to_string(), "name": s.name})
 }
 
 fn device(d: &Device) -> Value {
@@ -582,6 +601,7 @@ pub fn failure(e: &Error) -> Value {
         Error::Changed => "changed",
         Error::Model(_) => "model",
         Error::Folder(..) => "folder",
+        Error::Server(..) => "server",
         Error::NotFound(_) => "not_found",
         Error::Invalid(_) => "invalid",
     };
@@ -590,7 +610,7 @@ pub fn failure(e: &Error) -> Value {
 
 /// The reply when Wax itself did something wrong.
 pub fn mistake() -> Value {
-    error("internal", "something is wrong in Wax itself; please report it")
+    error("internal", crate::engine::MISTAKE)
 }
 
 fn error(kind: &str, message: &str) -> Value {

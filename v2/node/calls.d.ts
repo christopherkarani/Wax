@@ -151,6 +151,56 @@ export class WaxError extends Error {
   readonly kind: string;
 }
 
+/** A device with a copy of the store. */
+export interface Device {
+  id: string;
+  name: string;
+  here: boolean;
+  /** When it last had news to tell. */
+  at: Date;
+  /** How many memories are here that it does not have yet. */
+  behind: number;
+  /** How often it was asked to forget something that it may still have. */
+  toForget: number;
+}
+
+/** How a store is shared with other devices. */
+export interface Sharing {
+  /** The folder that the devices share, or null if they use a server. */
+  folder: string | null;
+  /** The address of the Wax server that they use, or null. */
+  server: string | null;
+  /**
+   * What another device needs to join. Whoever has it can read the memories. Null if Claude Code or Codex runs
+   * this program: an agent must neither see it nor change what is shared.
+   */
+  code: string | null;
+  /** What this device is called. */
+  name: string;
+  /** As far as is known here, this one first. */
+  devices: Device[];
+  /** What went wrong the last time, if something did. */
+  trouble: string | null;
+}
+
+/** What came of sharing what is new since this was last asked, whether by itself or not. */
+export interface Synced {
+  /** Memories that came from other devices. */
+  new: number;
+  sent: number;
+  /** Memories that another device was told to forget, and that are erased here now too. */
+  erased: number;
+  /** Files that have to wait for others, which may still be on their way. */
+  waiting: number;
+  /** Files that cannot be read yet. */
+  unreadable: number;
+  /** Files that nobody could read for a long time. They must be damaged, and the user can delete them. */
+  damaged: string[];
+  /** Nothing that is forgotten here is in the folder or on the server any more. */
+  clean: boolean;
+  devices: Device[];
+}
+
 /** What can be asked of a store, wherever it is. */
 export class Calls {
   protected constructor();
@@ -211,4 +261,30 @@ export class Calls {
   settle(patience?: number): Promise<boolean>;
   /** Looks for damage in the index, and says in how many files there is some. They are made again. */
   check(): Promise<number>;
+
+  /**
+   * Shares the store with other devices, through a Wax server if `where` is an address such as
+   * `https://wax.example.com`. If the server wants a key, it goes in front: `https://key@wax.example.com`. What
+   * goes there is encrypted.
+   *
+   * Outside of browsers, `where` may also be a folder that is empty or not there yet, and that a service such as
+   * Dropbox or Syncthing brings to other devices.
+   *
+   * Every other device needs the same address or folder, and the code, to `join`. From then on, what is new is
+   * shared by itself while the store is open.
+   */
+  share(where: string, name: string): Promise<Sharing>;
+  /** Makes this store and one that another device shares the same. Both keep all they have. */
+  join(where: string, code: string, name: string): Promise<Sharing>;
+  /** How the store is shared, or null if it is not. */
+  sharing(): Promise<Sharing | null>;
+  /** Shares what is new now. Null if that takes more milliseconds. Then the next time goes on from there. */
+  sync(patience?: number): Promise<Synced | null>;
+  /** Takes a device off the list, such as one that is lost. It keeps its memories and the code. */
+  removeDevice(id: string): Promise<void>;
+  /**
+   * The memories stay here, in the folder and on the other devices. A server deletes what it has if there is no
+   * other device.
+   */
+  stopSharing(): Promise<void>;
 }

@@ -66,6 +66,20 @@ impl Code {
         (long == LONG && check == code.check()).then_some(code)
     }
 
+    /// Where a Wax server keeps the files of whoever has this code. It says nothing about the code.
+    pub fn place(&self) -> [u8; 16] {
+        self.derive(b"wax server 1: place")
+    }
+    /// What shows a Wax server that somebody has this code. With it, files can be deleted, but not read.
+    pub fn token(&self) -> [u8; 32] {
+        self.derive(b"wax server 1: token")
+    }
+    fn derive<const LONG: usize>(&self, what: &[u8]) -> [u8; LONG] {
+        let mut made = [0; LONG];
+        Hkdf::<Sha256>::new(None, &self.0).expand(what, &mut made).expect("that is short");
+        made
+    }
+
     fn check(&self) -> u32 {
         let d = Sha256::new().chain_update("wax code").chain_update(self.0).finalize();
         (d[0] as u32) << 4 | d[1] as u32 >> 4
@@ -109,6 +123,9 @@ pub enum Broken {
     /// Not all of it is there yet, something changed it, or it was sealed with another code.
     Damaged,
 }
+
+/// How many of the first bytes of a file tell it from every other one, also of the same name.
+pub const MARK: usize = MAGIC.len() + NONCE;
 
 impl Seal {
     pub fn new(code: &Code, folder: &[u8; 16]) -> Self {
@@ -170,6 +187,16 @@ mod tests {
         }
         assert_eq!(Code([255; 16]).to_string(), "ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZXZ4");
         assert_eq!(format!("{:?}", Code::new()), "Code(…)");
+    }
+
+    #[test]
+    fn a_server_is_told_the_same_by_everyone_with_the_code() {
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        // Files are kept under these, so they must never change.
+        let code = Code([1; 16]);
+        assert_eq!(hex(&code.place()), "b0704d0b6c66b63863658afe6db37c74");
+        assert_eq!(hex(&code.token()), "379967fe6e03fb7f503ecd51b7bc06abace639fe7bce8bc71328ce8fd8437b63");
+        assert_ne!(Code([2; 16]).place(), code.place());
     }
 
     #[test]

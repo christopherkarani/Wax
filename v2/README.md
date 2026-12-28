@@ -10,6 +10,7 @@ stays the released version until Wax 2 replaces it.
 | `wax-core` | Codes, the index and search, with no files, clock or network |
 | `wax-store` | The log in SQLite, and the index files beside it |
 | `wax-seal` | Encrypts what several devices share |
+| `wax-server` | A small server that devices can share through. It cannot read what it keeps |
 | `wax-v1` | Reads the stores of Wax 1 |
 | `wax` | Puts them together: remember, recall, correct, forget |
 | `wax-ffi` | The same as a C library, with JSON in and JSON out |
@@ -74,8 +75,9 @@ had it forget or correct stays behind, and its stores are not changed. You can d
 it adds what is new, and forgets what Wax 1 has forgotten since. If Claude Code uses Wax 1,
 `wax connect claude-code --replace` takes its hooks, its plugin and its server out of the way.
 
-To have the same memories on several computers, give Wax a folder that a service such as iCloud Drive,
-Dropbox or Syncthing keeps the same on all of them:
+To have the same memories on several devices, give Wax a folder that a service such as iCloud Drive,
+Dropbox or Syncthing keeps the same on all of them, or the address of a [Wax server](crates/wax-server) that you or
+somebody you know runs:
 
 ```sh
 target/release/wax sync start ~/Dropbox/Wax   # on the first one; it prints a code
@@ -86,12 +88,12 @@ On a Mac you can leave the folder out, and it is `Wax` in your iCloud Drive. Fro
 that keeps a store open shares what is new by itself, and so does the hook after every answer of an agent.
 `wax sync` does it at once, and `wax sync status` lists the devices.
 
-The files in the folder are encrypted with a key made from the code, so the service sees only how many
-there are, how large they are and when they change. If two devices correct the same memory before they
+The files in the folder are encrypted with a key made from the code, so the service or the server sees only how
+many there are, how large they are and when they change. If two devices correct the same memory before they
 hear of each other, the later correction counts, and both end up with the same. What you forget on one device is
 erased from the folder at once and from every other device the next time it shares, and Wax lists the
 devices that have yet to do so. Two things it cannot do: a service may keep old versions of files for a
-while, which are encrypted too, and a device that is lost keeps its memories and the code. In that case,
+while (a Wax server does not), which are encrypted too, and a device that is lost keeps its memories and the code. In that case,
 stop sharing on the others, delete the folder and start again with a new code.
 
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and

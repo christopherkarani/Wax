@@ -192,16 +192,19 @@ enum Change {
 enum Share {
     /// Share this store, and get the code that other devices need to join
     Start {
-        /// A folder of its own, which need not be there yet [default: Wax in your iCloud Drive]
-        folder: Option<PathBuf>,
+        /// A folder of its own, which need not be there yet, or the address of a Wax server, such as
+        /// https://wax.example.com [default: Wax in your iCloud Drive]
+        #[arg(value_name = "FOLDER OR SERVER")]
+        place: Option<PathBuf>,
         /// What to call this device [default: the name of the computer]
         #[arg(long)]
         name: Option<String>,
     },
     /// Join a store that another device shares. It asks for the code. Both keep all they have
     Join {
-        /// The same folder, here [default: Wax in your iCloud Drive]
-        folder: Option<PathBuf>,
+        /// The same folder, here, or the same server [default: Wax in your iCloud Drive]
+        #[arg(value_name = "FOLDER OR SERVER")]
+        place: Option<PathBuf>,
         /// What to call this device [default: the name of the computer]
         #[arg(long)]
         name: Option<String>,
@@ -215,7 +218,7 @@ enum Share {
         /// Its name
         device: String,
     },
-    /// Stop sharing on this device. The memories stay here, in the folder and on the other devices
+    /// Stop sharing on this device. The memories stay here and on the other devices
     Stop,
 }
 

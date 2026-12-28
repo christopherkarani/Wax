@@ -23,6 +23,8 @@ java {
 }
 
 kotlin {
+    // Nothing newer than the compiler that somebody may use this with.
+    coreLibrariesVersion = "2.3.0"
     compilerOptions {
         jvmTarget = JvmTarget.JVM_11
         // Whoever uses the library needs a compiler of the version before this one, or a newer one.

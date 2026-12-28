@@ -17,7 +17,7 @@ export interface Options {
 }
 
 /**
- * A store of memories in this browser. Nothing leaves it.
+ * A store of memories in this browser. Nothing leaves it unless it is shared through a server.
  *
  * ```js
  * const wax = await Wax.open("notes");

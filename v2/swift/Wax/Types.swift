@@ -397,23 +397,24 @@ public struct Stats: Decodable, Hashable, Sendable {
 
 /// How a store is shared with other devices.
 public struct Sharing: Decodable, Hashable, Sendable {
-    /// The folder that a service such as iCloud Drive brings to all of them.
-    public let folder: URL
-    /// What another device needs to join. Whoever has it and the folder can read the memories.
+    /// The folder that a service such as iCloud Drive brings to all of them, or the address of a Wax server.
+    public let place: URL
+    /// What another device needs to join. Whoever has it can read the memories.
     public let code: String
     /// What the user calls this device.
     public let name: String
-    /// The devices as far as is known here, this one first. Empty if the folder is out of reach.
+    /// The devices as far as is known here, this one first. Empty if a folder is out of reach.
     public let devices: [Device]
     /// What went wrong the last time, if something did.
     public let trouble: String?
 
     enum CodingKeys: CodingKey {
-        case folder, code, name, devices, trouble
+        case folder, server, code, name, devices, trouble
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        folder = try URL(filePath: c.decode(String.self, forKey: .folder), directoryHint: .isDirectory)
+        place = try c.decodeIfPresent(URL.self, forKey: .server)
+            ?? URL(filePath: c.decode(String.self, forKey: .folder), directoryHint: .isDirectory)
         code = try c.decode(String.self, forKey: .code)
         name = try c.decode(String.self, forKey: .name)
         devices = try c.decodeIfPresent([Device].self, forKey: .devices) ?? []

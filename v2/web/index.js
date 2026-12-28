@@ -22,7 +22,9 @@ export class Wax extends Calls {
 
   /** Use `Wax.open`, which says if the store cannot be opened. */
   constructor(name, progress) {
-    super((request) => this.#send(request));
+    super((request) => this.#send(request), () => {
+      throw new WaxError("invalid", "in a browser, the address of a Wax server is needed, such as https://wax.example.com");
+    });
     this.name = name;
     this.#worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module", name: "wax" });
     this.#worker.addEventListener("message", ({ data: { id, reply, progress: loaded } }) => {

@@ -18,9 +18,11 @@ let package = Package(
             name: "Wax",
             dependencies: ["CWax"],
             path: "swift/Wax",
-            linkerSettings: isFramework
-                ? []
-                : [.unsafeFlags([library]), .linkedLibrary("m", .when(platforms: [.linux]))]
+            // The first ones know which servers this device trusts.
+            linkerSettings: [
+                .linkedFramework("Security", .when(platforms: [.macOS, .iOS])),
+                .linkedFramework("CoreFoundation", .when(platforms: [.macOS, .iOS])),
+            ] + (isFramework ? [] : [.unsafeFlags([library]), .linkedLibrary("m", .when(platforms: [.linux]))])
         ),
         .testTarget(name: "WaxTests", dependencies: ["Wax"], path: "swift/WaxTests"),
     ]

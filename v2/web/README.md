@@ -1,7 +1,7 @@
 # Wax for the browser (in development)
 
 Memory for AI agents, inside a web page. The store, the search and the model that reads the texts all
-run in the browser of whoever has the page open. Nothing leaves it, and there is no server.
+run in the browser of whoever has the page open. Nothing leaves it unless you ask for that.
 
 ```js
 import { Wax } from "waxmcp-web";
@@ -14,7 +14,11 @@ console.log(hits[0].text);
 ```
 
 What a store can do is the same as in [the Node package](../node), except that it does not import
-conversations and is not shared with other devices.
+conversations, and shares with other devices only through a [Wax server](../crates/wax-server), not through a folder:
+
+```js
+const { code } = await wax.share("https://wax.example.com", "Phone");
+```
 
 ## Good to know
 
@@ -37,6 +41,9 @@ conversations and is not shared with other devices.
   if it matters.
 - With `Wax.open(name, { memory: true })` nothing is kept, which also works where a page may not have files,
   such as in some private windows.
+
+- A page that shares does so every ten seconds for as long as it is open, and once more when it is left. What it sends
+  is encrypted. If the page has a `Content-Security-Policy`, its `connect-src` has to have the address of the server.
 
 ## Work on it
 

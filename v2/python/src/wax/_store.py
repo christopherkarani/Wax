@@ -244,17 +244,21 @@ class Wax:
 
     # Sharing with other devices
 
-    def share(self, folder: str | os.PathLike[str], name: str) -> Sharing:
-        """Shares the store through a folder that is empty or not there yet, and that a service such as
-        Dropbox or Syncthing brings to other devices. Everything in it is encrypted. Every other device
-        needs the folder and the code to :meth:`join`. `name` is what this device is called.
+    def share(self, where: str | os.PathLike[str], name: str) -> Sharing:
+        """Shares the store with other devices, through a Wax server or a folder. What goes there is encrypted.
+        `name` is what this device is called.
 
-        From then on, what is new is shared by itself while the store is open."""
-        return Sharing._from(self._call("share", folder=_path(folder), name=name))
+        `where` is the address of the server, such as ``https://wax.example.com``. If it wants a key, that goes
+        in front: ``https://key@wax.example.com``. Or it is a folder that is empty or not there yet, and that a
+        service such as Dropbox or Syncthing brings to other devices.
 
-    def join(self, folder: str | os.PathLike[str], code: str, name: str) -> Sharing:
+        Every other device needs the same address or folder, and the code, to :meth:`join`. From then on, what is
+        new is shared by itself while the store is open."""
+        return Sharing._from(self._call("share", **_through(where), name=name))
+
+    def join(self, where: str | os.PathLike[str], code: str, name: str) -> Sharing:
         """Makes this store and one that another device shares the same. Both keep all they have."""
-        return Sharing._from(self._call("join_sharing", folder=_path(folder), code=code, name=name))
+        return Sharing._from(self._call("join_sharing", **_through(where), code=code, name=name))
 
     def sharing(self) -> Sharing | None:
         """How the store is shared, if it is."""
@@ -274,7 +278,8 @@ class Wax:
         self._call("remove_device", id=id)
 
     def stop_sharing(self) -> None:
-        """The memories stay here, in the folder and on the other devices."""
+        """The memories stay here, in the folder and on the other devices. A server deletes what it has if there
+        is no other device."""
         self._call("stop_sharing")
 
     # Upkeep
@@ -303,6 +308,12 @@ def _read(kind: type[T], ok: dict[str, Any]) -> T:
 
 def _ms(seconds: float) -> int:
     return max(0, round(min(seconds, 1e9) * 1000))
+
+
+def _through(where: str | os.PathLike[str]) -> dict[str, str]:
+    if isinstance(where, str) and where.lower().startswith(("https://", "http://")):
+        return {"server": where}
+    return {"folder": _path(where)}
 
 
 def _path(path: str | os.PathLike[str]) -> str:

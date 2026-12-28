@@ -1008,9 +1008,26 @@ fn connects_codex_and_lets_go_of_it() {
 #[test]
 fn several_devices_remember_the_same() {
     let dir = tempfile::tempdir().unwrap();
-    let (mac, phone) = (dir.path().join("mac.wax"), dir.path().join("phone.wax"));
-    let folder = dir.path().join("my drive").join("Wax");
-    let at = folder.to_str().unwrap();
+    share_through(dir.path(), dir.path().join("my drive").join("Wax").to_str().unwrap());
+}
+
+#[test]
+fn several_devices_remember_the_same_through_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("server.db");
+    let settings = wax_server::Settings { database, key: None, most_each: 10_000_000, most: 10_000_000 };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let router = wax_server::router(settings).unwrap();
+    runtime.spawn(async move { axum::serve(listener, router).await });
+    share_through(dir.path(), &address);
+}
+
+/// Two devices share a folder or a server.
+fn share_through(dir: &Path, at: &str) {
+    let (mac, phone) = (dir.join("mac.wax"), dir.join("phone.wax"));
+    let on_server = at.starts_with("http");
     let on = |store: &Path, args: &[&str]| run(wax(store, args));
     let join = |code: &str| {
         let mut c = wax(&phone, &["sync", "join", at, "--name", "Phone"]);
@@ -1026,7 +1043,8 @@ fn several_devices_remember_the_same() {
 
     let told = on(&mac, &["sync", "start", at, "--name", "Mac"]).unwrap();
     assert!(told.contains("Sent 1 memory, and got 0.") && told.contains("Mac: this device"), "{told}");
-    assert!(told.contains(&format!("wax sync join \"{at}\"")) || cfg!(windows), "{told}");
+    let place = if on_server { at.to_owned() } else { format!("\"{at}\"") };
+    assert!(told.contains(&format!("wax sync join {place}")) || cfg!(windows), "{told}");
     let code = on(&mac, &["sync", "code"]).unwrap();
     assert!(told.contains(code.trim()));
     assert!(on(&mac, &["sync", "start", at]).unwrap_err().contains("already"));
@@ -1057,7 +1075,7 @@ fn several_devices_remember_the_same() {
         run(c)
     };
     agent(&["sync"]).unwrap();
-    agent(&["sync", "status"]).unwrap();
+    assert!(agent(&["sync", "status"]).unwrap().contains(at));
     for no in [&["sync", "code"][..], &["sync", "stop"], &["sync", "remove", "Phone"], &["sync", "start", at]]
     {
         assert!(agent(no).unwrap_err().contains("only the user can decide"), "{no:?}");
@@ -1068,6 +1086,7 @@ fn several_devices_remember_the_same() {
     };
     for no in [
         json!({"do": "share", "folder": at, "name": "x"}),
+        json!({"do": "share", "server": at, "name": "x"}),
         json!({"do": "join_sharing", "folder": at, "code": code, "name": "x"}),
         json!({"do": "remove_device", "id": "x"}),
         json!({"do": "stop_sharing"}),

@@ -2,10 +2,18 @@
 //!
 //! There is one store at a time, and one thread. A text goes in by asking for [`wax_room`] and writing it
 //! there, and a reply is read from where it says until the next call.
+//!
+//! What needs a Wax server takes several calls: the reply to the first says what is to be `sent`, the page sends it
+//! and hands over what came back with [`wax_hear`], and so on until there is a real reply. Meanwhile it may call for
+//! something else, but for nothing else that needs a server.
 #![cfg(target_family = "wasm")]
 
+use serde_json::{Map, Value, json};
 use std::{cell::RefCell, path::Path, sync::Arc};
-use wax::{Error, Reader, Wax, json};
+use wax::{
+    Error, Reader, Wax, json,
+    net::{Letter, Reply, Task, begin},
+};
 
 #[derive(Default)]
 struct All {
@@ -14,7 +22,9 @@ struct All {
     reply: String,
     model: Option<&'static mut [Aligned]>,
     reader: Option<Arc<Reader>>,
-    store: Option<Wax>,
+    store: Option<Arc<Wax>>,
+    /// What waits for a server, and what that is to get.
+    task: Option<(Task, Option<Vec<u8>>)>,
 }
 
 #[repr(C, align(64))]
@@ -62,7 +72,7 @@ extern "C" fn wax_open() -> *const u8 {
     answer(|all| {
         let folder = std::str::from_utf8(&all.room).map_err(|_| Error::Invalid("this is not text"))?;
         let reader = all.reader.clone().ok_or(Error::Invalid("the model is not loaded"))?;
-        all.store = Some(Wax::open(Path::new(folder), reader)?);
+        all.store = Some(Arc::new(Wax::open(Path::new(folder), reader)?));
         Ok(OK.into())
     })
 }
@@ -71,21 +81,86 @@ extern "C" fn wax_open() -> *const u8 {
 #[unsafe(no_mangle)]
 extern "C" fn wax_call() -> *const u8 {
     answer(|all| {
-        let request = std::str::from_utf8(&all.room).map_err(|_| Error::Invalid("this is not text"))?;
-        let store = all.store.as_ref().ok_or(Error::Invalid("the store is not open"))?;
-        Ok(store.call(request))
+        let request = String::from_utf8(std::mem::take(&mut all.room))
+            .map_err(|_| Error::Invalid("this is not text"))?;
+        let store = all.store()?;
+        all.go_on(begin(async move { store.reply(&request).await.to_string() }))
     })
 }
 
+/// Shares what is new with other devices, if it is time for that, or in a `hurry`. This is to be called every few
+/// seconds.
+#[unsafe(no_mangle)]
+extern "C" fn wax_share(hurry: u32) -> *const u8 {
+    answer(|all| {
+        let store = all.store()?;
+        all.go_on(begin(async move {
+            store
+                .share_if_due(hurry != 0)
+                .await
+                .map_or_else(|e| json::failure(&e).to_string(), |()| OK.into())
+        }))
+    })
+}
+
+/// Where the body of what is to be sent begins.
+#[unsafe(no_mangle)]
+extern "C" fn wax_body() -> *const u8 {
+    ALL.with_borrow(|all| match &all.task {
+        Some((_, Some(body))) => body.as_ptr(),
+        _ => std::ptr::null(),
+    })
+}
+
+/// Goes on with what a server replied. The room has the `ETag` that came with it, this long, and then the body. If
+/// there was no reply, `status` is 0, and the room says why.
+#[unsafe(no_mangle)]
+extern "C" fn wax_hear(status: u16, tag: usize) -> *const u8 {
+    answer(|all| {
+        let (task, _) = all.task.take().ok_or(Error::Invalid("nothing waits for a server"))?;
+        let body = all.room.split_off(tag.min(all.room.len()));
+        let version = String::from_utf8(std::mem::take(&mut all.room)).ok().filter(|v| !v.is_empty());
+        let reply = match status {
+            0 => Err(String::from_utf8_lossy(&body).into_owned()),
+            _ => Ok(Reply { status, version, body }),
+        };
+        all.go_on(task.hear(reply))
+    })
+}
+
+/// Drops what waits for a server, too.
 #[unsafe(no_mangle)]
 extern "C" fn wax_close() {
-    ALL.with_borrow_mut(|all| all.store = None);
+    ALL.with_borrow_mut(|all| (all.task, all.store) = (None, None));
 }
 
 /// How long the last reply is, in bytes.
 #[unsafe(no_mangle)]
 extern "C" fn wax_reply_length() -> usize {
     ALL.with_borrow(|all| all.reply.len())
+}
+
+impl All {
+    fn store(&self) -> Result<Arc<Wax>, Error> {
+        self.store.clone().ok_or(Error::Invalid("the store is not open"))
+    }
+
+    /// The reply, or what is to be sent first.
+    fn go_on(&mut self, done: Result<String, (Task, Letter)>) -> Result<String, Error> {
+        let (task, letter) = match done {
+            Ok(reply) => return Ok(reply),
+            Err(_) if self.task.is_some() => {
+                return Err(Error::Invalid("something else waits for a server already"));
+            }
+            Err(more) => more,
+        };
+        let headers: Map<_, Value> =
+            letter.headers.into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+        let length = letter.body.as_ref().map(Vec::len);
+        self.task = Some((task, letter.body));
+        let send = json!({"method": letter.method, "url": letter.url, "headers": headers, "body": length});
+        Ok(json!({ "send": send }).to_string())
+    }
 }
 
 const OK: &str = r#"{"ok":{}}"#;

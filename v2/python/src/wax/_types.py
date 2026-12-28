@@ -304,9 +304,12 @@ class Device:
 class Sharing:
     """How a store is shared with other devices."""
 
-    folder: str
+    folder: str | None
+    """The folder that the devices share, unless they use a server."""
+    server: str | None
+    """The address of the Wax server that they use, if they do."""
     code: str = field(repr=False)
-    """What another device needs to join. Whoever has it and the folder can read the memories."""
+    """What another device needs to join. Whoever has it can read the memories."""
     name: str
     """What this device is called."""
     devices: list[Device] = field(default_factory=list)
@@ -317,7 +320,7 @@ class Sharing:
     @staticmethod
     def _from(s: dict[str, Any]) -> Sharing:
         devices = [Device._from(d) for d in s.get("devices", [])]
-        return Sharing(s["folder"], s["code"], s["name"], devices, s.get("trouble"))
+        return Sharing(s.get("folder"), s.get("server"), s["code"], s["name"], devices, s.get("trouble"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,7 +339,7 @@ class Synced:
     damaged: list[str]
     """Files that nobody could read for a long time. They must be damaged, and the user can delete them."""
     clean: bool
-    """Nothing that is forgotten here is in the folder any more."""
+    """Nothing that is forgotten here is in the folder or on the server any more."""
     devices: list[Device]
 
 

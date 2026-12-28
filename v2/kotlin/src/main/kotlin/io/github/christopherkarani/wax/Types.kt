@@ -203,8 +203,11 @@ data class Device(
 
 /** How a store is shared with other devices. */
 data class Sharing(
-    val folder: File,
-    /** What another device needs to join. Whoever has it and the folder can read the memories. */
+    /** The folder that the devices share, unless they use a server. */
+    val folder: File?,
+    /** The address of the Wax server that they use, if they do. */
+    val server: String?,
+    /** What another device needs to join. Whoever has it can read the memories. */
     val code: String,
     /** What this device is called. */
     val name: String,
@@ -214,7 +217,8 @@ data class Sharing(
     val trouble: String?,
 ) {
     // The code should not end up in a log.
-    override fun toString() = "Sharing(folder=$folder, name=$name, devices=$devices, trouble=$trouble)"
+    override fun toString() =
+        "Sharing(folder=$folder, server=$server, name=$name, devices=$devices, trouble=$trouble)"
 }
 
 /** What came of sharing what is new since this was last asked, whether by itself or not. */
@@ -230,7 +234,7 @@ data class Synced(
     val unreadable: Long,
     /** Files that nobody could read for a long time. They must be damaged, and the user can delete them. */
     val damaged: List<File>,
-    /** Nothing that is forgotten here is in the folder any more. */
+    /** Nothing that is forgotten here is in the folder or on the server any more. */
     val isClean: Boolean,
     val devices: List<Device>,
 )
