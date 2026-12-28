@@ -11,7 +11,7 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use wax::{Ask, Entry, Moment, New, Page, Reader, Room, Shelves, Wax, Who};
+use wax::{Ask, Entry, Moment, New, Page, Reader, Room, Shelves, Wax, Who, json::failure};
 
 /// Memory for AI agents, kept on this computer.
 #[derive(Parser)]
@@ -177,10 +177,16 @@ fn main() -> ExitCode {
         Err(Failure::Said(why)) => {
             // What was done before it went wrong comes first.
             let _ = out.flush();
-            eprintln!("wax: {why}");
+            tell(&format!("wax: {why}\n"));
             ExitCode::FAILURE
         }
     }
+}
+
+/// Says something that is not part of the output.
+fn tell(text: &str) {
+    // Nobody may be reading it.
+    let _ = io::stderr().write_all(text.as_bytes());
 }
 
 /// Where the store is if nobody says otherwise. The app for the Mac uses the same one.
@@ -196,12 +202,18 @@ fn usual_store() -> Option<PathBuf> {
     }
 }
 
-fn run(command: Command, out: &mut impl Write) -> Outcome {
+fn run(mut command: Command, out: &mut impl Write) -> Outcome {
     let none = "it is not clear where your files are; say where the store is with --store";
     let folder =
         command.store.filter(|s| !s.as_os_str().is_empty()).or_else(usual_store).ok_or(none.to_owned())?;
     if let What::Mcp { project } = command.what {
         return Ok(mcp::serve(folder, project)?);
+    }
+    if let What::Import { folder } = &mut command.what {
+        let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
+        let from = folder.take().or_else(usual).ok_or("say which folder to import".to_owned())?;
+        std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+        *folder = Some(from);
     }
     // Only what saves something makes a store. Otherwise a mistake in its name would go unseen.
     let saves = matches!(command.what, What::Remember { .. } | What::Import { .. } | What::Call { .. });
@@ -231,7 +243,7 @@ fn run(command: Command, out: &mut impl Write) -> Outcome {
             let ask = Ask { shelves, since, until, ..Ask::new(question) };
             let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
             if b.text.is_empty() {
-                eprintln!("Nothing was found.");
+                tell("Nothing was found.\n");
             }
             write!(out, "{}", b.text)?;
         }
@@ -260,11 +272,7 @@ fn run(command: Command, out: &mut impl Write) -> Outcome {
                 let text = e.text.as_deref().unwrap_or("");
                 // A text may have been made to do something to a terminal.
                 match io::stdout().is_terminal() {
-                    true => writeln!(
-                        out,
-                        "{}",
-                        text.replace(|c: char| c.is_control() && c != '\n' && c != '\t', "")
-                    )?,
+                    true => writeln!(out, "{}", text.replace(|c| wax::unseen(c) && c != '\n', ""))?,
                     false => writeln!(out, "{text}")?,
                 }
             }
@@ -280,9 +288,9 @@ fn run(command: Command, out: &mut impl Write) -> Outcome {
                 memories.iter().map(|m| name::current(&wax, m)).collect::<Result<_, _>>()?;
             if !yes {
                 for e in &all {
-                    eprintln!("{}: {}", name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), 200));
+                    tell(&format!("{}: {}\n", name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), 200)));
                 }
-                eprint!("Erase this for good, and every older version? [y/N] ");
+                tell("Erase this for good, and everything it said before? [y/N] ");
                 let mut answer = String::new();
                 io::stdin().lock().read_line(&mut answer)?;
                 if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
@@ -326,9 +334,7 @@ fn run(command: Command, out: &mut impl Write) -> Outcome {
             )?,
         },
         What::Import { folder } => {
-            let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
-            let folder = folder.or_else(usual).ok_or("say which folder to import".to_owned())?;
-            let i = wax.import_claude_code(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            let i = wax.import_claude_code(&folder.unwrap_or_default())?;
             let (messages, conversations) = (
                 count(i.messages, "message", "messages"),
                 count(i.conversations, "conversation", "conversations"),
@@ -342,10 +348,14 @@ fn run(command: Command, out: &mut impl Write) -> Outcome {
         }
         What::Call { request: Some(r) } => writeln!(out, "{}", wax.call(&r))?,
         What::Call { request: None } => {
-            for l in io::stdin().lock().lines() {
+            for l in io::stdin().lock().split(b'\n') {
                 let l = l?;
-                if !l.trim().is_empty() {
-                    writeln!(out, "{}", wax.call(&l))?;
+                if !l.trim_ascii().is_empty() {
+                    let reply = match std::str::from_utf8(&l) {
+                        Ok(l) => wax.call(l),
+                        Err(_) => failure(&wax::Error::Invalid("the request is not UTF-8 text")).to_string(),
+                    };
+                    writeln!(out, "{reply}")?;
                     // The other side may wait for it before it goes on.
                     out.flush()?;
                 }
@@ -362,12 +372,14 @@ fn read_all(wax: &Wax) -> Outcome {
     while !wax.settle(Duration::from_secs(1))? {
         let unread = wax.stats()?.unread;
         if io::stderr().is_terminal() && unread > 0 {
-            eprint!("\rReading them, {unread} to go. You can stop this; Wax goes on when you next use it. ");
+            tell(&format!(
+                "\rReading them, {unread} to go. You can stop this; Wax goes on when you next use it. "
+            ));
             said = true;
         }
     }
     if said {
-        eprintln!("\nDone.");
+        tell("\nDone.\n");
     }
     Ok(())
 }
@@ -389,10 +401,11 @@ fn space_of(e: &Entry) -> String {
     if e.space.is_empty() { "-".into() } else { line(&e.space, 60) }
 }
 
-/// The beginning of a text, on one line and without anything that a terminal would act on.
+/// The beginning of a text, on one line and without anything that a person would not see.
 fn line(text: &str, most: usize) -> String {
     // Much more than is shown, but not a whole book.
-    let start: String = text.chars().take(4 * most).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let start = text.chars().take(4 * most).map(|c| if c.is_whitespace() { ' ' } else { c });
+    let start: String = start.filter(|&c| !wax::unseen(c)).collect();
     let words: Vec<&str> = start.split_whitespace().collect();
     let mut out = words.join(" ");
     if let Some((end, _)) = out.char_indices().nth(most) {

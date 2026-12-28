@@ -70,13 +70,13 @@ public final class WaxStore: Sendable {
         return reply.id
     }
 
-    /// Erases memories and every older version of them, for good.
+    /// Erases memories and every version of them, for good.
     @discardableResult
     public func forget(_ ids: Memory.ID...) async throws -> Forgotten {
         try await forget(ids)
     }
 
-    /// Erases memories and every older version of them, for good.
+    /// Erases memories and every version of them, for good.
     @discardableResult
     public func forget(_ ids: [Memory.ID]) async throws -> Forgotten {
         try await call(Forget(ids: ids))

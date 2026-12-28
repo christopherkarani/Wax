@@ -326,7 +326,7 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
         case notAStore = "not_a_store"
         /// A newer version of Wax made the store.
         case newer
-        /// Another program is using the store with another model.
+        /// The store is not the one that was opened any more. Open it again.
         case changed
         case model
         case notFound = "not_found"

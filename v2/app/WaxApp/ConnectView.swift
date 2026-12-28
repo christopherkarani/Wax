@@ -12,6 +12,7 @@ struct ConnectView: View {
     @State private var isAsking = false
 
     private static let everything = "*"
+    private let remove = "claude mcp remove --scope user wax"
 
     /// What came back when an agent asked.
     private struct Seen {
@@ -26,8 +27,13 @@ struct ConnectView: View {
                 if let command = Agent.command?.path(percentEncoded: false) {
                     part("Claude Code") {
                         Text("Run this once in Terminal. Every session you start after that can look things up in this store, and save to it.")
-                        Copyable("claude mcp add --scope user wax -- \(server(command).map(quoted).joined(separator: " "))")
-                        Text("If you move the app, run it again. This takes it away: `claude mcp remove --scope user wax`")
+                        if command.contains("/AppTranslocation/") {
+                            Text("First move Wax to your Applications folder and open it there. Where it is now, it is gone after you quit it.")
+                                .foregroundStyle(.orange)
+                        }
+                        // Claude Code does not replace a server that it knows already.
+                        Copyable("\(remove) 2>/dev/null; claude mcp add --scope user wax -- \(server(command).map(quoted).joined(separator: " "))")
+                        Text("If you move the app, run it again. This takes it away: `\(remove)`")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     part("What an agent sees") {

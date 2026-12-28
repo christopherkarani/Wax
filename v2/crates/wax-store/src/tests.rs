@@ -153,8 +153,8 @@ fn saving_correcting_and_forgetting() {
     same_as_log(&s, "called");
     assert_eq!(s.spaces().unwrap(), [("".into(), 1), ("home".into(), 1)]);
 
-    let gone = s.forget(&[again, new]).unwrap();
-    assert_eq!((gone.ids, gone.complete), (vec![again, new, ids[0]], true));
+    let gone = s.forget(&[new, again]).unwrap();
+    assert_eq!((gone.ids, gone.complete), (vec![again, new, ids[0]], true), "every version goes");
     assert!(s.forget(&[again]).unwrap().ids.is_empty(), "forgetting twice is fine");
     let never = "00000000-0000-7000-8000-000000000000".parse().unwrap();
     assert!(matches!(s.forget(&[ids[1], never]), Err(Error::NotFound(_))));
@@ -624,4 +624,29 @@ fn calendar() {
     {
         assert!(matches!(s.day(wrong), Err(Error::Invalid(_))), "{wrong}");
     }
+}
+
+#[test]
+fn a_store_that_was_replaced_is_not_written_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a.wax");
+    let s = Store::open(&folder, CODES).unwrap();
+    let id = s.save(&[said("one")]).unwrap().ids[0];
+    // Windows does not let anyone take away a file that is open.
+    if std::fs::rename(&folder, dir.path().join("b.wax")).is_err() {
+        return;
+    }
+    let changed = |s: &Store| {
+        assert!(matches!(s.save(&[said("two")]), Err(Error::Changed)));
+        assert!(matches!(s.correct(id, "two", Who::User), Err(Error::Changed)));
+        assert!(matches!(s.forget(&[id]), Err(Error::Changed)));
+        assert!(matches!(s.view(), Err(Error::Changed)));
+    };
+    changed(&s);
+    let new = Store::open(&folder, CODES).unwrap();
+    changed(&s);
+    new.save(&[said("three")]).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::rename(dir.path().join("b.wax"), &folder).unwrap();
+    s.save(&[said("two")]).unwrap();
 }

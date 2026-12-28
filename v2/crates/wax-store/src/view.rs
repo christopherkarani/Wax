@@ -94,6 +94,7 @@ pub(crate) fn open_segment(path: &Path) -> Result<std::result::Result<Segment, D
 impl Store {
     /// The index as it is now, with everything the model has read, by any process.
     pub fn view(&self) -> Result<Arc<View>> {
+        self.same_file()?;
         // What cannot be used is taken out, and its entries are read again.
         for _ in 0..100 {
             match self.look()? {

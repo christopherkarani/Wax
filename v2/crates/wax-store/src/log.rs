@@ -221,7 +221,7 @@ pub struct Saved {
 /// What forgetting did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Forgotten {
-    /// What was erased: what was asked for, and the older versions it had replaced.
+    /// What was erased: every version of what was asked for, the newest first.
     pub ids: Vec<Id>,
     /// Whether every copy that Wax had made of the text is gone too. If not, another program was
     /// using the store, and it happens later by itself.
@@ -300,8 +300,8 @@ fn now() -> i64 {
 }
 
 /// Makes the tables in a new file, or checks that an old one is ours. Returns the origin of what is
-/// saved from here.
-pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<i64> {
+/// saved from here, and what tells this file from others.
+pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<(i64, String)> {
     let ours = |c: &Connection| -> Result<bool> {
         let number = |name: &str| c.pragma_query_value(None, name, |r| r.get::<_, i32>(0));
         let tables: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
@@ -336,12 +336,12 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<i64> {
     let origin = match known {
         Some(o) => o,
         None => {
-            t.execute("INSERT INTO origin (id, file) VALUES (?, ?)", params![Id::new(now()), file])?;
+            t.execute("INSERT INTO origin (id, file) VALUES (?, ?)", params![Id::new(now()), &file])?;
             t.last_insert_rowid()
         }
     };
     t.commit()?;
-    Ok(origin)
+    Ok((origin, file))
 }
 
 /// Something that stays the same while a file is written or renamed, but differs for a copy.
@@ -398,9 +398,18 @@ fn sound(text: &str) -> Result<()> {
 }
 
 impl Store {
+    /// What is written to a file that was deleted is lost, and nothing else would say so.
+    pub(crate) fn same_file(&self) -> Result<()> {
+        match this_file(&self.folder.join("log.db")) {
+            Ok(f) if f == self.this => Ok(()),
+            _ => Err(Error::Changed),
+        }
+    }
+
     /// Adds to the log, all or nothing. Once this returns, it is on disk.
     pub fn save(&self, all: &[New]) -> Result<Saved> {
         all.iter().try_for_each(|n| sound(&n.text))?;
+        self.same_file()?;
         let mut c = self.writer();
         let t = c.transaction_with_behavior(Immediate)?;
         let now = now();
@@ -439,6 +448,7 @@ impl Store {
     /// Replaces the text of a memory. The old one stays in the log, but is no longer found.
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
         sound(text)?;
+        self.same_file()?;
         let mut c = self.writer();
         let t = c.transaction_with_behavior(Immediate)?;
         let find = "SELECT seq, space, thread, meta FROM log JOIN shelf USING (shelf)
@@ -463,15 +473,22 @@ impl Store {
         Ok(new_id)
     }
 
-    /// Erases memories, and every older version of them, for good. All or nothing.
+    /// Erases memories, and every version of them, for good. All or nothing.
     pub fn forget(&self, ids: &[Id]) -> Result<Forgotten> {
+        self.same_file()?;
         let mut erased = Vec::new();
         {
             let mut c = self.writer();
             let t = c.transaction_with_behavior(Immediate)?;
             let now = now();
             for &id in ids {
-                let mut next = Some(id);
+                // Another program may have corrected it just now, so begin with the newest version.
+                let newer = "SELECT id FROM log WHERE target = ? AND kind = 1 AND text IS NOT NULL";
+                let mut last = id;
+                while let Some(n) = t.prepare_cached(newer)?.query_row([last], |r| r.get(0)).optional()? {
+                    last = n;
+                }
+                let mut next = Some(last);
                 while let Some(id) = next {
                     let find = "SELECT seq, shelf, kind, target FROM log WHERE id = ? AND text IS NOT NULL";
                     let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
@@ -634,18 +651,27 @@ impl Store {
     pub fn day(&self, day: &str) -> Result<Range<i64>> {
         let b = day.as_bytes();
         let numbers = [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| b.get(i).is_some_and(u8::is_ascii_digit));
-        let found = if numbers && b.len() == 10 && b[4] == b'-' && b[7] == b'-' {
-            // SQLite lets a 30th of February through as the 1st or 2nd of March.
-            let r = self.reader();
-            let mut q = r.db.prepare_cached(
-                "SELECT strftime('%s', ?1, 'utc') * 1000, strftime('%s', ?1, '+1 day', 'utc') * 1000
-                 WHERE date(?1, '+0 days') = ?1",
-            )?;
-            q.query_row([day], |r| Ok(r.get(0)?..r.get(1)?)).optional()?
-        } else {
-            None
-        };
-        found.ok_or(Error::Invalid("a day has to be written like 2026-12-28"))
+        let r = self.reader();
+        // SQLite lets a 30th of February through as the 1st or 2nd of March.
+        let next: Option<String> =
+            r.db.query_row(
+                "SELECT date(?1, '+1 day') WHERE ?2 AND date(?1, '+0 days') = ?1",
+                params![day, numbers && b.len() == 10],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let next = next.ok_or(Error::Invalid("a day has to be written like 2026-12-28"))?;
+        // Where clocks change at midnight, SQLite can be off, so look for the first quarter of an
+        // hour that is on that day.
+        let mut start = r.db.prepare_cached(
+            "WITH RECURSIVE at(t) AS (SELECT strftime('%s', ?1, 'utc') - 10800 UNION ALL SELECT t + 900 FROM at LIMIT 25)
+             SELECT min(t) * 1000 FROM at WHERE date(t, 'unixepoch', 'localtime') = ?1",
+        )?;
+        let mut start = |day: &str| start.query_row([day], |r| r.get::<_, Option<i64>>(0));
+        // Samoa went from the 29th to the 31st of December 2011.
+        let first = start(day)?.ok_or(Error::Invalid("there was no such day here"))?;
+        Ok(first..start(&next)?.unwrap_or(first + 86_400_000))
     }
 
     /// The spaces in use and how many memories each holds, the largest first.
@@ -659,6 +685,7 @@ impl Store {
     }
 
     pub fn stats(&self) -> Result<Stats> {
+        self.same_file()?;
         let r = self.reader();
         let s = r.db.query_row(
             "SELECT (SELECT ifnull(sum(current), 0) FROM shelf),

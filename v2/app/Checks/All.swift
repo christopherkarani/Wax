@@ -91,7 +91,7 @@ extension Check {
         let paint = try await boat.call("recall", ["question": "What does the boat need?"])
         await bench.expect(paint.contains("[m1] User: The boat needs new paint"), "It finds what this program saved.")
         let saved = try await boat.call("remember", ["text": "The paint for the boat is called Atlantic Blue."])
-        await bench.expect(saved == "Saved as m2.", "It saves something of its own.")
+        await bench.expect(saved == "Saved as m2 in boat.", "It saves something of its own.")
         let hit = try await wax.recall("colour of the paint", limit: 1).hits.first?.memory
         await bench.expect(
             hit?.text?.contains("Atlantic Blue") == true && hit?.who == .agent && hit?.space == "boat",
@@ -103,12 +103,14 @@ extension Check {
         let everywhere = try await house.call("recall", question.merging(["project": "*"]) { $1 })
         await bench.expect(everywhere.contains("[m2] Agent: The paint"), "It does when it looks in all projects.")
 
-        _ = try await house.call("correct", ["memory": "m2", "text": "The paint for the boat is called Arctic White."])
+        let white = "The paint for the boat is called Arctic White."
+        let slip = try? await house.call("correct", ["memory": "m1", "words": "called Atlantic Blue", "text": white])
+        _ = try await house.call("correct", ["memory": "m2", "words": "called Atlantic Blue", "text": white])
         let new = try await boat.call("recall", question)
         await bench.expect(new.contains("Arctic White") && !new.contains("Atlantic"), "What one corrects, the other sees.")
         let wrong = try? await boat.call("forget", ["memory": "m1", "words": "called Arctic White"])
         let kept = try await wax.stats().current
-        await bench.expect(wrong == nil && kept == 2, "It cannot erase the wrong memory by a slip in the number.")
+        await bench.expect(slip == nil && wrong == nil && kept == 2, "It cannot change or erase the wrong memory by a slip in the number.")
         _ = try await boat.call("forget", ["memory": "m3", "words": "called Arctic White"])
         let left = try await wax.stats().current
         await bench.expect(left == 1, "It erases the right one, and what it said before.")

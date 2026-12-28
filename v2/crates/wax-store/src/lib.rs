@@ -36,7 +36,8 @@ pub enum Error {
     NotAStore(PathBuf),
     /// A later version of Wax made the store.
     Newer,
-    /// Since this store was opened, another version of Wax has made its index again.
+    /// The store is not the one that was opened any more: it was deleted or replaced, or another
+    /// version of Wax has made its index again.
     Changed,
     /// No such memory, or it has already been replaced or forgotten.
     NotFound(Id),
@@ -52,7 +53,7 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "the store could not be read or written: {e}"),
             Self::NotAStore(p) => write!(f, "{} is not a Wax store", p.display()),
             Self::Newer => write!(f, "a newer version of Wax made this store; update Wax to open it"),
-            Self::Changed => write!(f, "another version of Wax is using this store; open it again"),
+            Self::Changed => write!(f, "this store was replaced since it was opened; open it again"),
             Self::NotFound(id) => {
                 write!(f, "there is no memory {id}, or it was already replaced or forgotten")
             }
@@ -88,6 +89,8 @@ pub struct Codes {
 pub struct Store {
     folder: PathBuf,
     codes: Codes,
+    /// Tells the file that is open from another one in the same place.
+    this: String,
     /// Which origin the entries saved here have.
     origin: i64,
     writer: Mutex<Connection>,
@@ -117,10 +120,10 @@ impl Store {
             }
         }
         let prepared = connect(&file).and_then(|mut c| {
-            let origin = log::prepare(&mut c, folder)?;
-            Ok((c, origin))
+            let (origin, this) = log::prepare(&mut c, folder)?;
+            Ok((c, origin, this))
         });
-        let (writer, origin) = prepared.map_err(|e| match e {
+        let (writer, origin, this) = prepared.map_err(|e| match e {
             Error::Sqlite(e) if e.sqlite_error_code() == Some(NotADatabase) => not_a_store(),
             e => e,
         })?;
@@ -128,6 +131,7 @@ impl Store {
         let store = Self {
             folder: folder.into(),
             codes,
+            this,
             origin,
             writer: Mutex::new(writer),
             reader: Mutex::new(view::Reader::new(connect(&file)?)),

@@ -21,7 +21,7 @@ pub mod json;
 pub mod reader;
 mod recall;
 
-pub use brief::{Brief, Room, Source};
+pub use brief::{Brief, Room, Source, unseen};
 pub use engine::Wax;
 pub use import::{Imported, project};
 pub use reader::Reader;

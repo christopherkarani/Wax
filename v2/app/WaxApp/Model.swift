@@ -62,7 +62,19 @@ final class Model {
     }
 
     private func look() async {
-        guard let wax, let now = try? await wax.stats(), now != stats else { return }
+        guard let wax else { return }
+        let now: Stats
+        do {
+            now = try await wax.stats()
+        } catch let error as WaxError where error.kind == .changed {
+            // Somebody deleted the store or put another one in its place, so show that one.
+            self.wax = (try? await WaxStore.open(at: folder)) ?? wax
+            stats = nil
+            return
+        } catch {
+            return
+        }
+        guard now != stats else { return }
         stats = now
         spaces = (try? await wax.spaces()) ?? spaces
         changes += 1

@@ -144,16 +144,27 @@ pub fn project(folder: &str) -> Option<String> {
     // The user's own folder may be a repository too, but not one that everything is about.
     for f in whole.ancestors().take_while(|&f| Some(f) != home.as_deref()) {
         let git = f.join(".git");
-        if git.is_dir() {
-            return name(f.to_str()?);
-        }
-        // In a second copy this is a file, which says where the repository is.
-        if let Ok(text) = std::fs::read_to_string(&git) {
-            let of = text.trim().strip_prefix("gitdir: ").and_then(|g| g.split_once("/.git/worktrees/"));
-            return name(of.map_or(f.to_str()?, |x| x.0));
+        if git.exists() {
+            return worktree_of(f, &git).or_else(|| name(f.to_str()?));
         }
     }
     name(folder)
+}
+
+/// The name of the repository that `folder` is a further worktree of, if it is one. `git` is then a
+/// file that says where Git keeps what belongs to this worktree, and a file there says where it
+/// keeps the rest.
+fn worktree_of(folder: &Path, git: &Path) -> Option<String> {
+    let own = std::fs::read_to_string(git).ok()?;
+    let own = folder.join(own.trim().strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(own.join("commondir")).ok()?;
+    let common = own.join(common.trim()).canonicalize().ok()?;
+    let name = common.file_name()?.to_str()?;
+    // Either inside the first worktree, or by itself, and then often called `wax.git`.
+    match name.strip_suffix(".git").unwrap_or(name) {
+        "" | ".bare" => Some(common.parent()?.file_name()?.to_str()?.to_owned()),
+        name => Some(name.to_owned()),
+    }
 }
 
 /// Where a conversation takes place.
@@ -296,18 +307,31 @@ mod tests {
         assert_eq!(named(home.to_str().unwrap()), None);
 
         let dir = tempfile::tempdir().unwrap();
-        let (main, copy) = (dir.path().join("main"), dir.path().join("copy"));
-        std::fs::create_dir_all(main.join("a/b")).unwrap();
-        std::fs::create_dir_all(copy.join("a")).unwrap();
-        assert_eq!(named(main.join("a/b").to_str().unwrap()).as_deref(), Some("b"));
-        std::fs::create_dir(main.join(".git")).unwrap();
-        assert_eq!(named(main.join("a/b").to_str().unwrap()).as_deref(), Some("main"));
-        let git = main.to_str().unwrap().replace('\\', "/");
-        std::fs::write(copy.join(".git"), format!("gitdir: {git}/.git/worktrees/copy\n")).unwrap();
-        assert_eq!(named(copy.join("a").to_str().unwrap()).as_deref(), Some("main"));
-        // Part of a larger repository, but one by itself.
-        std::fs::write(copy.join(".git"), "gitdir: ../.git/modules/copy\n").unwrap();
-        assert_eq!(named(copy.join("a").to_str().unwrap()).as_deref(), Some("copy"));
+        let dir = dir.path();
+        let named = |f: &str| project(dir.join(f).to_str().unwrap()).unwrap();
+        for f in ["main/a/b", "copy/a", "bare/feature", "main/inside", "main/part/a"] {
+            std::fs::create_dir_all(dir.join(f)).unwrap();
+        }
+        assert_eq!(named("main/a/b"), "b");
+        // What Git itself writes.
+        let worktree = |folder: &str, git: &str, at: &str| {
+            let own = dir.join(git).join("worktrees/x");
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("commondir"), "../..\n").unwrap();
+            std::fs::write(dir.join(folder).join(".git"), format!("gitdir: {at}\n")).unwrap();
+        };
+        let whole = |git: &str| dir.join(git).join("worktrees/x").display().to_string();
+        worktree("copy", "main/.git", &whole("main/.git"));
+        assert_eq!((named("main/a/b"), named("copy/a")), ("main".into(), "main".into()));
+        worktree("main/inside", "main/.git", "../.git/worktrees/x");
+        assert_eq!(named("main/inside"), "main");
+        worktree("bare/feature", "bare/.bare", "../.bare/worktrees/x");
+        assert_eq!(named("bare/feature"), "bare");
+        worktree("copy", "boat.git", &whole("boat.git"));
+        assert_eq!(named("copy/a"), "boat");
+        // A repository inside another one is by itself.
+        std::fs::write(dir.join("main/part/.git"), "gitdir: ../.git/modules/part\n").unwrap();
+        assert_eq!(named("main/part/a"), "part");
     }
 
     #[test]

@@ -2,9 +2,9 @@
 # Builds build/Wax.app for this Mac. Needs Xcode and Rust.
 set -eu
 cd "$(dirname "$0")"
-export MACOSX_DEPLOYMENT_TARGET=15.0
 
-cargo build --release --quiet --manifest-path ../Cargo.toml -p wax-ffi -p wax-cli
+# What the Swift package asks for. The app itself needs a later one.
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --quiet --manifest-path ../Cargo.toml -p wax-ffi -p wax-cli
 # Swift does not notice when only the Rust part has changed.
 rm -f .build/release/WaxApp .build/release/wax-check
 swift build -c release

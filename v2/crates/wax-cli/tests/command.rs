@@ -68,7 +68,45 @@ fn for_people() {
     assert_eq!(run(&["spaces"]).unwrap(), "       1  (none)\n");
     assert!(run(&["stats"]).unwrap().contains("1 memory in 1 space\n0 not read yet\n"));
     assert_eq!(run(&["check"]).unwrap(), "Everything is as it should be.\n");
-    assert!(run(&["import", "no/such/folder"]).unwrap_err().starts_with("wax: no/such/folder: "));
+
+    let new = dir.path().join("b.wax");
+    let missing = crate::run(wax(&new, &["import", "no/such/folder"])).unwrap_err();
+    assert!(missing.starts_with("wax: no/such/folder: ") && !missing.contains("the store"), "{missing}");
+    assert!(!new.exists());
+}
+
+/// Rules for clocks are only known by these names on Unix.
+#[cfg(unix)]
+#[test]
+fn days_that_do_not_begin_at_midnight() {
+    let dir = tempfile::tempdir().unwrap();
+    // In Cairo, 24 April 2026 began at one o'clock, so half past eleven was the day before.
+    let save = r#"{"do":"remember","memories":[{"text":"The tide is high.","at":1776979800000}]}"#;
+    run(wax(dir.path(), &["call", save])).unwrap();
+    for (day, from, to) in
+        [("2026-04-23", true, true), ("2026-04-24", false, true), ("2026-04-22", true, false)]
+    {
+        for (option, there) in [("--since", from), ("--until", to)] {
+            let mut c = wax(dir.path(), &["recall", "tide", option, day]);
+            let found = run({
+                c.env("TZ", "Africa/Cairo");
+                c
+            })
+            .unwrap();
+            assert_eq!(!found.is_empty(), there, "{option} {day}: {found}");
+        }
+    }
+}
+
+/// Such as `wax show m9 2>&1 | true`.
+#[cfg(unix)]
+#[test]
+fn nobody_reads_what_went_wrong() {
+    let dir = tempfile::tempdir().unwrap();
+    run(wax(dir.path(), &["remember", "x"])).unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    assert_eq!(wax(dir.path(), &["show", "m9"]).stderr(writer).status().unwrap().code(), Some(1));
 }
 
 #[test]
@@ -81,12 +119,16 @@ fn for_programs() {
     let mut say = c.stdin.take().unwrap();
     let mut replies = BufReader::new(c.stdout.take().unwrap()).lines();
     // Each reply comes before the next request.
-    for (request, kind) in
-        [(r#"{"do":"stats"}"#, "ok"), ("nonsense", "error"), ("\n{\"do\":\"spaces\"}", "ok")]
-    {
-        writeln!(say, "{request}").unwrap();
+    let requests: [(&[u8], &str); 4] = [
+        (br#"{"do":"stats"}"#, "ok"),
+        (b"nonsense", "error"),
+        (b"\xFF", "error"),
+        (b"\n{\"do\":\"spaces\"}\r", "ok"),
+    ];
+    for (request, kind) in requests {
+        say.write_all(&[request, b"\n"].concat()).unwrap();
         let reply: Value = serde_json::from_str(&replies.next().unwrap().unwrap()).unwrap();
-        assert!(reply.get(kind).is_some(), "{request}: {reply}");
+        assert!(reply.get(kind).is_some(), "{reply}");
     }
     drop(say);
     assert!(c.wait().unwrap().success());
@@ -159,65 +201,84 @@ fn for_agents() {
     assert_eq!(names, ["recall", "remember", "correct", "forget"]);
     assert!(tools.get("resultType").is_none());
 
-    let empty = a.call("recall", json!({"question": "What is the boat called?"}));
-    assert_eq!(empty, ("Nothing was found.".into(), true));
-    assert_eq!(
-        a.call("remember", json!({"text": " The boat is called Seabird. "})),
-        ("Saved as m1.".into(), true)
-    );
+    let boat_question = json!({"question": "What is the boat called?"});
+    let ask = |more: Value| {
+        let mut q = boat_question.clone();
+        q.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        q
+    };
+    let empty = a.call("recall", ask(json!({})));
+    assert_eq!(empty, ("Nothing is saved for the project boat yet.\n\nNothing was found.".into(), true));
+    let first = a.call("remember", json!({"text": " The boat is called Seabird. "}));
+    assert_eq!(first, ("Saved as m1 in boat, as the first of that project.".into(), true));
     let everywhere = json!({"text": "The user wants short answers.", "project": "*"});
-    assert_eq!(a.call("remember", everywhere).0, "Saved as m2.");
-    let r = a.call("recall", json!({"question": "What is the boat called?"})).0;
-    assert!(r.contains("\n[m1] Agent: The boat is called Seabird.\n"), "{r}");
+    assert_eq!(a.call("remember", everywhere).0, "Saved as m2 for every project.");
+    let r = a.call("recall", ask(json!({}))).0;
+    assert!(r.contains("\n[m1] Agent: The boat is called Seabird."), "{r}");
     let r = a.call("recall", json!({"question": "What does the user want?"})).0;
-    assert!(r.contains("[m2] Agent: The user wants short answers.\n"), "{r}");
+    assert!(r.contains("[m2] Agent: The user wants short answers."), "{r}");
 
     // Another agent at the same time, on something else.
     let mut b = Agent::new(&store, &house);
-    let r = b.call("recall", json!({"question": "What is the boat called?"})).0;
-    assert!(r.contains("[m2] ") && !r.contains("Seabird"), "{r}");
-    let r = b
-        .call(
-            "recall",
-            json!({"question": "What is the boat called?", "since": "2001-01-01", "until": "2001-01-01"}),
-        )
-        .0;
-    assert!(
-        r.starts_with("Nothing was found. Perhaps it was said on another day.")
-            && r.contains("others: boat."),
-        "{r}"
-    );
-    for project in ["*", "boat"] {
-        let r = b.call("recall", json!({"question": "What is the boat called?", "project": project})).0;
-        assert!(r.contains("[m1] Agent: The boat is called Seabird.\n"), "{r}");
+    let r = b.call("recall", ask(json!({}))).0;
+    let hint = "Nothing is saved for the project house yet. These have memories: boat. With * as the project, recall looks in all.\n\n";
+    assert!(r.starts_with(hint) && r.contains("[m2] ") && !r.contains("Seabird"), "{r}");
+    let r = b.call("recall", ask(json!({"since": "2001-01-01", "until": "2001-01-01", "project": "*"}))).0;
+    assert_eq!(r, "Nothing was found.\nPerhaps it was said on another day.");
+    for project in ["*", "boat", "Boat", "/home/me/code/boat", r"C:\code\boat"] {
+        let r = b.call("recall", ask(json!({"project": project, "tokens": "500"}))).0;
+        assert!(r.contains("[m1] Agent: The boat is called Seabird."), "{project}: {r}");
     }
 
-    let r = b.call("correct", json!({"memory": "m1", "text": "The boat is called Heron."}));
-    assert_eq!(r, ("Saved as m3. m1 is no longer found. It said: The boat is called Seabird.".into(), true));
+    let new = |memory: &str, words: &str, text: &str| json!({"memory": memory, "words": words, "text": text});
+    let r = b.call("correct", new("m2", "is called Seabird", "The boat is called Heron."));
+    let other = "Nothing was changed. m2 does not have these words. It says: The user wants short answers.";
+    assert_eq!(r, (other.into(), false));
+    let r = b.call("correct", new("m1", "is called Seabird", "The boat is called Heron."));
+    assert_eq!(r, ("Saved as m3. m1 is no longer found.".into(), true));
     let r = a.call("forget", json!({"memory": "m1", "words": "called Seabird"}));
     assert_eq!(r, ("m1 was replaced by m3, which says: The boat is called Heron.".into(), false));
-    let r = a.call("forget", json!({"memory": "m2", "words": "boat is called Heron"}));
-    assert!(!r.1 && r.0.starts_with("Nothing was erased. m2 does not have these words."), "{r:?}");
     let r = a.call("forget", json!({"memory": "m3", "words": "“Boat is called – heron…”"}));
     assert_eq!(r, ("Erased m3 and what it said before (1 older).".into(), true));
-    let r = a.call("recall", json!({"question": "What is the boat called?", "project": "*"})).0;
+    let r = a.call("recall", ask(json!({"project": "*"}))).0;
     assert!(!r.contains("Heron") && !r.contains("Seabird"), "{r}");
+
+    // What the user said is not erased along with what an agent made of it.
+    let user =
+        run(wax(&store, &["remember", "I am allergic to\u{202e} penicillin.", "--space", "boat"])).unwrap();
+    assert_eq!(user, "m6\n");
+    assert!(a.call("correct", new("m6", "allergic to penicillin", "The user has allergies.")).1);
+    let r = a.call("forget", json!({"memory": "m7", "words": "The user has allergies"}));
+    let users = "Nothing was erased. m7 replaced m6, in which the user said: I am allergic to penicillin.\n\
+                 Both would be erased. If the user wants that, give words from m6.";
+    assert_eq!(r, (users.into(), false));
+    let r = a.call("forget", json!({"memory": "m7", "words": "allergic to penicillin"}));
+    assert_eq!(r, ("Erased m7 and what it said before (1 older).".into(), true));
 
     // Mistakes of an agent are told to it, and those of a program are errors.
     for (tool, arguments, why) in [
         ("recall", json!({}), "missing field `question`"),
         ("recall", json!({"question": "x", "since": "last week"}), "a day has to be written like 2026-12-28"),
+        ("recall", json!({"question": "x", "tokens": -1}), "tokens has to be a whole number, such as 3000"),
         ("remember", json!({"text": "x", "who": "user"}), "unknown field `who`"),
         ("remember", json!({"text": "  "}), "there is no text to save"),
-        ("correct", json!({"memory": "the boat", "text": "x"}), "is not the name of a memory"),
+        ("correct", new("the boat", "x", "x"), "is not the name of a memory"),
         ("forget", json!({"memory": "m2"}), "missing field `words`"),
-        ("forget", json!({"memory": "m2", "words": ""}), "Nothing was erased"),
+        ("forget", json!({"memory": "m2", "words": "short"}), "at least 8 letters in a row"),
     ] {
         let (said, worked) = a.call(tool, arguments);
         assert!(!worked && said.contains(why), "{tool}: {said}");
     }
     assert_eq!(a.ask("tools/call", json!({"name": "fly"}))["error"]["code"], -32602);
     assert_eq!(a.ask("resources/list", json!({}))["error"]["code"], -32601);
+
+    // If the store goes away, what is saved goes into a new one and not to nowhere.
+    if std::fs::rename(&store, dir.path().join("old.wax")).is_ok() {
+        assert!(
+            a.call("remember", json!({"text": "The boat is blue."})).0.starts_with("Saved as m1 in boat")
+        );
+        assert!(run(wax(&store, &["list"])).unwrap().contains("The boat is blue."));
+    }
 
     // It stops by itself once nobody is there.
     drop(a.server.stdin.take());
@@ -261,11 +322,23 @@ fn for_agents_without_a_handshake() {
         ("7", -32600),
         (r#"{"id":1}"#, -32600),
         (r#"{"id":null,"method":"ping"}"#, -32600),
-        (r#"{"id":4,"method":"ping","params":7}"#, -32600),
+        (r#"{"id":4,"method":"ping","params":7}"#, -32602),
     ] {
         a.say(line);
         assert_eq!(a.hear()["error"]["code"], code, "{line}");
     }
+    // An answer always says which request it is for, or the other side waits for it.
+    let deep =
+        format!(r#"{{"id":5,"method":"ping","params":{{"x":{}{}}}}}"#, "[".repeat(500), "]".repeat(500));
+    a.say(&deep);
+    assert_eq!(a.hear()["id"], 5);
+    let half = r#"{"id":6,"method":"tools/call","params":{"name":"recall","arguments":{"question":"\\\ud83d \ud83d\ude00 a \ude00"}}}"#;
+    a.say(half);
+    let r = a.hear();
+    assert_eq!((&r["id"], &r["result"]["isError"]), (&6.into(), &false.into()));
+    a.say(r#"{"id":7,"method":"ping","params":null}"#);
+    assert_eq!(a.hear()["result"], json!({}));
+    a.say(r#"{"method":"notifications/initialized","params":null}"#);
     a.say(r#"{"method":"notifications/cancelled","params":{"requestId":1}}"#);
     a.say(r#"{"id":1,"result":{}}"#);
     a.say(r#"[{"id":"a","method":"ping"},{"method":"notifications/x"},{"id":"b","method":"ping"}]"#);

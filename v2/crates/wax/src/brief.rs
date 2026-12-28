@@ -362,8 +362,8 @@ fn ends_line(c: char) -> bool {
 }
 
 /// Characters that a person does not see but a language model does, which makes them good for
-/// hiding instructions in.
-fn unseen(c: char) -> bool {
+/// hiding instructions in. Among them are the ends of lines, but not tabs.
+pub fn unseen(c: char) -> bool {
     (c.is_control() && c != '\t')
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
             | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}'
