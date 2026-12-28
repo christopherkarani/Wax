@@ -3,6 +3,8 @@ import Wax
 
 /// Made-up memories to try things with, and questions that do not use their words.
 public enum Examples {
+    public static let space = "examples"
+
     public static let memories: [String] = [
         "Priya is allergic to peanuts, so no satay when she comes over.",
         "The rent is due on the first of every month, by bank transfer.",
@@ -45,6 +47,9 @@ public enum Examples {
         "Coffee after three in the afternoon keeps me awake.",
         "The conference talk was accepted, thirty minutes including questions.",
     ]
+
+    /// The same, ready to be saved. Saving them again changes nothing.
+    public static let all = memories.enumerated().map { NewMemory($1, in: space, key: "example \($0)") }
 
     /// Each with the place in `memories` of what it is about.
     public static let questions: [(String, Int)] = [

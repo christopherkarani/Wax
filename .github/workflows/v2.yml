@@ -1,0 +1,60 @@
+name: Wax 2
+
+on:
+  push:
+    paths: ["v2/**", ".github/workflows/v2.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: v2
+
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-26, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+
+  app:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: app/build.sh
+      - run: swift test
+      - run: app/build/Wax.app/Contents/MacOS/wax-check
+      - name: Take pictures of the app
+        run: |
+          store=$RUNNER_TEMP/pictures.wax
+          mkdir -p pictures
+          picture() {
+            open -n app/build/Wax.app --args -store "$store" -ApplePersistenceIgnoreState YES "${@:2}"
+            sleep 6
+            screencapture -x "pictures/$1.png"
+            osascript -e 'quit app "Wax"' || pkill -x Wax
+            sleep 1
+          }
+          picture empty -section recall
+          app/build/Wax.app/Contents/MacOS/wax-check examples "$store"
+          picture recall -section recall -question "when do I have to pay for the flat?"
+          picture memories -section memories
+          picture checks -section checks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: v2/pictures
