@@ -29,18 +29,22 @@ target/release/wax remember "The deploy key is in the blue vault."
 target/release/wax recall "where is the key for deploying?"
 ```
 
-To give Claude Code the same memory:
+To give Claude Code or Codex the same memory:
 
 ```sh
 target/release/wax connect claude-code
+target/release/wax connect codex
 ```
 
-From then on, Claude Code saves every conversation by itself and begins each new one with how the
-last ones about the same project ended. Its agent gets four tools: recall, remember, correct and
-forget. This adds hooks to `~/.claude/settings.json` and a server called `wax`, and
-`wax disconnect claude-code` takes them away again. What looks like a password or a key is left out,
-and so is anything between `<private>` and `</private>`. Runs of `claude -p` are not saved, and
-neither is what was said before you connected it, which `wax import claude-code` brings in.
+From then on, they save every conversation by themselves and begin each new one with how the last ones
+about the same project ended, whichever of the two those were with. The agent gets four tools: recall,
+remember, correct and forget. This adds hooks to `~/.claude/settings.json` or `~/.codex/hooks.json`
+and a server called `wax`, and `wax disconnect` takes them away again. Codex asks you once whether it
+may run the hooks, when you next start it. It has to be version 0.148 or later.
+
+What looks like a password or a key is left out, and so is anything between `<private>` and
+`</private>`. Runs of `claude -p` and `codex exec` are not saved. Neither is what was said before you
+connected them, which `wax import claude-code` and `wax import codex` bring in.
 
 If you used Wax 1, `wax import wax-1` brings in what it remembers, from any of its versions. What you
 had it forget or correct stays behind, and its stores are not changed. You can do it again at any time:

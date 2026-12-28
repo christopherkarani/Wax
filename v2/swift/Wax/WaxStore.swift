@@ -148,7 +148,14 @@ public final class WaxStore: Sendable {
     /// again adds only what is new.
     @discardableResult
     public func importClaudeCode(from folder: URL) async throws -> Imported {
-        try await call(Import(folder: folder.path(percentEncoded: false)))
+        try await call(Import(do: "import_claude_code", folder: folder.path(percentEncoded: false)))
+    }
+
+    /// The same for Codex, which usually keeps its conversations in `~/.codex`. Those that a program
+    /// had with it are left out, and of all that it says for one question, this takes the last.
+    @discardableResult
+    public func importCodex(from folder: URL) async throws -> Imported {
+        try await call(Import(do: "import_codex", folder: folder.path(percentEncoded: false)))
     }
 
     /// Saves what Wax 1 remembers: in these files, or else in `~/.wax/memory.wax`. What was
@@ -300,7 +307,7 @@ private struct ForBrief: Encodable {
 }
 
 private struct Import: Encodable {
-    let `do` = "import_claude_code"
+    let `do`: String
     let folder: String
 }
 

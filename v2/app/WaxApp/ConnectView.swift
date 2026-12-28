@@ -10,10 +10,6 @@ struct ConnectView: View {
     @State private var project = everything
     @State private var seen: Seen?
     @State private var isAsking = false
-    @State private var claude: ClaudeCode.State?
-    @State private var problem: String?
-    @State private var isChanging = false
-    @State private var isReplacing = false
 
     private static let everything = "*"
 
@@ -28,12 +24,13 @@ struct ConnectView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 if let command = Command.url?.path(percentEncoded: false) {
-                    part("Claude Code") {
-                        if command.contains("/AppTranslocation/") {
-                            Text("First move Wax to your Applications folder and open it there. Where it is now, it is gone after you quit it.")
-                                .foregroundStyle(.orange)
-                        } else {
-                            claudeCode(command)
+                    if command.contains("/AppTranslocation/") {
+                        Text("First move Wax to your Applications folder and open it there. Where it is now, it is gone after you quit it.")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Once connected, an agent saves every conversation here by itself, and begins each new one with how the last ones about the same project ended, whichever agent they were with. It can look up more, save, correct and erase. Passwords and keys are left out, and so is anything you write between <private> and </private>.")
+                        ForEach(Setup.Kind.allCases, id: \.self) { kind in
+                            part(kind.name) { SetupView(kind: kind, wax: [command] + store) }
                         }
                     }
                     part("What an agent sees") {
@@ -54,82 +51,7 @@ struct ConnectView: View {
         }
         .navigationTitle("Connect")
         .task { if !question.isEmpty { await ask() } }
-        .task(id: model.folder) { await look() }
-        // Something else may have changed it in the meantime.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await look() }
-        }
     }
-
-    @ViewBuilder private func claudeCode(_ command: String) -> some View {
-        if claude?.isConnected == true {
-            Label("Connected. Conversations that begin from now on are saved in this store.", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-        }
-        if claude?.off == true {
-            Text("All hooks are turned off in the settings of Claude Code, so it cannot save anything. Take disableAllHooks out of them.")
-                .foregroundStyle(.orange)
-        } else if claude?.elsewhere == true {
-            Text("Claude Code is connected to another copy of Wax or to another store. Connect it to use this one instead.")
-                .foregroundStyle(.orange)
-        }
-        Text("Once connected, Claude Code saves every conversation here by itself, and begins each new one with how the last ones about the same project ended. Its agent can look up more, save, correct and erase. Passwords and keys are left out, and so is anything you write between <private> and </private>.")
-        if let other = claude?.other {
-            Text("Claude Code already has something else called wax. Connecting puts this in its place:")
-            Text(other).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        HStack(spacing: 12) {
-            if claude?.isConnected != true {
-                Button("Connect") {
-                    if claude?.other == nil { change { try await $0.connect() } } else { isReplacing = true }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(claude?.there != true)
-            }
-            if claude?.any == true {
-                Button("Disconnect") { change { try await $0.disconnect() } }
-            }
-            if isChanging { ProgressView().controlSize(.small) }
-            if claude?.there == false { Text("Claude Code is not on this Mac.").foregroundStyle(.secondary) }
-        }
-        .disabled(isChanging)
-        .confirmationDialog("Replace the other Wax in Claude Code?", isPresented: $isReplacing) {
-            Button("Replace") { change { try await $0.connect(replacing: true) } }
-        } message: {
-            Text("Its memories stay where they are, but Claude Code no longer uses them.")
-        }
-        if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
-        DisclosureGroup("The same in Terminal") {
-            VStack(alignment: .leading, spacing: 10) {
-                Copyable((([command] + store).map(quoted) + ["connect claude-code"]).joined(separator: " "))
-                Text("This adds four hooks to the settings of Claude Code, and a server called wax. With disconnect instead of connect, it takes them away again. If you move the app, connect again.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            .padding(.top, 6)
-        }
-    }
-
-    private func look() async {
-        let folder = model.folder
-        let (state, trouble): (ClaudeCode.State?, String?)
-        do { (state, trouble) = (try await setup.state(), nil) } catch { (state, trouble) = (nil, error.localizedDescription) }
-        // Perhaps another store was opened in the meantime.
-        guard folder == model.folder else { return }
-        claude = state
-        if !isChanging { problem = trouble }
-    }
-
-    private func change(_ change: @escaping (ClaudeCode) async throws -> Void) {
-        isChanging = true
-        problem = nil
-        Task {
-            do { try await change(setup) } catch { problem = error.localizedDescription }
-            await look()
-            isChanging = false
-        }
-    }
-
-    private var setup: ClaudeCode { ClaudeCode(store: model.folder == Model.usualFolder ? nil : model.folder) }
 
     /// How to tell the command which store this is, if it would not know.
     private var store: [String] {
@@ -186,13 +108,6 @@ struct ConnectView: View {
         }
     }
 
-    /// A word the way a shell wants it.
-    private func quoted(_ word: String) -> String {
-        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/._-"))
-        if word.unicodeScalars.allSatisfy(plain.contains) { return word }
-        return "'" + word.replacing("'", with: "'\\''") + "'"
-    }
-
     private func settings(_ server: [String]) -> String {
         struct Settings: Encodable {
             struct Server: Encodable {
@@ -205,6 +120,108 @@ struct ConnectView: View {
         encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]
         let settings = Settings(mcpServers: ["wax": .init(command: server[0], args: Array(server.dropFirst()))])
         return (try? encoder.encode(settings)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+}
+
+/// Whether an agent uses the store, and buttons to change that.
+private struct SetupView: View {
+    let kind: Setup.Kind
+    /// The words that start the command for the store.
+    let wax: [String]
+    @Environment(Model.self) private var model
+    @State private var state: Setup.State?
+    @State private var problem: String?
+    @State private var isChanging = false
+    @State private var isReplacing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if state?.isConnected == true, state?.asks != true {
+                Label("Connected. Conversations that begin from now on are saved in this store.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            }
+            if state?.off == true {
+                Text(kind == .codex
+                    ? "All hooks are turned off in the settings of Codex, so it cannot save anything. Take hooks = false out of them."
+                    : "All hooks are turned off in the settings of Claude Code, so it cannot save anything. Take disableAllHooks out of them.")
+                    .foregroundStyle(.orange)
+            } else if state?.elsewhere == true {
+                Text("\(kind.name) is connected to another copy of Wax or to another store. Connect it to use this one instead.")
+                    .foregroundStyle(.orange)
+            } else if state?.asks == true {
+                Text("One more step: start \(kind.name). It asks whether it may run the hooks of Wax. Choose to trust them, and it saves conversations from then on.")
+                    .foregroundStyle(.orange)
+            }
+            if let other = state?.other {
+                Text("\(kind.name) already has something else called wax. Connecting puts this in its place:")
+                Text(other).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack(spacing: 12) {
+                if state?.isConnected != true {
+                    Button("Connect") {
+                        if state?.other == nil { change { try await $0.connect() } } else { isReplacing = true }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state?.there != true)
+                }
+                if state?.any == true {
+                    Button("Disconnect") { change { try await $0.disconnect() } }
+                }
+                if isChanging { ProgressView().controlSize(.small) }
+                if state?.there == false { Text("\(kind.name) is not on this Mac.").foregroundStyle(.secondary) }
+            }
+            .disabled(isChanging)
+            .confirmationDialog("Replace the other Wax in \(kind.name)?", isPresented: $isReplacing) {
+                Button("Replace") { change { try await $0.connect(replacing: true) } }
+            } message: {
+                Text("Its memories stay where they are, but \(kind.name) no longer uses them.")
+            }
+            if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+            DisclosureGroup("The same in Terminal") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Copyable((wax.map(quoted) + ["connect", kind.rawValue]).joined(separator: " "))
+                    Text("This adds hooks to the settings of \(kind.name), and a server called wax. With disconnect instead of connect, it takes them away again. If you move the app, connect again.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                .padding(.top, 6)
+            }
+        }
+        .task(id: model.folder) { await look() }
+        // Something else may have changed it in the meantime.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await look() }
+        }
+    }
+
+    private var setup: Setup { Setup(kind, store: model.folder == Model.usualFolder ? nil : model.folder) }
+
+    private func look() async {
+        let folder = model.folder
+        let (now, trouble): (Setup.State?, String?)
+        do { (now, trouble) = (try await setup.state(), nil) } catch { (now, trouble) = (nil, error.localizedDescription) }
+        // Perhaps another store was opened in the meantime.
+        guard folder == model.folder else { return }
+        state = now
+        if !isChanging { problem = trouble }
+    }
+
+    private func change(_ change: @escaping (Setup) async throws -> Void) {
+        isChanging = true
+        problem = nil
+        Task {
+            var trouble: String?
+            do { try await change(setup) } catch { trouble = error.localizedDescription }
+            await look()
+            if let trouble { problem = trouble }
+            isChanging = false
+        }
+    }
+
+    /// A word the way a shell wants it.
+    private func quoted(_ word: String) -> String {
+        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/._-"))
+        if word.unicodeScalars.allSatisfy(plain.contains) { return word }
+        return "'" + word.replacing("'", with: "'\\''") + "'"
     }
 }
 

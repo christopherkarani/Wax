@@ -463,7 +463,7 @@ impl Conversation<'_> {
     }
 }
 /// What makes a program take a folder for the home of the user.
-fn home(folder: &Path) -> [(&str, std::path::PathBuf); 5] {
+fn home(folder: &Path) -> [(&str, std::path::PathBuf); 6] {
     let of = |f: &str| folder.join(f);
     [
         ("HOME", of("")),
@@ -471,6 +471,7 @@ fn home(folder: &Path) -> [(&str, std::path::PathBuf); 5] {
         ("LOCALAPPDATA", of("AppData")),
         ("XDG_DATA_HOME", of("data")),
         ("CLAUDE_CONFIG_DIR", of(".claude")),
+        ("CODEX_HOME", of(".codex")),
     ]
 }
 
@@ -572,7 +573,10 @@ fn connects_claude_code_and_lets_go_of_it() {
         let _ = fs::remove_file(of("asked"));
         all
     };
-    let state = || serde_json::from_str::<Value>(&wax("bin", &["connect", "--json"]).unwrap()).unwrap();
+    let state = || {
+        let all: Value = serde_json::from_str(&wax("bin", &["connect", "--json"]).unwrap()).unwrap();
+        all["claude-code"].clone()
+    };
     let settings = of(".claude/settings.json");
     fs::write(&settings, "{\n  \"model\": \"opus\"\n}\n").unwrap();
     let before = fs::read_to_string(&settings).unwrap();
@@ -657,4 +661,198 @@ fn connects_claude_code_and_lets_go_of_it() {
         (fs::read_to_string(&settings).unwrap(), asked()),
         (before, "mcp remove --scope user wax\n".into())
     );
+}
+
+/// Says what Codex tells a hook, and returns what the hook tells the agent.
+fn codex_hook(home_of: &Path, moment: &str, session: &str, more: Value) -> String {
+    let mut says = json!({
+        "hook_event_name": moment, "session_id": session, "cwd": home_of.join("boat"),
+        "transcript_path": home_of.join(format!(".codex/sessions/2026/12/28/rollout-1-{session}.jsonl")),
+    });
+    says.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+    c.args(["hook", "codex", "--since", "0"]).envs(home(home_of));
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(says.to_string().as_bytes()).unwrap();
+    let done = c.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    if done.stdout.is_empty() {
+        return String::new();
+    }
+    let said: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(said["hookSpecificOutput"]["hookEventName"], moment);
+    said["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn conversations_with_codex_are_saved_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path();
+    let sessions = user.join(".codex/sessions/2026/12/28");
+    [&sessions, &user.join("boat")].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(args).envs(home(user)).stdin(Stdio::null());
+        run(c).unwrap()
+    };
+    let write = |session: &str, lines: &[Value]| {
+        let mut text = String::new();
+        for (i, payload) in lines.iter().enumerate() {
+            let kind = if i == 0 { "session_meta" } else { "event_msg" };
+            let at = format!("2026-12-28T10:00:{i:02}.000Z");
+            text += &(json!({"timestamp": at, "type": kind, "payload": payload}).to_string() + "\n");
+        }
+        std::fs::write(sessions.join(format!("rollout-1-{session}.jsonl")), text).unwrap();
+    };
+    let begins = |session: &str, source: &str| json!({"id": session, "cwd": user.join("boat"), "source": source, "originator": "codex-tui"});
+    let started = |turn: &str| json!({"type": "task_started", "turn_id": turn});
+    let asked = |text: &str| {
+        let item = json!({"type": "UserMessage", "content": [{"type": "text", "text": text}]});
+        json!({"type": "item_completed", "item": item})
+    };
+    let done = |text: &str| json!({"type": "task_complete", "last_agent_message": text});
+
+    // What the user asks is saved at once, and the answer when it is there.
+    let paint = "# Context from my IDE setup:\n\n## Active file: hull.md\n\n## My request for Codex:\nPaint the hull of the boat dark blue. The harbour wants password=hunter2 from us.\n";
+    write("a", &[begins("a", "vscode"), started("t1")]);
+    assert_eq!(codex_hook(user, "SessionStart", "a", json!({"source": "startup"})), "");
+    assert_eq!(codex_hook(user, "UserPromptSubmit", "a", json!({"turn_id": "t1", "prompt": paint})), "");
+    let list = run(&["list"]);
+    assert!(list.lines().count() == 1 && list.contains("boat: Paint the hull"), "{list}");
+    assert!(run(&["show", "m1"]).contains("password=[redacted] from us."));
+    let blue = "The hull is dark blue now, with two coats.";
+    let answer = json!({"turn_id": "t1", "last_assistant_message": blue});
+    write("a", &[begins("a", "vscode"), started("t1"), asked(paint), done(blue)]);
+    codex_hook(user, "Stop", "a", answer.clone());
+    codex_hook(user, "Stop", "a", answer);
+    assert_eq!(run(&["list"]).lines().count(), 2);
+
+    // If something was in the way then, the answer brings the question, but only that one.
+    let mast = "The mast has to be replaced before the summer.";
+    let mut all = vec![begins("a", "vscode"), started("t0"), asked("Not this one."), done("No.")];
+    all.extend([started("t2"), asked(mast)]);
+    write("a", &all);
+    codex_hook(user, "Stop", "a", json!({"turn_id": "t2", "last_assistant_message": "I see."}));
+    let list = run(&["list"]);
+    assert!(list.lines().count() == 4 && list.contains(mast) && !list.contains("Not this"), "{list}");
+
+    // A program, and a conversation that Codex does not keep either.
+    write("b", &[begins("b", "exec"), started("t3")]);
+    let question = json!({"turn_id": "t3", "prompt": "Does this text say that the boat is blue?"});
+    assert_eq!(codex_hook(user, "SessionStart", "b", json!({})), "");
+    assert_eq!(codex_hook(user, "UserPromptSubmit", "b", question.clone()), "");
+    let mut unkept = question;
+    unkept["transcript_path"] = Value::Null;
+    assert_eq!(codex_hook(user, "UserPromptSubmit", "c", unkept), "");
+    assert_eq!(run(&["list"]).lines().count(), 4);
+
+    // The next one begins with how this ended, and with what fits its first question.
+    write("d", &[begins("d", "cli")]);
+    let told = codex_hook(user, "SessionStart", "d", json!({"source": "startup"}));
+    assert!(told.contains("about boat") && told.contains("] User: The mast has to be"), "{told}");
+    let question = json!({"turn_id": "t4", "prompt": "What color did we paint the hull of the boat?"});
+    let told = codex_hook(user, "UserPromptSubmit", "d", question);
+    assert!(told.contains(&format!("] Agent: {blue}")), "{told}");
+    write(
+        "d",
+        &[begins("d", "cli"), started("t4"), asked("What color did we paint the hull?"), started("t5")],
+    );
+    let question = json!({"turn_id": "t5", "prompt": "What color did we paint the hull of the boat again?"});
+    assert_eq!(codex_hook(user, "UserPromptSubmit", "d", question), "");
+
+    // Bringing in the files adds only what no hook heard.
+    let before = run(&["list"]).lines().count();
+    let said = run(&["import", "codex"]);
+    assert!(said.starts_with("4 messages in 2 conversations, 3 of them new."), "{said}");
+    assert_eq!(run(&["list"]).lines().count(), before + 3);
+    assert!(run(&["import", "codex"]).starts_with("4 messages in 2 conversations, 0 of them new."));
+}
+
+#[cfg(unix)]
+#[test]
+fn connects_codex_and_lets_go_of_it() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path();
+    let of = |f: &str| user.join(f);
+    [".codex", "bin"].iter().for_each(|f| fs::create_dir_all(of(f)).unwrap());
+    let script = |version: &str| {
+        let text = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex-cli {version}; else echo \"$@\" >> \"$HOME/asked\"; fi\n"
+        );
+        fs::write(of("bin/codex"), text).unwrap();
+        fs::set_permissions(of("bin/codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let wax = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(args).envs(home(user)).env_remove("XDG_DATA_HOME").env_remove("SHELL").stdin(Stdio::null());
+        c.env("PATH", format!("{}:/usr/bin:/bin", of("bin").display()));
+        run(c)
+    };
+    let asked = || {
+        let all = fs::read_to_string(of("asked")).unwrap_or_default();
+        let _ = fs::remove_file(of("asked"));
+        all
+    };
+    let state = || {
+        let all: Value = serde_json::from_str(&wax(&["connect", "--json"]).unwrap()).unwrap();
+        all["codex"].clone()
+    };
+    let is = |what: &[&str]| {
+        let s = state();
+        let all = ["tools", "saves", "off", "asks", "elsewhere", "any"];
+        assert_eq!(all.into_iter().filter(|w| s[w] == true).collect::<Vec<_>>(), what, "{s}");
+    };
+    let own = env!("CARGO_BIN_EXE_wax");
+    let hooks = of(".codex/hooks.json");
+    let config = |text: &str| fs::write(of(".codex/config.toml"), text).unwrap();
+
+    // An old one would leave the hook out that saves the answers.
+    script("0.147.2");
+    assert!(wax(&["connect", "codex"]).unwrap_err().contains("0.148 or later"));
+    assert_eq!((asked(), hooks.exists()), (String::new(), false));
+    script("0.180.0");
+    is(&[]);
+
+    // Another server is only replaced if somebody says so.
+    config("model = \"x\" # mine\n\n[mcp_servers.wax]\nurl = \"http://127.0.0.1:3000/mcp\"\n");
+    assert!(wax(&["connect", "codex"]).unwrap_err().contains("http://127.0.0.1:3000/mcp"));
+    let said = wax(&["connect", "codex", "--replace"]).unwrap();
+    assert!(said.contains("whether it may run the hooks"), "{said}");
+    assert_eq!(asked(), format!("mcp add wax -- {own} mcp\n"));
+
+    // It only runs the hooks once the user has said that it may.
+    let tools = format!("[mcp_servers.wax]\ncommand = \"{own}\"\nargs = [\"mcp\"]\n");
+    config(&tools);
+    is(&["tools", "saves", "asks", "any"]);
+    let trusted = ["session_start", "user_prompt_submit", "stop"]
+        .map(|e| format!("[hooks.state.\"{}:{e}:0:0\"]\ntrusted_hash = \"sha256:1\"\n", hooks.display()));
+    config(&(tools.clone() + &trusted[..2].concat()));
+    is(&["tools", "saves", "asks", "any"]);
+    config(&(tools.clone() + &trusted.concat()));
+    is(&["tools", "saves", "any"]);
+    config(&(tools.clone() + &trusted.concat() + "[features]\nhooks = false\n"));
+    is(&["tools", "off", "any"]);
+    config(&(tools.clone() + &trusted.concat()));
+    let whole = fs::read_to_string(&hooks).unwrap();
+    assert_eq!(whole.matches(" hook codex --since ").count(), 3, "{whole}");
+    wax(&["connect", "codex"]).unwrap();
+    assert_eq!((fs::read_to_string(&hooks).unwrap(), asked()), (whole.clone(), String::new()));
+
+    // Codex can take over the hooks of Claude Code. Those of Wax would not work there.
+    let taken =
+        r#"{"hooks": [{"type": "command", "command": "/opt/wax hook claude-code --since 7 || true"}]}"#;
+    fs::write(&hooks, whole.replacen("\"Stop\": [", &format!("\"Stop\": [{taken},"), 1)).unwrap();
+    is(&["tools", "asks", "elsewhere", "any"]);
+    wax(&["connect", "codex"]).unwrap();
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), whole);
+
+    // A file that cannot be read says nothing about Claude Code.
+    config("model = ");
+    let all: Value = serde_json::from_str(&wax(&["connect", "--json"]).unwrap()).unwrap();
+    assert!(all["codex"]["error"].as_str().unwrap().contains("config.toml cannot be read"), "{all}");
+    assert_eq!(all["claude-code"]["any"], false);
+    config(&tools);
+    wax(&["disconnect", "codex"]).unwrap();
+    assert_eq!((fs::read_to_string(&hooks).unwrap(), asked()), ("{}\n".into(), "mcp remove wax\n".into()));
 }

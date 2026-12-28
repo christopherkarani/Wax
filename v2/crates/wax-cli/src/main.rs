@@ -6,7 +6,7 @@ mod mcp;
 mod name;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use connect::{ClaudeCode, Hooks, Tools};
+use connect::{Agent, Hooks, Setup, State, Tools};
 use std::{
     fmt,
     io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
@@ -14,7 +14,9 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use wax::{Ask, Entry, Moment, New, Page, Reader, Room, Shelves, Wax, Who, json::failure, wax_1_stores};
+use wax::{
+    Ask, Entry, Imported, Moment, New, Page, Reader, Room, Shelves, Wax, Who, json::failure, wax_1_stores,
+};
 
 /// Memory for AI agents, kept on this computer.
 #[derive(Parser)]
@@ -99,10 +101,10 @@ enum What {
         #[command(subcommand)]
         from: Origin,
     },
-    /// Have Claude Code save every conversation, and give its agent what was said before
+    /// Have Claude Code or Codex save every conversation, and tell its agent what was said before
     ///
-    /// This adds hooks to the settings of Claude Code, and tools for its agent. It takes effect in
-    /// conversations that begin after it. Without a name, it says what is set up.
+    /// This adds hooks to its settings, and tools for its agent. It takes effect in conversations
+    /// that begin after it. Without a name, it says what is set up.
     Connect {
         agent: Option<Agent>,
         /// Also if something else goes by the name of wax there, such as Wax 1
@@ -114,7 +116,7 @@ enum What {
     },
     /// Take away what connect has set up. The memories stay
     Disconnect { agent: Agent },
-    /// What Claude Code runs by itself once it is connected
+    /// What an agent runs by itself once it is connected
     #[command(hide = true)]
     Hook {
         agent: Agent,
@@ -144,6 +146,11 @@ enum Origin {
         /// Where they are [default: ~/.claude/projects]
         folder: Option<PathBuf>,
     },
+    /// The conversations that Codex keeps, except for those that a program had with it
+    Codex {
+        /// Where they are [default: ~/.codex]
+        folder: Option<PathBuf>,
+    },
     /// What Wax 1 remembers, except for what was forgotten or replaced. Its stores are not changed
     #[command(name = "wax-1")]
     Wax1 {
@@ -163,11 +170,6 @@ struct Filter {
     /// Only what was said on this day or earlier
     #[arg(long, value_name = "YYYY-MM-DD")]
     until: Option<String>,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Agent {
-    ClaudeCode,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -250,23 +252,33 @@ fn usual_store() -> Option<PathBuf> {
     }
 }
 
-/// Says what is set up.
-fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
-    let state = claude.state()?;
-    if json {
-        let state = serde_json::json!({
-            "there": state.there,
-            "tools": state.tools == Tools::Ours,
-            "saves": state.hooks == Hooks::Ours && !state.off,
-            "off": state.off,
-            "elsewhere": state.tools == Tools::Old || state.hooks == Hooks::Old,
-            "any": matches!(state.tools, Tools::Ours | Tools::Old) || state.hooks != Hooks::None,
-            "other": state.other(),
-        });
-        return Ok(writeln!(out, "{state}")?);
-    }
+/// An agent on this computer, and the store that it should use.
+fn setup(agent: Agent, store: &Option<PathBuf>) -> Result<Setup, String> {
+    // Codex does not hand this on to the tools of its agent, which would then look elsewhere.
+    let set = !cfg!(target_vendor = "apple") && std::env::var_os("XDG_DATA_HOME").is_some();
+    let usual = if agent == Agent::Codex && set { usual_store() } else { None };
+    Setup::new(agent, store.clone().or(usual).as_deref())
+}
+
+/// What is set up, for programs.
+fn in_json(state: &State) -> serde_json::Value {
+    serde_json::json!({
+        "there": state.there,
+        "tools": state.tools == Tools::Ours,
+        "saves": state.hooks == Hooks::Ours && !state.off,
+        "off": state.off,
+        "asks": state.asks,
+        "elsewhere": state.tools == Tools::Old || state.hooks == Hooks::Old,
+        "any": matches!(state.tools, Tools::Ours | Tools::Old) || state.hooks != Hooks::None,
+        "other": state.other(),
+    })
+}
+
+/// What is set up, for people.
+fn in_words(agent: Agent, state: &State) -> String {
+    let name = agent.name();
     if !state.there {
-        return Ok(writeln!(out, "Claude Code is not on this computer.")?);
+        return format!("{name} is not on this computer.\n");
     }
     let hooks = match state.hooks {
         Hooks::Ours if state.off => "is set up to save conversations, but its settings turn all hooks off",
@@ -280,11 +292,16 @@ fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
         Tools::Other(o) => format!("has other tools called wax: {o}"),
         Tools::None => "does not have the tools of Wax".to_owned(),
     };
-    writeln!(out, "Claude Code {hooks}.\nIts agent {tools}.")?;
-    if let Some(old) = &state.wax_1 {
-        writeln!(out, "It also still uses Wax 1: {old}")?;
+    let mut all = format!("{name} {hooks}.\nIts agent {tools}.\n");
+    if state.asks && !state.off {
+        all += &format!(
+            "But first it asks whether it may run the hooks of Wax. Start {name}, and choose to trust them.\n"
+        );
     }
-    Ok(())
+    if let Some(old) = &state.wax_1 {
+        all += &format!("It also still uses Wax 1: {old}\n");
+    }
+    all
 }
 
 fn run(mut command: Command, out: &mut impl Write) -> Outcome {
@@ -295,28 +312,41 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
         return Ok(mcp::serve(folder, project)?);
     }
     match &command.what {
-        What::Hook { agent: Agent::ClaudeCode, since } => return Ok(hook::run(&folder, *since, out)?),
+        What::Hook { agent, since } => return Ok(hook::run(*agent, &folder, *since, out)?),
         What::Connect { agent, replace, json } => {
-            let claude = ClaudeCode::new(store.as_deref())?;
-            if agent.is_some() {
-                claude.connect(*replace)?;
+            if let Some(agent) = agent {
+                setup(*agent, &store)?.connect(*replace)?;
             }
-            return connected(&claude, *json, out);
+            // One with settings that cannot be read says nothing about the other.
+            let agents = agent.map_or(Agent::ALL.to_vec(), |a| vec![a]);
+            let all = agents.into_iter().map(|a| (a, setup(a, &store).and_then(|s| s.state())));
+            if *json {
+                let state = |(a, state): (Agent, Result<State, String>)| {
+                    let state = state.as_ref().map(in_json);
+                    (a.id().to_owned(), state.unwrap_or_else(|why| serde_json::json!({ "error": why })))
+                };
+                let all: serde_json::Map<_, _> = all.map(state).collect();
+                return Ok(writeln!(out, "{}", serde_json::Value::Object(all))?);
+            }
+            for (i, (agent, state)) in all.enumerate() {
+                let gap = if i > 0 { "\n" } else { "" };
+                match state {
+                    Ok(state) => write!(out, "{gap}{}", in_words(agent, &state))?,
+                    Err(why) => writeln!(out, "{gap}{}: {why}", agent.name())?,
+                }
+            }
+            return Ok(());
         }
-        What::Disconnect { agent: Agent::ClaudeCode } => {
-            let claude = ClaudeCode::new(store.as_deref())?;
-            claude.disconnect()?;
-            return connected(&claude, false, out);
+        What::Disconnect { agent } => {
+            let setup = setup(*agent, &store)?;
+            setup.disconnect()?;
+            return Ok(write!(out, "{}", in_words(*agent, &setup.state()?))?);
         }
         _ => {}
     }
     match &mut command.what {
-        What::Import { from: Origin::ClaudeCode { folder } } => {
-            let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
-            let from = folder.take().or_else(usual).ok_or("say which folder to import".to_owned())?;
-            std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-            *folder = Some(from);
-        }
+        What::Import { from: Origin::ClaudeCode { folder } } => find(Agent::ClaudeCode, folder)?,
+        What::Import { from: Origin::Codex { folder } } => find(Agent::Codex, folder)?,
         What::Import { from: Origin::Wax1 { stores } } if stores.is_empty() => {
             *stores = wax_1_stores();
             if stores.is_empty() {
@@ -446,17 +476,10 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
             )?,
         },
         What::Import { from: Origin::ClaudeCode { folder } } => {
-            let i = wax.import_claude_code(&folder.unwrap_or_default())?;
-            let (messages, conversations) = (
-                count(i.messages, "message", "messages"),
-                count(i.conversations, "conversation", "conversations"),
-            );
-            writeln!(out, "{messages} in {conversations}, {} of them new.", i.new)?;
-            if i.too_long > 0 {
-                writeln!(out, "Left out {} that are too long.", i.too_long)?;
-            }
-            out.flush()?;
-            read_all(&wax)?;
+            brought(&wax, wax.import_claude_code(&folder.unwrap_or_default())?, out)?;
+        }
+        What::Import { from: Origin::Codex { folder } } => {
+            brought(&wax, wax.import_codex(&folder.unwrap_or_default())?, out)?;
         }
         What::Import { from: Origin::Wax1 { stores } } => {
             let m = wax.import_wax_1(&stores)?;
@@ -506,6 +529,26 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
         }
     }
     Ok(())
+}
+
+/// Fills in where an agent keeps its conversations, and makes sure that there is something.
+fn find(agent: Agent, folder: &mut Option<PathBuf>) -> Outcome {
+    let from = folder.take().map_or_else(|| agent.conversations(), Ok)?;
+    std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    *folder = Some(from);
+    Ok(())
+}
+
+/// Says what came in from an agent, and waits for the model to read it.
+fn brought(wax: &Wax, i: Imported, out: &mut impl Write) -> Outcome {
+    let messages = count(i.messages, "message", "messages");
+    let conversations = count(i.conversations, "conversation", "conversations");
+    writeln!(out, "{messages} in {conversations}, {} of them new.", i.new)?;
+    if i.too_long > 0 {
+        writeln!(out, "Left out {} that are too long.", i.too_long)?;
+    }
+    out.flush()?;
+    read_all(wax)
 }
 
 /// Waits for the model to read everything, and says how far it is.

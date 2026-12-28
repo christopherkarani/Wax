@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, talks, wax1, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
+        meaning, briefs, agents, talks, both, wax1, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
     public static let long: [Check] = [speed(100_000)]
@@ -124,8 +124,8 @@ extension Check {
         let mine = """
             {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
             """
-        let claude = try FakeClaudeCode(home: bench.folder.appending(path: "me"), settings: mine)
-        let setup = ClaudeCode(store: bench.store, environment: claude.environment)
+        let claude = try FakeAgent(.claudeCode, home: bench.folder.appending(path: "me"), settings: mine)
+        let setup = Setup(.claudeCode, store: bench.store, environment: claude.environment)
         try await setup.connect()
         let settings = { try JSONSerialization.jsonObject(with: Data(contentsOf: claude.settings)) as? NSDictionary }
         let hooks = try ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].map { try claude.hooks(for: $0).count }
@@ -135,7 +135,7 @@ extension Check {
             "It adds four hooks and its tools, and leaves the settings that were there.")
 
         let boat = bench.folder.appending(path: "boat")
-        let first = FakeClaudeCode.Talk(claude: claude, id: "first", folder: boat)
+        let first = FakeAgent.Talk(agent: claude, id: "first", folder: boat)
         try first.say("user", "Paint the hull of the boat dark blue. The website of the harbour wants password=hunter2 from us.")
         try first.say("assistant", "The hull is dark blue now, with two coats. The mast still needs work.")
         _ = try await first.reach("Stop")
@@ -148,7 +148,7 @@ extension Check {
 
         let clock = ContinuousClock()
         let start = clock.now
-        let second = FakeClaudeCode.Talk(claude: claude, id: "second", folder: boat)
+        let second = FakeAgent.Talk(agent: claude, id: "second", folder: boat)
         let told = try await second.reach("SessionStart")
         let took = clock.now - start
         await bench.expect(told.contains("The mast still needs work."), "The next conversation begins with how this one ended.")
@@ -156,13 +156,50 @@ extension Check {
         let question = "What color did we paint the hull of the boat?"
         let fits = try await second.reach("UserPromptSubmit", prompt: question)
         await bench.expect(fits.contains("The hull is dark blue now"), "Its first question brings up what fits it.")
-        let other = FakeClaudeCode.Talk(claude: claude, id: "other", folder: bench.folder.appending(path: "house"))
+        let other = FakeAgent.Talk(agent: claude, id: "other", folder: bench.folder.appending(path: "house"))
         let nothing = try await other.reach("SessionStart")
         await bench.expect(nothing.isEmpty, "A conversation about another project is not told any of it.")
 
         try await setup.disconnect()
         let before = try JSONSerialization.jsonObject(with: Data(mine.utf8)) as? NSDictionary
         await bench.expect(try settings() == before, "Disconnecting leaves the settings as they were.")
+    }
+
+    static let both = Check(
+        id: "both", title: "Codex and Claude Code know what the other did",
+        about: "Connects stand-ins for both. What is said to Codex has to be saved, and Claude Code has to know it in its "
+            + "next conversation about the same project. Your own agents are not touched."
+    ) { bench in
+        let home = bench.folder.appending(path: "me")
+        let codex = try FakeAgent(.codex, home: home, settings: "{}")
+        let claude = try FakeAgent(.claudeCode, home: home, settings: "{}")
+        let setup = Setup(.codex, store: bench.store, environment: codex.environment)
+        try await setup.connect()
+        try await Setup(.claudeCode, store: bench.store, environment: claude.environment).connect()
+        let hooks = try ["SessionStart", "UserPromptSubmit", "Stop"].map { try codex.hooks(for: $0).count }
+        await bench.expect(hooks == [1, 1, 1] && codex.asked.contains("mcp add wax -- "), "It adds three hooks and its tools to Codex.")
+        let asks = try await setup.state().asks
+        await bench.expect(asks, "It knows that Codex asks you first whether it may run them.")
+
+        let boat = bench.folder.appending(path: "boat")
+        let first = FakeAgent.Talk(agent: codex, id: "first", folder: boat)
+        _ = try await first.reach("UserPromptSubmit", prompt: "The mast of the boat has to be 12 metres high. The harbour wants password=hunter2 from us.")
+        let wax = try await WaxStore.open(at: bench.store)
+        let asked = try await wax.memories()
+        await bench.expect(asked.map(\.who) == [.user] && asked.first?.space == "boat", "It saves what you ask at once.")
+        await bench.expect(asked.allSatisfy { $0.text?.contains("hunter2") == false }, "It leaves out the password.")
+        _ = try await first.reach("Stop", answer: "I ordered a mast of 12 metres from the sailmaker in Hoorn.")
+        let told = try await FakeAgent.Talk(agent: claude, id: "second", folder: boat).reach("SessionStart")
+        await bench.expect(
+            told.contains("] User: The mast of the boat has to be") && told.contains("] Agent: I ordered a mast"),
+            "Claude Code begins its next conversation with what you and Codex said.")
+        let question = "From whom did we order the new mast for the boat?"
+        let fits = try await FakeAgent.Talk(agent: codex, id: "third", folder: boat).reach("UserPromptSubmit", prompt: question)
+        await bench.expect(fits.contains("sailmaker in Hoorn"), "The first question to Codex brings up what fits it.")
+
+        try await setup.disconnect()
+        let left = try JSONSerialization.jsonObject(with: Data(contentsOf: codex.settings)) as? NSDictionary
+        await bench.expect(left == [:], "Disconnecting leaves nothing behind.")
     }
 
     static let wax1 = Check(

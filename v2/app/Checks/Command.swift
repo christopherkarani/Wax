@@ -75,21 +75,36 @@ public enum Command {
     }
 }
 
-/// Claude Code on this computer, and whether it uses a store.
-public struct ClaudeCode: Sendable {
+/// An AI agent on this computer that can save its conversations with Wax, and whether it uses a store.
+public struct Setup: Sendable {
+    public enum Kind: String, CaseIterable, Sendable {
+        case claudeCode = "claude-code"
+        case codex
+
+        public var name: String {
+            switch self {
+            case .claudeCode: "Claude Code"
+            case .codex: "Codex"
+            }
+        }
+    }
+
+    public let kind: Kind
     private let store: [String]
     private let environment: [String: String]
 
-    /// What Claude Code has of Wax.
+    /// What the agent has of Wax.
     public struct State: Decodable, Equatable, Sendable {
-        /// Claude Code is on this computer.
+        /// The agent is on this computer.
         public let there: Bool
-        /// Its agent has the tools for this store.
+        /// It has the tools for this store.
         public let tools: Bool
         /// It saves conversations in this store.
         public let saves: Bool
         /// The user has turned off all hooks in its settings, so it cannot save.
         public let off: Bool
+        /// The user has not told it yet that it may run the hooks. It asks when it starts.
+        public let asks: Bool
         /// Some of what it has belongs to another copy of Wax or another store.
         public let elsewhere: Bool
         /// There is something of Wax to take away.
@@ -98,27 +113,43 @@ public struct ClaudeCode: Sendable {
         public let other: String?
         public var isConnected: Bool { tools && saves && other == nil }
     }
+    /// What the command says: this, or why it cannot tell.
+    private struct Reply: Decodable {
+        let state: State?
+        let error: String?
+
+        init(from decoder: any Decoder) throws {
+            error = try decoder.container(keyedBy: Key.self).decodeIfPresent(String.self, forKey: .error)
+            state = error == nil ? try State(from: decoder) : nil
+        }
+        enum Key: CodingKey { case error }
+    }
 
     /// Without a store, this is about the usual one.
-    public init(store: URL?) {
-        self.init(store: store, environment: [:])
+    public init(_ kind: Kind, store: URL?) {
+        self.init(kind, store: store, environment: [:])
     }
-    init(store: URL?, environment: [String: String]) {
+    init(_ kind: Kind, store: URL?, environment: [String: String]) {
+        self.kind = kind
         self.store = store.map { ["--store", $0.path(percentEncoded: false)] } ?? []
         self.environment = environment
     }
 
     public func state() async throws -> State {
-        try JSONDecoder().decode(State.self, from: Data(try await wax("connect", "--json").utf8))
+        let all = try JSONDecoder().decode([String: Reply].self, from: Data(try await wax("connect", "--json").utf8))
+        guard let state = all[kind.rawValue]?.state else {
+            throw Command.Problem(all[kind.rawValue]?.error ?? "The wax command does not know \(kind.name).")
+        }
+        return state
     }
-    /// Has it save conversations in the store, and gives its agent the tools. If something else goes
-    /// by the name of wax, this fails unless `replacing` is set.
+    /// Has it save conversations in the store, and gives it the tools. If something else goes by the
+    /// name of wax, this fails unless `replacing` is set.
     public func connect(replacing: Bool = false) async throws {
-        _ = try await wax(["connect", "claude-code"] + (replacing ? ["--replace"] : []))
+        _ = try await wax(["connect", kind.rawValue] + (replacing ? ["--replace"] : []))
     }
     /// Takes both away again.
     public func disconnect() async throws {
-        _ = try await wax("disconnect", "claude-code")
+        _ = try await wax("disconnect", kind.rawValue)
     }
 
     private func wax(_ arguments: String...) async throws -> String { try await wax(arguments) }

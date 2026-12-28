@@ -27,7 +27,8 @@ struct AddButtons: View {
     @Environment(Model.self) private var model
 
     var body: some View {
-        Button("Import Claude Code Conversations") { model.importClaudeCode() }
+        Button("Import Claude Code Conversations") { model.importConversations(of: .claudeCode) }
+        Button("Import Codex Conversations") { model.importConversations(of: .codex) }
         Button("Import from Wax 1") { model.importWax1() }
         Button("Add 40 Example Memories") { model.addExamples() }
     }

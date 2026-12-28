@@ -14,6 +14,7 @@
 //! ```
 
 mod brief;
+mod codex;
 mod engine;
 mod import;
 pub mod json;
@@ -25,6 +26,7 @@ mod secrets;
 mod wax_1;
 
 pub use brief::{Brief, Room, Source, unseen};
+pub use codex::Heard;
 pub use engine::Wax;
 pub use import::{Imported, NOWHERE, asked};
 pub use reader::Reader;

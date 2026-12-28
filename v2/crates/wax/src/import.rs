@@ -435,7 +435,7 @@ fn words(text: &str, who: Who) -> Option<String> {
 }
 
 /// Milliseconds since 1970, from a time such as `2026-12-28T03:35:46.123Z`.
-fn time(t: &str) -> Option<i64> {
+pub(crate) fn time(t: &str) -> Option<i64> {
     let number = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
     let b = t.as_bytes();
     if b.len() < 20 || b.last() != Some(&b'Z') || [b[4], b[7], b[10], b[13], b[16]] != *b"--T::" {

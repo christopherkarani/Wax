@@ -6,7 +6,9 @@
 //! later, so pass over what you do not know. Times are milliseconds since 1970, places in a text are
 //! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
 
-use crate::{Ask, Entry, Error, Hit, Id, New, Page, Room, Shelves, Source, Took, Wax, Who, wax_1_stores};
+use crate::{
+    Ask, Entry, Error, Hit, Id, Imported, New, Page, Room, Shelves, Source, Took, Wax, Who, wax_1_stores,
+};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
 use std::{
@@ -145,6 +147,10 @@ enum Request {
     },
     /// Saves the conversations that Claude Code keeps in a folder.
     ImportClaudeCode {
+        folder: String,
+    },
+    /// The same for those that Codex keeps.
+    ImportCodex {
         folder: String,
     },
     /// Saves what stores of Wax 1 remember: these files, or else those in the usual places.
@@ -289,10 +295,8 @@ impl Wax {
             Request::Settle { patience } => {
                 json!({"settled": self.settle(Duration::from_millis(patience))?})
             }
-            Request::ImportClaudeCode { folder } => {
-                let i = self.import_claude_code(folder.as_ref())?;
-                json!({"conversations": i.conversations, "messages": i.messages, "new": i.new, "too_long": i.too_long})
-            }
+            Request::ImportClaudeCode { folder } => brought(self.import_claude_code(folder.as_ref())?),
+            Request::ImportCodex { folder } => brought(self.import_codex(folder.as_ref())?),
             Request::ImportWax1 { stores } => {
                 let m = self.import_wax_1(&stores.unwrap_or_else(wax_1_stores))?;
                 let failed =
@@ -314,6 +318,10 @@ impl Wax {
         };
         Ok(json!({ "ok": ok }))
     }
+}
+
+fn brought(i: Imported) -> Value {
+    json!({"conversations": i.conversations, "messages": i.messages, "new": i.new, "too_long": i.too_long})
 }
 
 /// JSON without halves of characters. A program writes those if it cuts a text in the middle of an

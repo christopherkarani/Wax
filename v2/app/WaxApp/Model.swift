@@ -112,17 +112,23 @@ final class Model {
         }
     }
 
-    func importClaudeCode() {
-        let folder = URL.homeDirectory.appending(path: ".claude/projects", directoryHint: .isDirectory)
+    func importConversations(of kind: Setup.Kind) {
+        let place = kind == .codex ? ".codex" : ".claude/projects"
+        let folder = URL.homeDirectory.appending(path: place, directoryHint: .isDirectory)
         guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else {
-            problem = "There are no conversations in ~/.claude/projects on this Mac."
+            problem = "There are no conversations with \(kind.name) in ~/\(place) on this Mac."
             return
         }
         guard !isImporting else { return }
         isImporting = true
-        news = "Looking through your conversations"
+        news = "Looking through your conversations with \(kind.name)"
         Task {
-            let done = await attempt { try await $0.importClaudeCode(from: folder) }
+            let done = await attempt {
+                switch kind {
+                case .claudeCode: try await $0.importClaudeCode(from: folder)
+                case .codex: try await $0.importCodex(from: folder)
+                }
+            }
             isImporting = false
             news = done.map { "Added \($0.new.formatted()) messages from \($0.conversations.formatted()) conversations." }
         }

@@ -1,9 +1,10 @@
-//! Setting up Claude Code so that it uses Wax: the tools for its agent, and the hooks that save
-//! every conversation and begin each with what was said before.
+//! Setting up Claude Code and Codex so that they use Wax: the tools for the agent, and the hooks that
+//! save every conversation and begin each with what was said before.
 //!
-//! The hooks go into its settings, a file that people edit too. Everything that is not from Wax
-//! stays there as it is.
+//! The hooks go into a file that people edit too. Everything in it that is not from Wax stays there
+//! as it is.
 
+use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -16,15 +17,88 @@ use std::{
 
 type Object = Map<String, Value>;
 
-/// What Claude Code has of Wax.
+/// What Wax can be set up for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Agent {
+    ClaudeCode,
+    Codex,
+}
+impl Agent {
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+    /// What the commands of Wax call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+    /// The name of its own command.
+    fn program(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+        }
+    }
+    /// Where the user has it keep everything, if that is not the usual folder.
+    fn moved(self) -> Option<PathBuf> {
+        let name = match self {
+            Self::ClaudeCode => "CLAUDE_CONFIG_DIR",
+            Self::Codex => "CODEX_HOME",
+        };
+        std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from)
+    }
+    fn folder(self) -> Result<PathBuf, String> {
+        let usual = match self {
+            Self::ClaudeCode => ".claude",
+            Self::Codex => ".codex",
+        };
+        self.moved().map_or_else(|| Ok(home()?.join(usual)), Ok)
+    }
+    /// Where it keeps its conversations.
+    pub fn conversations(self) -> Result<PathBuf, String> {
+        Ok(match self {
+            Self::ClaudeCode => self.folder()?.join("projects"),
+            // Some are in one folder there, and some in another.
+            Self::Codex => self.folder()?,
+        })
+    }
+    /// The moments at which it runs `wax hook`: what sort of them, whether it goes on in the
+    /// meantime, and after how many seconds it gives up.
+    fn moments(self) -> &'static [(&'static str, Option<&'static str>, bool, u32)] {
+        // Not when a conversation goes on, because then the agent has it all in front of it.
+        const BEGINS: (&str, Option<&str>, bool, u32) = ("SessionStart", Some("startup|clear"), false, 5);
+        const ASKED: (&str, Option<&str>, bool, u32) = ("UserPromptSubmit", None, false, 5);
+        const ANSWERED: (&str, Option<&str>, bool, u32) = ("Stop", None, true, 120);
+        match self {
+            Self::ClaudeCode => &[BEGINS, ASKED, ANSWERED, ("SessionEnd", None, false, 3)],
+            Self::Codex => &[BEGINS, ASKED, ANSWERED],
+        }
+    }
+    /// By what Wax knows its own hooks. After it is when the agent was connected, in milliseconds
+    /// since 1970, because nobody asked to save what was said before that.
+    fn hook(self) -> String {
+        format!(" hook {} --since ", self.id())
+    }
+}
+
+/// What an agent has of Wax.
 #[derive(Debug, PartialEq)]
 pub struct State {
-    /// Claude Code is on this computer.
+    /// The agent is on this computer.
     pub there: bool,
     pub tools: Tools,
     pub hooks: Hooks,
     /// The user has turned off all hooks, also those of others.
     pub off: bool,
+    /// The user has not said yet that the agent may run them.
+    pub asks: bool,
     /// How Wax 1 is at work there besides its tools: one of its hooks, or its plugin.
     pub wax_1: Option<String>,
 }
@@ -54,49 +128,44 @@ pub enum Hooks {
     Old,
 }
 
-pub struct ClaudeCode {
-    /// The folder with its settings, and the file with its servers.
-    settings: PathBuf,
+/// An agent on this computer, and the store that it should use.
+pub struct Setup {
+    agent: Agent,
+    /// The file with its hooks, and the one with its servers.
+    hooks: PathBuf,
     servers: PathBuf,
     /// The words that start this program for the store in use.
     wax: Vec<String>,
 }
 
-/// The moments at which Claude Code runs `wax hook`: what sort of them, whether it goes on in the
-/// meantime, and after how many seconds it gives up.
-const MOMENTS: [(&str, Option<&str>, bool, u32); 4] = [
-    // Not when a conversation goes on, because then the agent has it all in front of it.
-    ("SessionStart", Some("startup|clear"), false, 5),
-    ("UserPromptSubmit", None, false, 5),
-    ("Stop", None, true, 120),
-    ("SessionEnd", None, false, 3),
-];
-/// The end of each command, by which Wax knows its own. After it is when Claude Code was connected,
-/// in milliseconds since 1970, because nobody asked to save what was said before that.
-const HOOK: &str = " hook claude-code --since ";
-/// What the hooks of Wax 1 have in them, and what its plugin is called.
-const WAX_1: &str = " mcp run-hook --host claude --role ";
+/// What the hooks of Wax 1 have in them, and what its plugin for Claude Code is called.
+const WAX_1: &str = " mcp run-hook --host ";
 const PLUGIN: &str = "wax@wax-plugins";
+/// The first version of Codex that goes on while a hook runs. Others leave such hooks out.
+const CODEX: [u32; 2] = [0, 148];
 
-impl ClaudeCode {
+impl Setup {
     /// For the store in this folder, or the usual one.
-    pub fn new(store: Option<&Path>) -> Result<Self, String> {
-        let home = std::env::home_dir()
-            .filter(|h| h.is_absolute())
-            .ok_or("it is not clear whose computer this is")?;
-        let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
-        let servers = own.as_ref().unwrap_or(&home).join(".claude.json");
-        let settings = own.unwrap_or_else(|| home.join(".claude")).join("settings.json");
+    pub fn new(agent: Agent, store: Option<&Path>) -> Result<Self, String> {
+        let folder = agent.folder()?;
+        let (hooks, servers) = match agent {
+            // Its servers are in there only if the user has moved it.
+            Agent::ClaudeCode => {
+                (folder.join("settings.json"), agent.moved().map_or_else(home, Ok)?.join(".claude.json"))
+            }
+            Agent::Codex => (folder.join("hooks.json"), folder.join("config.toml")),
+        };
         let mut wax = vec![word(&this_program()?)?];
         if let Some(store) = store {
             let whole = std::path::absolute(store).map_err(|e| e.to_string())?;
             wax.extend(["--store".into(), word(&whole)?]);
         }
-        Ok(Self { settings, servers, wax })
+        Ok(Self { agent, hooks, servers, wax })
     }
 
     pub fn state(&self) -> Result<State, String> {
-        let tools = match self.server()? {
+        let config = self.config()?;
+        let tools = match Self::server(&config) {
             None => Tools::None,
             Some(s) => {
                 let args = s["args"].as_array().into_iter().flatten();
@@ -110,64 +179,69 @@ impl ClaudeCode {
                 }
             }
         };
-        let settings = read(&self.settings)?.map(|s| s.0).unwrap_or_default();
+        let settings = read(&self.hooks)?.map(|s| s.0).unwrap_or_default();
         let found = without_hooks(settings.clone()).1;
         let hooks = match &found[..] {
             [] => Hooks::None,
-            all if all.len() == MOMENTS.len() && self.has_hooks(&settings, since(&all[0])) => Hooks::Ours,
+            all if all.len() == self.agent.moments().len() && self.has_hooks(&settings, since(&all[0])) => {
+                Hooks::Ours
+            }
             _ => Hooks::Old,
         };
-        let there = self.settings.parent().is_some_and(Path::is_dir) || program().is_some();
-        let off = settings.get("disableAllHooks") == Some(&Value::Bool(true));
+        let there = self.hooks.parent().is_some_and(Path::is_dir) || usual_program(self.agent).is_some();
+        let (off, asks) = match self.agent {
+            Agent::ClaudeCode => (settings.get("disableAllHooks") == Some(&Value::Bool(true)), false),
+            Agent::Codex => {
+                let asks = hooks != Hooks::None && !self.is_trusted(&settings, &config);
+                (config["features"]["hooks"] == false, asks)
+            }
+        };
         let plugin = settings.get("enabledPlugins").is_some_and(|p| p[PLUGIN] == true);
-        let wax_1 = shared(&settings, WAX_1).or_else(|| without_wax_1(settings).1.into_iter().next());
+        let of_wax_1 = || without_wax_1(settings.clone()).1.first().map(text);
+        let wax_1 = shared(&settings, WAX_1).or_else(of_wax_1);
         let wax_1 = wax_1.or_else(|| plugin.then(|| format!("the plugin {PLUGIN}")));
-        Ok(State { there, tools, hooks, off, wax_1 })
+        Ok(State { there, tools, hooks, off, asks, wax_1 })
     }
 
     /// Sets up both. What else goes by the name of Wax is only replaced if `replace` says so.
     pub fn connect(&self, replace: bool) -> Result<(), String> {
         let state = self.state()?;
+        let name = self.agent.name();
         if let (Some(other), false) = (state.other(), replace) {
             return Err(format!(
-                "Claude Code already uses something else called wax:\n  {other}\nTo use this one instead, add --replace."
+                "{name} already uses something else called wax:\n  {other}\nTo use this one instead, add --replace."
             ));
+        }
+        if self.agent == Agent::Codex {
+            let version = self.run(&["--version"])?;
+            if number(&version).is_some_and(|v| v < CODEX) {
+                return Err(format!(
+                    "this needs Codex {}.{} or later, and here is {}. Update it first.",
+                    CODEX[0],
+                    CODEX[1],
+                    version.trim()
+                ));
+            }
         }
         let now =
             SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let add_hooks = |settings: Object| {
-            alone(&settings, &[HOOK, WAX_1])?;
+            self.alone(&settings, true)?;
             // If only the program was moved, go on where it was.
             let old = without_hooks(settings.clone()).1;
-            let quote = |w: &String| if cfg!(windows) { w.clone() } else { quoted(w) };
-            let store: Vec<String> = self.wax[1..].iter().map(quote).collect();
-            let same = |o: &&String| match &store[..] {
-                [] => !o.contains(" --store "),
-                store => o.contains(&format!(" {}{HOOK}", store.join(" "))),
-            };
-            self.with_hooks(without_wax_1(settings).0, old.iter().find(same).map_or(now, |o| since(o)))
+            let same = |hook: &&Value| words(hook).is_some_and(|w| w[1..w.len() - 4] == self.wax[1..]);
+            self.with_hooks(without_wax_1(settings).0, old.iter().find(same).map_or(now, since))
         };
         // Whatever stands in the way of the second step should do so before the first.
-        add_hooks(read(&self.settings)?.map(|s| s.0).unwrap_or_default())?;
+        add_hooks(read(&self.hooks)?.map(|s| s.0).unwrap_or_default())?;
         if state.tools != Tools::Ours {
-            let old = self.server()?;
-            if old.is_some() {
-                claude(&["mcp", "remove", "--scope", "user", "wax"])?;
-            }
-            let mut add = vec!["mcp", "add", "--scope", "user", "wax", "--"];
-            add.extend(self.own_server());
-            if let Err(e) = claude(&add) {
-                if let Some(old) = old {
-                    claude(&["mcp", "add-json", "--scope", "user", "wax", &old.to_string()])?;
-                }
-                return Err(e);
-            }
+            self.add_server()?;
         }
         if state.hooks != Hooks::Ours || state.wax_1.is_some() {
             self.change_hooks(add_hooks)?;
         }
-        if self.state()?.wax_1.is_some() {
-            claude(&["plugin", "disable", PLUGIN])?;
+        if self.agent == Agent::ClaudeCode && self.state()?.wax_1.is_some() {
+            self.run(&["plugin", "disable", PLUGIN])?;
         }
         Ok(())
     }
@@ -177,21 +251,60 @@ impl ClaudeCode {
     pub fn disconnect(&self) -> Result<(), String> {
         self.change_hooks(|s| Ok(without_hooks(s).0))?;
         if matches!(self.state()?.tools, Tools::Ours | Tools::Old) {
-            claude(&["mcp", "remove", "--scope", "user", "wax"])?;
+            self.run(match self.agent {
+                Agent::ClaudeCode => &["mcp", "remove", "--scope", "user", "wax"],
+                Agent::Codex => &["mcp", "remove", "wax"],
+            })?;
         }
-        alone(&read(&self.settings)?.unwrap_or_default().0, &[HOOK])
+        self.alone(&read(&self.hooks)?.unwrap_or_default().0, false)
     }
 
-    /// The server that Claude Code has by the name of Wax.
-    fn server(&self) -> Result<Option<Value>, String> {
-        Ok(read(&self.servers)?.and_then(|s| s.0.get("mcpServers")?.get("wax").cloned()))
+    fn add_server(&self) -> Result<(), String> {
+        let mut add = match self.agent {
+            Agent::ClaudeCode => vec!["mcp", "add", "--scope", "user", "wax", "--"],
+            // This one takes the place of the old one by itself.
+            Agent::Codex => vec!["mcp", "add", "wax", "--"],
+        };
+        add.extend(self.own_server());
+        let old = Self::server(&self.config()?).filter(|_| self.agent == Agent::ClaudeCode);
+        if old.is_some() {
+            self.run(&["mcp", "remove", "--scope", "user", "wax"])?;
+        }
+        if let Err(e) = self.run(&add) {
+            if let Some(old) = old {
+                self.run(&["mcp", "add-json", "--scope", "user", "wax", &old.to_string()])?;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The file with the servers.
+    fn config(&self) -> Result<Value, String> {
+        match self.agent {
+            Agent::ClaudeCode => Ok(read(&self.servers)?.map_or(Value::Null, |s| Value::Object(s.0))),
+            Agent::Codex => {
+                let wrong = |why: String| unreadable(&self.servers, &why);
+                let text = match fs::read_to_string(&self.servers) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+                    text => text.map_err(|e| wrong(e.to_string()))?,
+                };
+                toml::from_str(&text).map_err(|e| wrong(e.to_string()))
+            }
+        }
+    }
+    /// The server that the agent has by the name of Wax.
+    fn server(config: &Value) -> Option<Value> {
+        let all = config.get("mcpServers").or_else(|| config.get("mcp_servers"));
+        all?.get("wax").cloned()
     }
     fn own_server(&self) -> Vec<&str> {
         self.wax.iter().map(String::as_str).chain(["mcp"]).collect()
     }
 
     fn with_hooks(&self, settings: Object, since: i64) -> Result<Object, String> {
-        let odd = || format!("the hooks in {} are not what Claude Code expects", self.settings.display());
+        let odd =
+            || format!("the hooks in {} are not what {} expects", self.hooks.display(), self.agent.name());
         let mut settings = without_hooks(settings).0;
         // Nothing may also be written as null.
         fn at<'a>(all: &'a mut Object, name: &str, empty: Value) -> &'a mut Value {
@@ -202,21 +315,21 @@ impl ClaudeCode {
             there
         }
         let hooks = at(&mut settings, "hooks", json!({})).as_object_mut().ok_or_else(odd)?;
-        for (moment, kind, on_the_side, seconds) in MOMENTS {
+        for (moment, kind, on_the_side, seconds) in self.agent.moments() {
             let mut hook = json!({"type": "command", "command": self.hook(since), "timeout": seconds});
-            if cfg!(windows) {
+            if cfg!(windows) && self.agent == Agent::ClaudeCode {
                 // There it is not known which shell runs a command, so do without one.
                 hook["command"] = self.wax[0].clone().into();
-                let whole = format!("{HOOK}{since}");
+                let whole = format!("{}{since}", self.agent.hook());
                 let words = whole.split_whitespace();
                 hook["args"] = self.wax[1..].iter().map(String::as_str).chain(words).collect();
             }
-            if on_the_side {
+            if *on_the_side {
                 hook["async"] = true.into();
             }
             let mut group = json!({ "hooks": [hook] });
             if let Some(kind) = kind {
-                group["matcher"] = kind.into();
+                group["matcher"] = (*kind).into();
             }
             at(hooks, moment, json!([])).as_array_mut().ok_or_else(odd)?.push(group);
         }
@@ -226,23 +339,62 @@ impl ClaudeCode {
     /// Whether all are there the way they should be, among whatever else there is.
     fn has_hooks(&self, settings: &Object, since: i64) -> bool {
         let own = self.with_hooks(Map::new(), since).unwrap_or_default();
-        MOMENTS.iter().all(|(moment, ..)| {
+        self.agent.moments().iter().all(|(moment, ..)| {
             let there = settings.get("hooks").and_then(|h| h[moment].as_array());
             there.is_some_and(|all| all.contains(&own["hooks"][moment][0]))
         })
     }
 
-    /// What a shell should run. If Wax is no longer there, or is too old to know what to do,
-    /// Claude Code must not take that for an objection.
+    /// Whether the user has told Codex that it may run the hooks of Wax. It keeps that by where they
+    /// are, such as `/me/.codex/hooks.json:session_start:0:0`.
+    fn is_trusted(&self, settings: &Object, config: &Value) -> bool {
+        let empty = Map::new();
+        let known = config["hooks"]["state"].as_object().unwrap_or(&empty);
+        let own = self.hooks.canonicalize().ok();
+        let is_known = |place: &str| {
+            known.iter().any(|(at, s)| {
+                let file = at.strip_suffix(place).map(Path::new);
+                s["trusted_hash"].is_string()
+                    && s["enabled"] != false
+                    && file.is_some_and(|f| f == self.hooks || own.is_some() && f.canonicalize().ok() == own)
+            })
+        };
+        self.agent.moments().iter().all(|(moment, ..)| {
+            // SessionStart is session_start there.
+            let mut event = String::new();
+            for c in moment.chars() {
+                if c.is_ascii_uppercase() && !event.is_empty() {
+                    event.push('_');
+                }
+                event.push(c.to_ascii_lowercase());
+            }
+            let groups = settings.get("hooks").and_then(|h| h[moment].as_array()).into_iter().flatten();
+            groups.enumerate().all(|(i, group)| {
+                let hooks = group["hooks"].as_array().into_iter().flatten().enumerate();
+                hooks.filter(|(_, h)| is_ours(h)).all(|(j, _)| is_known(&format!(":{event}:{i}:{j}")))
+            })
+        })
+    }
+
+    /// What a shell should run. If Wax is no longer there, or is too old to know what to do, the
+    /// agent must not take that for an objection.
     fn hook(&self, since: i64) -> String {
+        let hook = self.agent.hook();
+        if cfg!(windows) {
+            // Every shell there takes a word as it is, or else in these.
+            let plain = |w: &String| !w.contains(|c: char| c.is_whitespace() || "&()'`,;$%^@=".contains(c));
+            let quote = |w: &String| if plain(w) { w.clone() } else { format!("\"{w}\"") };
+            return format!("{}{hook}{since}", self.wax.iter().map(quote).collect::<Vec<_>>().join(" "));
+        }
         let words: Vec<String> = self.wax.iter().map(|w| quoted(w)).collect();
-        format!("{}{HOOK}{since} || true", words.join(" "))
+        format!("{}{hook}{since} || true", words.join(" "))
     }
 
     fn change_hooks(&self, change: impl Fn(Object) -> Result<Object, String>) -> Result<(), String> {
-        // Claude Code may change them at the same time.
+        let file = &self.hooks;
+        // The agent may change them at the same time.
         for _ in 0..5 {
-            let (old, was) = read(&self.settings)?.unwrap_or_default();
+            let (old, was) = read(file)?.unwrap_or_default();
             let new = change(old.clone())?;
             if new == old {
                 return Ok(());
@@ -251,49 +403,95 @@ impl ClaudeCode {
             if !same_numbers(&was, &Value::Object(old).to_string()) {
                 return Err(format!(
                     "{} has a number or a name in it that would not stay the same, so nothing was changed",
-                    self.settings.display()
+                    file.display()
                 ));
             }
             let text = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())? + "\n";
-            let trouble = |e: std::io::Error| format!("{}: {e}", self.settings.display());
-            if replace(&self.settings, &was, &text).map_err(trouble)? {
+            let trouble = |e: std::io::Error| format!("{}: {e}", file.display());
+            if replace(file, &was, &text).map_err(trouble)? {
                 return Ok(());
             }
         }
-        Err(format!("{} keeps changing, so nothing was changed. Try again.", self.settings.display()))
+        Err(format!("{} keeps changing, so nothing was changed. Try again.", file.display()))
+    }
+
+    /// An error if a command of the user does something with Wax and something else too, and with
+    /// Wax 1 if that is to go as well. Only the user knows what should be left of it.
+    fn alone(&self, settings: &Object, wax_1: bool) -> Result<(), String> {
+        let marks = Agent::ALL.map(Agent::hook);
+        let mut marks = marks.iter().map(String::as_str).chain(wax_1.then_some(WAX_1));
+        match marks.find_map(|m| shared(settings, m)) {
+            Some(hook) => Err(format!(
+                "one of the hooks of {} runs Wax together with something else, so take Wax out of it by hand:\n  {hook}",
+                self.agent.name()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs the command of the agent itself, which knows how to change a file that it has open.
+    /// Returns what it said.
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        let (name, command) = (self.agent.name(), self.agent.program());
+        let by_hand = || {
+            let words: Vec<String> = args.iter().map(|a| quoted(a)).collect();
+            format!("{command} {}", words.join(" "))
+        };
+        let Some(program) = program(self.agent) else {
+            return Err(format!(
+                "the {command} command was not found. Run this where you use it:\n  {}",
+                by_hand()
+            ));
+        };
+        // It may be a script that needs a program from the same folder.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let all = program.parent().map(PathBuf::from).into_iter().chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(all).unwrap_or(path);
+        let done = Command::new(program).args(args).env("PATH", path).stdin(Stdio::null()).output();
+        let done = done.map_err(|e| e.to_string())?;
+        let said = String::from_utf8_lossy(&done.stdout);
+        if done.status.success() {
+            return Ok(said.into_owned());
+        }
+        let trouble = String::from_utf8_lossy(&done.stderr);
+        let why = if trouble.is_empty() { said } else { trouble };
+        Err(format!("{name} did not do this:\n  {}\n{}", by_hand(), why.trim()))
     }
 }
 
-/// When Claude Code was connected, by one of the commands of Wax.
-fn since(hook: &str) -> i64 {
-    let end = hook.rsplit(HOOK).next().unwrap_or("");
-    end.trim_end_matches(" || true").parse().unwrap_or(0)
+/// The first two numbers of a version, as in `codex-cli 0.180.0`.
+fn number(version: &str) -> Option<[u32; 2]> {
+    let mut parts = version.split_whitespace().last()?.split('.');
+    Some([parts.next()?.parse().ok()?, parts.next()?.parse().ok()?])
 }
 
-/// Settings without the hooks of Wax. Also returns their commands.
-fn without_hooks(settings: Object) -> (Object, Vec<String>) {
-    without(settings, |words| {
-        let words = if words.get(1).is_some_and(|w| w == "--store") { words.get(2..) } else { Some(words) };
-        matches!(words, Some([_, a, b, c, since]) if [a, b, c] == ["hook", "claude-code", "--since"]
-            && !since.is_empty() && since.bytes().all(|b| b.is_ascii_digit()))
-    })
+/// When an agent was connected, by one of the hooks of Wax.
+fn since(hook: &Value) -> i64 {
+    words(hook).and_then(|w| w.last()?.parse().ok()).unwrap_or(0)
+}
+
+/// Whether a hook runs Wax and nothing else. Codex can take over those of Claude Code, so this does
+/// not ask for which agent it is.
+fn is_ours(hook: &Value) -> bool {
+    let words = words(hook).unwrap_or_default();
+    let rest = if words.get(1).is_some_and(|w| w == "--store") { words.get(2..) } else { Some(&words[..]) };
+    matches!(rest, Some([_, hook, agent, mark, since]) if hook == "hook" && mark == "--since"
+        && Agent::ALL.iter().any(|a| a.id() == agent)
+        && !since.is_empty() && since.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Settings without the hooks of Wax. Also returns those.
+fn without_hooks(settings: Object) -> (Object, Vec<Value>) {
+    without(settings, is_ours)
 }
 /// The same for those of Wax 1.
-fn without_wax_1(settings: Object) -> (Object, Vec<String>) {
+fn without_wax_1(settings: Object) -> (Object, Vec<Value>) {
     let begins: Vec<&str> = WAX_1.split_whitespace().collect();
-    without(settings, |words| words.get(1..=begins.len()).is_some_and(|w| w == begins))
+    without(settings, |hook| {
+        words(hook).is_some_and(|words| words.get(1..=begins.len()).is_some_and(|w| w == begins))
+    })
 }
 
-/// An error if a command of the user does something with Wax and something else too. Only the user
-/// knows what should be left of it.
-fn alone(settings: &Object, marks: &[&str]) -> Result<(), String> {
-    match marks.iter().find_map(|m| shared(settings, m)) {
-        Some(hook) => Err(format!(
-            "one of the hooks of Claude Code runs Wax together with something else, so take Wax out of it by hand:\n  {hook}"
-        )),
-        None => Ok(()),
-    }
-}
 /// The first command with this in it that is not one of ours or of Wax 1.
 fn shared(settings: &Object, mark: &str) -> Option<String> {
     let rest = without_wax_1(without_hooks(settings.clone()).0).0;
@@ -348,9 +546,8 @@ fn words(hook: &Value) -> Option<Vec<String>> {
 }
 
 /// Settings without some of the hooks, and without what is then empty because of that. Also returns
-/// the commands of those hooks.
-fn without(mut settings: Object, which: impl Fn(&[String]) -> bool) -> (Object, Vec<String>) {
-    let own = |hook: &Value| words(hook).filter(|w| which(w)).map(|_| text(hook));
+/// those hooks.
+fn without(mut settings: Object, which: impl Fn(&Value) -> bool) -> (Object, Vec<Value>) {
     let mut gone = Vec::new();
     let Some(Value::Object(hooks)) = settings.get_mut("hooks") else { return (settings, gone) };
     hooks.retain(|_, groups| {
@@ -359,7 +556,7 @@ fn without(mut settings: Object, which: impl Fn(&[String]) -> bool) -> (Object, 
         groups.retain_mut(|group| {
             let Some(Value::Array(all)) = group.get_mut("hooks") else { return true };
             let before = all.len();
-            all.retain(|h| own(h).map(|h| gone.push(h)).is_none());
+            gone.extend(all.extract_if(.., |h| which(h)));
             all.len() == before || !all.is_empty()
         });
         groups.len() == before || !groups.is_empty()
@@ -372,7 +569,7 @@ fn without(mut settings: Object, which: impl Fn(&[String]) -> bool) -> (Object, 
 
 /// Reads a file with an object in JSON, and returns its text too. `None` if there is no such file.
 fn read(file: &Path) -> Result<Option<(Object, String)>, String> {
-    let wrong = |why: String| format!("{} cannot be read, so nothing was changed: {why}", file.display());
+    let wrong = |why: String| unreadable(file, &why);
     let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -384,6 +581,10 @@ fn read(file: &Path) -> Result<Option<(Object, String)>, String> {
     }
     let all = serde_json::from_str(bare).map_err(|e| wrong(e.to_string()))?;
     Ok(Some((all, text)))
+}
+
+fn unreadable(file: &Path, why: &str) -> String {
+    format!("{} cannot be read, so nothing was changed: {}", file.display(), why.trim_end())
 }
 
 /// Whether two texts in JSON have the same numbers in them, however those are written.
@@ -446,45 +647,41 @@ fn replace(file: &Path, was: &str, text: &str) -> std::io::Result<bool> {
     write().inspect_err(|_| _ = fs::remove_file(&new))
 }
 
-/// Runs the command of Claude Code itself, which knows how to change a file that it has open.
-fn claude(args: &[&str]) -> Result<(), String> {
-    let by_hand = || {
-        let words: Vec<String> = args.iter().map(|a| quoted(a)).collect();
-        format!("claude {}", words.join(" "))
-    };
-    let Some(program) = program() else {
-        return Err(format!("the claude command was not found. Run this where you use it:\n  {}", by_hand()));
-    };
-    // It may be a script that needs a program from the same folder.
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let all = program.parent().map(PathBuf::from).into_iter().chain(std::env::split_paths(&path));
-    let path = std::env::join_paths(all).unwrap_or(path);
-    let done = Command::new(program).args(args).env("PATH", path).stdin(Stdio::null()).output();
-    let done = done.map_err(|e| e.to_string())?;
-    if done.status.success() {
-        return Ok(());
-    }
-    let why = String::from_utf8_lossy(if done.stderr.is_empty() { &done.stdout } else { &done.stderr });
-    Err(format!("Claude Code did not do this:\n  {}\n{}", by_hand(), why.trim()))
+fn home() -> Result<PathBuf, String> {
+    let home = std::env::home_dir().filter(|h| h.is_absolute());
+    home.ok_or_else(|| "it is not clear whose computer this is".into())
 }
 
-/// Where the `claude` command is. A program that was not started from a terminal does not have the
+/// Where the command of an agent is. A program that was not started from a terminal does not have the
 /// folders that a terminal looks in.
-fn program() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "claude.exe" } else { "claude" };
+fn usual_program(agent: Agent) -> Option<PathBuf> {
+    let name = agent.program();
+    let names =
+        if cfg!(windows) { vec![format!("{name}.exe"), format!("{name}.cmd")] } else { vec![name.into()] };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = std::env::home_dir().unwrap_or_default();
     let usual =
         [".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".volta/bin"].map(|f| home.join(f));
     let shared = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
-    let mut all = std::env::split_paths(&path).chain(usual).chain(shared).map(|f| f.join(name));
-    let is_program = |f: &PathBuf| f.is_absolute() && f.is_file();
-    all.find(is_program).or_else(|| {
-        // The user's own shell knows of any other place, such as one for each version of Node.
+    // The app for the Mac brings its own.
+    let app = (agent == Agent::Codex).then(|| PathBuf::from("/Applications/Codex.app/Contents/Resources"));
+    let folders = std::env::split_paths(&path).chain(usual).chain(shared).chain(app);
+    folders.flat_map(|f| names.iter().map(move |n| f.join(n))).find(|f| is_program(f))
+}
+
+fn is_program(file: &Path) -> bool {
+    file.is_absolute() && file.is_file()
+}
+
+/// The same, but also asks the user's own shell, which takes a moment. It knows of any other place,
+/// such as one for each version of Node.
+fn program(agent: Agent) -> Option<PathBuf> {
+    usual_program(agent).or_else(|| {
         let shell = std::env::var_os("SHELL").filter(|s| cfg!(unix) && !s.is_empty())?;
         let mut asked = Command::new(shell);
         // It may greet the user first.
-        asked.args(["-ilc", "echo wax:; command -v claude"]).stdin(Stdio::null()).stderr(Stdio::null());
+        asked.args(["-ilc", &format!("echo wax:; command -v {}", agent.program())]);
+        asked.stdin(Stdio::null()).stderr(Stdio::null());
         let mut asked = asked.stdout(Stdio::piped()).spawn().ok()?;
         let mut said = asked.stdout.take()?;
         let (send, whole) = mpsc::channel();
@@ -499,7 +696,7 @@ fn program() -> Option<PathBuf> {
         let _ = asked.wait();
         let said = said.ok()?;
         let mut lines = said.lines().skip_while(|l| l.trim_end() != "wax:").skip(1);
-        Some(PathBuf::from(lines.next()?)).filter(is_program)
+        Some(PathBuf::from(lines.next()?)).filter(|f| is_program(f))
     })
 }
 
@@ -541,9 +738,10 @@ mod tests {
         let Value::Object(o) = v else { panic!() };
         o
     }
-    fn at(folder: &Path, wax: &[&str]) -> ClaudeCode {
-        ClaudeCode {
-            settings: folder.join("settings.json"),
+    fn at(folder: &Path, wax: &[&str]) -> Setup {
+        Setup {
+            agent: Agent::ClaudeCode,
+            hooks: folder.join("settings.json"),
             servers: folder.join(".claude.json"),
             wax: wax.iter().map(|w| w.to_string()).collect(),
         }
@@ -564,7 +762,7 @@ mod tests {
         for old in all.map(object) {
             let new = c.with_hooks(old.clone(), 7).unwrap();
             assert_eq!(c.with_hooks(new.clone(), 7).unwrap(), new);
-            assert_eq!(without_hooks(new.clone()).1.iter().map(|h| since(h)).collect::<Vec<_>>(), [7; 4]);
+            assert_eq!(without_hooks(new.clone()).1.iter().map(since).collect::<Vec<_>>(), [7; 4]);
             // Another copy of Wax takes the place of the first.
             let moved = at(Path::new("/x"), &["/opt/wax", "--store", "/tmp/a store"]);
             let moved = moved.with_hooks(new.clone(), 9).unwrap();
@@ -598,6 +796,7 @@ mod tests {
         );
         assert_eq!(gone.len(), 1);
         // Unless something else is in the same command.
+        const HOOK: &str = " hook claude-code --since ";
         for (mark, command) in [
             (HOOK, "/opt/wax hook claude-code --since 7; say done"),
             (HOOK, "say done && /opt/wax hook claude-code --since 7 || true"),
@@ -610,7 +809,7 @@ mod tests {
                 object(json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}));
             assert_eq!(without_hooks(without_wax_1(own.clone()).0), (own.clone(), vec![]), "{command}");
             assert_eq!(shared(&own, mark).as_deref(), Some(command));
-            assert!(alone(&own, &[HOOK, WAX_1]).unwrap_err().contains(command));
+            assert!(c.alone(&own, true).unwrap_err().contains(command));
         }
         let nothing = c.with_hooks(object(json!({"hooks": null})), 7).unwrap();
         assert_eq!(nothing, c.with_hooks(object(json!({"hooks": {"Stop": null}})), 7).unwrap());
@@ -653,15 +852,15 @@ mod tests {
     fn settings_that_are_not_understood_stay() {
         let dir = tempfile::tempdir().unwrap();
         let c = at(dir.path(), &["/opt/wax"]);
-        fs::write(&c.settings, "{ // mine\n}").unwrap();
+        fs::write(&c.hooks, "{ // mine\n}").unwrap();
         assert!(c.change_hooks(|s| c.with_hooks(s, 7)).unwrap_err().contains("nothing was changed"));
-        assert_eq!(fs::read_to_string(&c.settings).unwrap(), "{ // mine\n}");
+        assert_eq!(fs::read_to_string(&c.hooks).unwrap(), "{ // mine\n}");
         for odd in ["{\"a\": 12345678901234567890123}", "{\"a\": 1, \"a\": 2}"] {
-            fs::write(&c.settings, odd).unwrap();
+            fs::write(&c.hooks, odd).unwrap();
             assert!(c.change_hooks(|s| c.with_hooks(s, 7)).unwrap_err().contains("nothing was changed"));
-            assert_eq!(fs::read_to_string(&c.settings).unwrap(), odd);
+            assert_eq!(fs::read_to_string(&c.hooks).unwrap(), odd);
         }
-        fs::write(&c.settings, "{\"b\": 1, \"a\": 2.50}").unwrap();
+        fs::write(&c.hooks, "{\"b\": 1, \"a\": 2.50}").unwrap();
         c.change_hooks(|s| c.with_hooks(s, 7)).unwrap();
         assert_eq!(c.state().unwrap().hooks, Hooks::Ours);
         // Also if more were added after them.
@@ -679,7 +878,7 @@ mod tests {
         assert_eq!(at(dir.path(), &["/opt/new/wax"]).state().unwrap().hooks, Hooks::Old);
         c.change_hooks(|s| Ok(without_hooks(s).0)).unwrap();
         assert_eq!(c.state().unwrap().hooks, Hooks::None);
-        assert_eq!(fs::read_to_string(&c.settings).unwrap(), "{\n  \"b\": 1,\n  \"a\": 2.5\n}\n");
+        assert_eq!(fs::read_to_string(&c.hooks).unwrap(), "{\n  \"b\": 1,\n  \"a\": 2.5\n}\n");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
