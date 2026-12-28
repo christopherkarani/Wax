@@ -64,6 +64,8 @@ pub struct Ready {
     pub end: u32,
     pub vector: Code,
     pub pieces: Vec<u16>,
+    /// Which of the pieces have a code, and the codes.
+    pub coded: Vec<u16>,
     pub codes: Vec<Code>,
 }
 
@@ -82,12 +84,18 @@ fn codes_from(b: &[u8]) -> Vec<Code> {
         .map(|c| std::array::from_fn(|i| u64::from_le_bytes(c.as_chunks().0[i])))
         .collect()
 }
+fn numbers_from(b: &[u8]) -> Vec<u16> {
+    b.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
+}
+fn bytes_of_numbers(all: &[u16]) -> Vec<u8> {
+    all.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
 fn bytes_of(codes: &[Code]) -> Vec<u8> {
     codes.iter().flatten().flat_map(|w| w.to_le_bytes()).collect()
 }
 
 /// The columns that [`Row::read`] expects.
-pub(crate) const ROW: &str = "SELECT row, pending.seq, start, end, vector, pieces, codes, shelf, at
+pub(crate) const ROW: &str = "SELECT row, pending.seq, start, end, vector, pieces, coded, codes, shelf, at
   FROM pending JOIN log USING (seq)";
 
 /// Part of the index that cannot be used and has to be made again.
@@ -127,29 +135,36 @@ impl Drop for Reading<'_> {
 impl Row {
     pub fn read(r: &rusqlite::Row) -> Result<std::result::Result<Self, Broken>> {
         let seq = r.get(1)?;
-        let (vector, pieces, codes): (Vec<u8>, Vec<u8>, Vec<u8>) = (r.get(4)?, r.get(5)?, r.get(6)?);
+        let bytes = |i: usize| r.get::<_, Vec<u8>>(i);
         let ready = Ready {
             start: r.get(2)?,
             end: r.get(3)?,
-            vector: codes_from(&vector).first().copied().unwrap_or_default(),
-            pieces: pieces.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
-            codes: codes_from(&codes),
+            vector: codes_from(&bytes(4)?).first().copied().unwrap_or_default(),
+            pieces: numbers_from(&bytes(5)?),
+            coded: numbers_from(&bytes(6)?),
+            codes: codes_from(&bytes(7)?),
         };
-        if ready.pieces.len() != ready.codes.len() {
-            return Ok(Err(Broken::Entry(seq)));
-        }
-        Ok(Ok(Self { seq, ready, shelf: r.get(7)?, at: r.get(8)? }))
+        let row = Self { seq, ready, shelf: r.get(8)?, at: r.get(9)? };
+        Ok(if row.passage().is_sound() { Ok(row) } else { Err(Broken::Entry(seq)) })
     }
     pub fn passage(&self) -> Passage<'_> {
+        self.ready.passage(self.seq, self.shelf, self.at)
+    }
+}
+
+impl Ready {
+    /// What an index needs of it, with what the log says about the entry.
+    pub fn passage(&self, entry: u64, shelf: u32, at: i64) -> Passage<'_> {
         Passage {
-            entry: self.seq,
-            start: self.ready.start,
-            end: self.ready.end,
-            shelf: self.shelf,
-            at: self.at,
-            vector: self.ready.vector,
-            pieces: &self.ready.pieces,
-            codes: &self.ready.codes,
+            entry,
+            start: self.start,
+            end: self.end,
+            shelf,
+            at,
+            vector: self.vector,
+            pieces: &self.pieces,
+            coded: &self.coded,
+            codes: &self.codes,
         }
     }
 }
@@ -250,8 +265,8 @@ impl Store {
     /// entries that were replaced or forgotten meanwhile. Returns false, without having done
     /// anything, if others were writing until `end`.
     pub fn done(&self, all: &[Read], end: Option<Instant>) -> Result<bool> {
-        if all.iter().flat_map(|r| &r.passages).any(|p| p.pieces.len() != p.codes.len()) {
-            return Err(Error::Invalid("every word piece needs a code"));
+        if all.iter().flat_map(|r| &r.passages).any(|p| !p.passage(0, 0, 0).is_sound()) {
+            return Err(Error::Invalid("every code needs a word piece"));
         }
         let Some(end) = end else {
             self.write_done(&self.writer(), all, self.patience)?;
@@ -280,16 +295,17 @@ impl Store {
                 continue;
             }
             for p in &r.passages {
-                let pieces: Vec<u8> = p.pieces.iter().flat_map(|x| x.to_le_bytes()).collect();
                 t.prepare_cached(
-                    "INSERT INTO pending (seq, start, end, vector, pieces, codes) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO pending (seq, start, end, vector, pieces, coded, codes)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
                 )?
                 .execute(params![
                     r.seq,
                     p.start,
                     p.end,
                     bytes_of(&[p.vector]),
-                    pieces,
+                    bytes_of_numbers(&p.pieces),
+                    bytes_of_numbers(&p.coded),
                     bytes_of(&p.codes)
                 ])?;
             }

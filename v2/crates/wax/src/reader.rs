@@ -10,7 +10,7 @@ use std::{
     },
 };
 use wax_core::{
-    code::signs,
+    code::{Code, enough, signs},
     index::Question,
     passage::{Cut, cut},
 };
@@ -83,12 +83,16 @@ impl Reader {
     pub fn passage(&self, pieces: &[Piece], m: &mut Meaning) -> Ready {
         assert!(!pieces.is_empty() && pieces.len() <= wax_model::MAX_PIECES);
         self.model.read(Role::Passage, pieces, m);
+        let codes: Vec<Code> = m.words.chunks_exact(DIM).map(signs).collect();
+        // Nobody looks for a comma.
+        let enough = enough(&codes, |i| self.model.tokenizer.is_word(pieces[i].id));
         Ready {
             start: pieces[0].start,
             end: pieces[pieces.len() - 1].end,
             vector: signs(&m.whole),
             pieces: pieces.iter().map(|p| p.id).collect(),
-            codes: m.words.chunks_exact(DIM).map(signs).collect(),
+            coded: enough.iter().map(|&i| i as u16).collect(),
+            codes: enough.into_iter().map(|i| codes[i]).collect(),
         }
     }
 

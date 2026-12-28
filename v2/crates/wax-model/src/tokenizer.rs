@@ -51,6 +51,11 @@ impl Tokenizer {
         self.names.get(id as usize).map_or("[UNK]", |n| n)
     }
 
+    /// Whether a piece has a letter or digit, and is not only a sign such as a comma.
+    pub fn is_word(&self, id: u16) -> bool {
+        self.name(id).chars().any(char::is_alphanumeric)
+    }
+
     /// Splits text into pieces, without the start and end markers.
     ///
     /// # Panics

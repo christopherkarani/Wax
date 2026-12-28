@@ -35,7 +35,11 @@ fn read(text: &str) -> Vec<Ready> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let one = |(i, w): (usize, &[&str])| {
         let (pieces, codes): (Vec<u16>, Vec<Code>) = w.iter().map(|w| word(w)).unzip();
-        Ready { start: i as u32, end: i as u32 + 1, vector: codes[0], pieces, codes }
+        // As if every third said nothing new.
+        let coded: Vec<u16> = (0..w.len() as u16).filter(|i| i % 3 != 2).collect();
+        let vector = codes[0];
+        let codes = coded.iter().map(|&i| codes[i as usize]).collect();
+        Ready { start: i as u32, end: i as u32 + 1, vector, pieces, coded, codes }
     };
     words.chunks(5).enumerate().map(one).collect()
 }
@@ -88,19 +92,7 @@ fn find_in_log(s: &Store, text: &str) -> Vec<(u64, f32)> {
     all.reverse();
     let ready: Vec<(u64, Ready)> =
         all.iter().flat_map(|e| read(e.text.as_ref().unwrap()).into_iter().map(|r| (e.seq, r))).collect();
-    let passages: Vec<Passage> = ready
-        .iter()
-        .map(|(entry, r)| Passage {
-            entry: *entry,
-            start: r.start,
-            end: r.end,
-            shelf: 0,
-            at: 0,
-            vector: r.vector,
-            pieces: &r.pieces,
-            codes: &r.codes,
-        })
-        .collect();
+    let passages: Vec<Passage> = ready.iter().map(|(entry, r)| r.passage(*entry, 0, 0)).collect();
     let data = Segment::build(&passages, CODES.vocabulary, CODES.model);
     let segment = Segment::open(Arc::new(Aligned::new(&data))).unwrap();
     find(&[Part { segment: &segment, gone: &Gone::default() }], text)
@@ -173,7 +165,7 @@ fn forgotten_text_is_nowhere_on_disk() {
     let dir = tempfile::tempdir().unwrap();
     let other = open(dir.path());
     let secret = "swordfish zanzibar quicksilver marmalade";
-    let codes: Vec<u8> = word("quicksilver").1.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let codes: Vec<u8> = word("zanzibar").1.iter().flat_map(|w| w.to_le_bytes()).collect();
     // Found in the queue, in the pending rows and in a segment, in turn.
     for stage in [0, 2, 1] {
         let s = open(dir.path());

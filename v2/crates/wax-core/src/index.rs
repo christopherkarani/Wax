@@ -33,7 +33,8 @@ pub struct Gone {
     /// One bit per passage, 64 to a word. Missing words count as zero.
     bits: Vec<u64>,
     passages: usize,
-    pieces: usize,
+    /// How many codes of word pieces they have.
+    codes: usize,
     /// How many of them hold each word piece.
     counts: HashMap<u16, u32>,
     ones: Option<Box<[[u64; BITS]; 2]>>,
@@ -50,7 +51,7 @@ impl Gone {
         self.bits[passage / 64] |= 1 << (passage % 64);
         let p = segment.passage(passage);
         self.passages += 1;
-        self.pieces += p.pieces.len();
+        self.codes += p.codes.len();
         let mut pieces = p.pieces.to_vec();
         pieces.sort_unstable();
         pieces.dedup();
@@ -96,8 +97,8 @@ impl Part<'_> {
     fn passages(&self) -> usize {
         self.segment.len() - self.gone.passages
     }
-    fn pieces(&self) -> usize {
-        self.segment.pieces_total() - self.gone.pieces
+    fn codes(&self) -> usize {
+        self.segment.codes_total() - self.gone.codes
     }
     /// How many passages hold `piece`.
     fn count(&self, piece: u16) -> usize {
@@ -175,7 +176,7 @@ impl Asked {
         }
         let sum = |f: &dyn Fn(&Part) -> usize| parts.iter().map(f).sum::<usize>() as f64;
         let passages = sum(&|p| p.passages());
-        let words = lean(parts, false, sum(&|p| p.pieces()), 2000.0);
+        let words = lean(parts, false, sum(&|p| p.codes()), 2000.0);
         let whole = lean(parts, true, passages, 200.0);
         let weight = |&t: &u16| {
             let holds = sum(&|p| p.count(t));
@@ -199,10 +200,11 @@ impl Asked {
     /// For each piece of the question, the piece of a passage closest to it, how close it is from 0
     /// to 1, and its share of the score.
     pub fn explain(&self, segment: &Segment, passage: usize) -> Vec<Match> {
-        let codes = segment.codes(passage);
+        let (codes, coded) = (segment.codes(passage), segment.coded(passage));
         let whole: f32 = self.weights.iter().sum();
         let one = |(p, w): (&Probe, &f32)| {
-            let (d, piece) = codes.iter().enumerate().map(|(i, c)| (p.distance(c), i)).min()?;
+            let (d, piece) = codes.iter().zip(coded).map(|(c, &i)| (p.distance(c), i)).min()?;
+            let piece = piece as usize;
             Some(Match { piece, similarity: p.similarity(d), share: w / whole })
         };
         self.probes.iter().zip(&self.weights).filter_map(one).collect()
@@ -547,6 +549,7 @@ mod tests {
     #[derive(Clone)]
     struct Item {
         pieces: Vec<u16>,
+        coded: Vec<u16>,
         codes: Vec<Code>,
         vector: Code,
         entry: u64,
@@ -562,9 +565,11 @@ mod tests {
         (0..n)
             .map(|i| {
                 let len = 1 + r.below(20) as usize;
+                let coded: Vec<u16> = (0..len as u16).filter(|&i| i == 0 || r.below(3) > 0).collect();
                 Item {
                     pieces: (0..len).map(|_| (r.below(60) * r.below(30)) as u16).collect(),
-                    codes: (0..len).map(|_| signs(&number(r))).collect(),
+                    codes: coded.iter().map(|_| signs(&number(r))).collect(),
+                    coded,
                     vector: signs(&number(r)),
                     entry: i as u64 * 2 / 3,
                     shelf: r.below(70) as u32,
@@ -584,6 +589,7 @@ mod tests {
                 at: i.at,
                 vector: i.vector,
                 pieces: &i.pieces,
+                coded: &i.coded,
                 codes: &i.codes,
             })
             .collect();

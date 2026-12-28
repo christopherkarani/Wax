@@ -66,6 +66,31 @@ impl Probe {
     }
 }
 
+/// Two codes with fewer different signs than this say almost the same.
+const ALIKE: u32 = 70;
+
+/// In a text of so few pieces, such as a single fact, every one of them can decide what comes first, and
+/// leaving some out saves little.
+const FEW: usize = 32;
+
+/// Which codes are enough to find a passage by: those that say something else than all before them,
+/// of the ones that `matters` says yes to. If it never does, any of them.
+///
+/// A question is only compared with the nearest code, so others that are close to that one hardly
+/// change anything. On the benchmarks this finds as much with half of the codes or less. Of a
+/// short text, all that matter are kept.
+pub fn enough(codes: &[Code], matters: impl Fn(usize) -> bool) -> Vec<usize> {
+    let any = (0..codes.len()).any(&matters);
+    let mut enough: Vec<usize> = Vec::new();
+    for (i, code) in codes.iter().enumerate() {
+        let differ = |&k: &usize| codes[k].iter().zip(code).map(|(a, b)| (a ^ b).count_ones()).sum::<u32>();
+        if (!any || matters(i)) && (codes.len() <= FEW || enough.iter().all(|k| differ(k) >= ALIKE)) {
+            enough.push(i);
+        }
+    }
+    enough
+}
+
 /// Runs a function built for the bit-counting instructions this CPU has.
 macro_rules! fast {
     ($body:ident($($a:ident),+)) => {{
@@ -237,6 +262,25 @@ mod tests {
             let p = Probe::new(&[odd; BITS]);
             assert_eq!(p.similarity(p.distance(&signs(&q))), 0.0);
         }
+    }
+
+    #[test]
+    fn codes_that_say_the_same_are_left_out() {
+        let mut r = Rng::new(3);
+        let mut one = || signs(&unit(&mut r));
+        let (a, b) = (one(), one());
+        let near = |mut c: Code, n: usize| {
+            (0..n).for_each(|i| c[i % 6] ^= 1 << (i / 6));
+            c
+        };
+        let few = [a, near(a, 69), b, near(a, 70), near(b, 3), a];
+        let many = [&few[..], &[a; FEW]].concat();
+        assert_eq!(enough(&many, |_| true), [0, 2, 3]);
+        assert_eq!(enough(&many, |i| i > 0), [1, 2]);
+        assert_eq!(enough(&many, |_| false), [0, 2, 3]);
+        assert_eq!(enough(&few, |_| true), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(enough(&few, |i| i != 2), [0, 1, 3, 4, 5]);
+        assert_eq!(enough(&[], |_| true), [0; 0]);
     }
 
     #[test]

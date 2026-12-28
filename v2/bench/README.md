@@ -15,15 +15,16 @@ more than a point lower than in [expected.json](expected.json).
 
 | Evidence in a brief of | 2,000 tokens | 4,000 | 8,000 | p50 with 4,000 | Messages |
 | --- | --- | --- | --- | --- | --- |
-| LoCoMo, 1,535 questions | 87.1% | 92.3% | 96.0% | 11 ms | 5,882 |
-| LongMemEval-S, 479 questions | 94.6% | 97.9% | 99.2% | 37 ms | 246,595 |
-| BEAM 100K, 355 questions | 70.8% | 77.6% | 83.6% | 20 ms | 5,732 |
+| LoCoMo, 1,535 questions | 86.5% | 92.1% | 96.1% | 10 ms | 5,882 |
+| LongMemEval-S, 479 questions | 95.2% | 97.9% | 99.3% | 41 ms | 246,595 |
+| BEAM 100K, 355 questions | 70.2% | 77.3% | 84.0% | 19 ms | 5,732 |
 
 A message counts if any of it is there, because a brief tells the parts that fit the question and only
 begins others. The command also says how much of the text of the evidence was told. With 4,000 tokens
-that is 92.0%, 96.4% and 70.2%.
+that is 91.8%, 96.7% and 69.7%.
 
-The times are from a virtual machine with four cores. A few questions do not say where their answer is,
+The times are from a virtual machine with four cores. A search through all 246,595 messages of LongMemEval
+at once takes 21 ms there (p95 44 ms), and its index 1.5 GB. A few questions do not say where their answer is,
 so they do not count here.
 
 With `--answers MODEL`, Claude also answers each question from the brief alone and then judges the

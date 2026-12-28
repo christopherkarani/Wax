@@ -207,11 +207,11 @@ mod tests {
     fn segment(said: &[Said]) -> Segment {
         let codes: Vec<Vec<_>> =
             said.iter().map(|s| s.2.iter().map(|&w| signs(&meaning(w))).collect()).collect();
-        let one = |(s, codes): (&Said<'_>, &Vec<_>)| (s.0, s.1, s.2.to_vec(), codes.clone());
-        let all: Vec<_> = said.iter().zip(&codes).map(one).collect();
-        let passages: Vec<Passage> = all
+        let coded: Vec<u16> = (0..100).collect();
+        let passages: Vec<Passage> = said
             .iter()
-            .map(|(entry, shelf, pieces, codes)| Passage {
+            .zip(&codes)
+            .map(|((entry, shelf, pieces), codes)| Passage {
                 entry: *entry,
                 start: 0,
                 end: 1,
@@ -219,6 +219,7 @@ mod tests {
                 at: *entry as i64,
                 vector: codes[0],
                 pieces,
+                coded: &coded[..codes.len()],
                 codes,
             })
             .collect();

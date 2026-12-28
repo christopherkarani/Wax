@@ -17,7 +17,7 @@ use std::{
 use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 /// How many entries to look through for rules at once. This takes about a tenth of a second.
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
@@ -91,6 +91,7 @@ CREATE TABLE pending (
   end    INTEGER NOT NULL,
   vector BLOB NOT NULL,
   pieces BLOB NOT NULL,
+  coded  BLOB NOT NULL,             -- which of the pieces have a code
   codes  BLOB NOT NULL
 );
 CREATE INDEX pending_seq ON pending (seq);
@@ -122,6 +123,12 @@ const SINCE: [&str; VERSION as usize - 1] = [
        PRIMARY KEY (seq, start)) WITHOUT ROWID;
      CREATE TABLE finder (version INTEGER NOT NULL, seen INTEGER NOT NULL);",
     "CREATE INDEX log_marks ON log (seq) WHERE kind = 3;",
+    // The codes are of an earlier version too, so all that was in here is made again.
+    "DROP TABLE pending;
+     CREATE TABLE pending (row INTEGER PRIMARY KEY AUTOINCREMENT, seq INTEGER NOT NULL,
+       start INTEGER NOT NULL, end INTEGER NOT NULL, vector BLOB NOT NULL, pieces BLOB NOT NULL,
+       coded BLOB NOT NULL, codes BLOB NOT NULL);
+     CREATE INDEX pending_seq ON pending (seq);",
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort

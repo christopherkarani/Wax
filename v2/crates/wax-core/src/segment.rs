@@ -11,9 +11,9 @@ use std::{fmt, ops::Range, sync::Arc};
 
 /// Passages per block of the word list. Whole blocks that cannot win are skipped.
 pub(crate) const BLOCK: usize = 64;
-const MAGIC: &[u8; 8] = b"WAXSEG01";
+const MAGIC: &[u8; 8] = b"WAXSEG02";
 const ALIGN: usize = 64;
-const SECTIONS: usize = 14;
+const SECTIONS: usize = 16;
 /// The marker, the number of passages, the size of the vocabulary and the model; then where each
 /// section starts, where the last one ends, and the checksum of each; then the checksum of all that.
 const HEADER: usize = 24 + 8 * (2 * SECTIONS + 1) + 8;
@@ -39,9 +39,19 @@ pub struct Passage<'a> {
     /// When the entry was said, in milliseconds since 1970.
     pub at: i64,
     pub vector: Code,
-    /// The word pieces, and a code for each.
     pub pieces: &'a [u16],
+    /// Which of the pieces have a code, and the codes. Others say nothing that these do not.
+    pub coded: &'a [u16],
     pub codes: &'a [Code],
+}
+
+impl Passage<'_> {
+    /// Whether each code belongs to a piece.
+    pub fn is_sound(&self) -> bool {
+        self.coded.len() == self.codes.len()
+            && self.coded.is_sorted_by(|a, b| a < b)
+            && self.coded.last().is_none_or(|&last| (last as usize) < self.pieces.len())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,13 +117,15 @@ const WHEN: usize = 3;
 const VECTOR: usize = 4;
 const FIRST: usize = 5;
 const PIECE: usize = 6;
-const CODE: usize = 7;
-const TERM: usize = 8;
-const COUNT: usize = 9;
-const BLOCKS: usize = 10;
-const START: usize = 11;
-const POST: usize = 12;
-const ONES: usize = 13;
+const FIRST_CODE: usize = 7;
+const CODED: usize = 8;
+const CODE: usize = 9;
+const TERM: usize = 10;
+const COUNT: usize = 11;
+const BLOCKS: usize = 12;
+const START: usize = 13;
+const POST: usize = 14;
+const ONES: usize = 15;
 
 /// Item `i` of a list that says where each thing starts and, one further on, where it ends.
 fn range(starts: &[u32], i: usize) -> Range<usize> {
@@ -147,14 +159,14 @@ impl Segment {
     /// the model knows, and `model` identifies the model that made the codes.
     ///
     /// # Panics
-    /// If the passages are out of order, one does not have a code for each piece, or there are more
+    /// If the passages are out of order, one has codes that belong to no piece, or there are more
     /// than 2^32 pieces in all, which is about 17 million long passages. A segment made from such
     /// passages would look sound and give wrong answers.
     pub fn build(passages: &[Passage], vocabulary: usize, model: u64) -> Vec<u8> {
         let total: usize = passages.iter().map(|p| p.pieces.len()).sum();
         assert!(u32::try_from(total).is_ok(), "too many word pieces for one segment");
         assert!(passages.is_sorted_by_key(|p| p.entry), "passages are out of order");
-        assert!(passages.iter().all(|p| p.pieces.len() == p.codes.len()), "a piece has no code");
+        assert!(passages.iter().all(Passage::is_sound), "a code belongs to no piece");
         let mut found: Vec<u64> = Vec::with_capacity(total);
         let mut sorted = Vec::new();
         for (i, p) in passages.iter().enumerate() {
@@ -198,13 +210,14 @@ impl Segment {
         terms.resize(vocabulary + 1, blocks.len() as u32);
         starts.push(posts.len() as u32);
 
-        let mut first = Vec::with_capacity(passages.len() + 1);
-        let mut n = 0u32;
-        for p in passages {
-            first.push(n);
-            n += p.pieces.len() as u32;
-        }
-        first.push(n);
+        let starts_of = |long: fn(&Passage) -> usize| {
+            let mut n = 0;
+            let ends = passages.iter().map(move |p| {
+                n += long(p) as u32;
+                n
+            });
+            std::iter::once(0).chain(ends).map(u32::to_le_bytes)
+        };
 
         let mut w = Writer::new(passages.len(), vocabulary, model);
         w.section(passages.iter().map(|p| p.entry.to_le_bytes()));
@@ -212,8 +225,10 @@ impl Segment {
         w.section(passages.iter().map(|p| p.shelf.to_le_bytes()));
         w.section(passages.iter().map(|p| p.at.to_le_bytes()));
         w.section(passages.iter().flat_map(|p| p.vector.map(u64::to_le_bytes)));
-        w.section(first.iter().map(|x| x.to_le_bytes()));
+        w.section(starts_of(|p| p.pieces.len()));
         w.section(passages.iter().flat_map(|p| p.pieces.iter().map(|x| x.to_le_bytes())));
+        w.section(starts_of(|p| p.codes.len()));
+        w.section(passages.iter().flat_map(|p| p.coded.iter().map(|x| x.to_le_bytes())));
         w.section(passages.iter().flat_map(|p| p.codes.iter().flat_map(|c| c.map(u64::to_le_bytes))));
         w.section(terms.iter().map(|x| x.to_le_bytes()));
         w.section(counts.iter().map(|x| x.to_le_bytes()));
@@ -264,8 +279,10 @@ impl Segment {
             && sized(FIRST, 4, passages + 1)
             && sized(TERM, 4, vocabulary + 1)
             && sized(COUNT, 4, vocabulary)
-            && sized(PIECE, 2, s.pieces_total())
-            && sized(CODE, 48, s.pieces_total())
+            && sized(PIECE, 2, s.all::<u32>(FIRST)[passages] as usize)
+            && sized(FIRST_CODE, 4, passages + 1)
+            && sized(CODED, 2, s.codes_total())
+            && sized(CODE, 48, s.codes_total())
             && sized(ONES, 8, 2 * BITS))
         {
             return Err(Damaged("a part is too short"));
@@ -295,9 +312,9 @@ impl Segment {
     pub(crate) fn ones(&self, whole: bool) -> &[u64] {
         &self.all(ONES)[whole as usize * BITS..][..BITS]
     }
-    /// The number of word pieces in all passages together.
-    pub fn pieces_total(&self) -> usize {
-        self.all::<u32>(FIRST)[self.passages] as usize
+    /// The number of codes of word pieces in all passages together.
+    pub fn codes_total(&self) -> usize {
+        self.all::<u32>(FIRST_CODE)[self.passages] as usize
     }
 
     /// The number of passages.
@@ -326,10 +343,11 @@ impl Segment {
         &self.all(VECTOR)[..self.passages]
     }
     pub fn codes(&self, i: usize) -> &[Code] {
-        self.all(CODE).get(self.pieces_of(i)).unwrap_or(&[])
+        self.all(CODE).get(range(self.all(FIRST_CODE), i)).unwrap_or(&[])
     }
-    fn pieces_of(&self, i: usize) -> Range<usize> {
-        range(self.all(FIRST), i)
+    /// Which pieces of a passage those codes are for.
+    pub fn coded(&self, i: usize) -> &[u16] {
+        self.all(CODED).get(range(self.all(FIRST_CODE), i)).unwrap_or(&[])
     }
     pub fn passage(&self, i: usize) -> Passage<'_> {
         let span = self.all::<[u32; 2]>(SPAN)[i];
@@ -340,7 +358,8 @@ impl Segment {
             shelf: self.shelves()[i],
             at: self.times()[i],
             vector: self.vectors()[i],
-            pieces: self.all(PIECE).get(self.pieces_of(i)).unwrap_or(&[]),
+            pieces: self.all(PIECE).get(range(self.all(FIRST), i)).unwrap_or(&[]),
+            coded: self.coded(i),
             codes: self.codes(i),
         }
     }
@@ -412,21 +431,24 @@ mod tests {
     use super::*;
     use crate::testing::Rng;
 
-    fn sample(n: usize) -> (Vec<Vec<u16>>, Vec<Vec<Code>>) {
+    /// The pieces, which of them have a code, and the codes.
+    type Sample = (Vec<u16>, Vec<u16>, Vec<Code>);
+    fn sample(n: usize) -> Vec<Sample> {
         let mut r = Rng::new(3);
         (0..n)
             .map(|_| {
                 let len = 1 + r.below(30) as usize;
                 let ids = (0..len).map(|_| (r.below(40) * r.below(40)) as u16).collect();
-                (ids, (0..len).map(|_| std::array::from_fn(|_| r.next())).collect())
+                let coded: Vec<u16> = (0..len as u16).filter(|&i| i == 0 || r.below(3) > 0).collect();
+                let codes = coded.iter().map(|_| std::array::from_fn(|_| r.next())).collect();
+                (ids, coded, codes)
             })
-            .unzip()
+            .collect()
     }
-    fn passages<'a>(s: &'a (Vec<Vec<u16>>, Vec<Vec<Code>>)) -> Vec<Passage<'a>> {
-        s.0.iter()
-            .zip(&s.1)
+    fn passages(s: &[Sample]) -> Vec<Passage<'_>> {
+        s.iter()
             .enumerate()
-            .map(|(i, (pieces, codes))| Passage {
+            .map(|(i, (pieces, coded, codes))| Passage {
                 entry: i as u64 / 2 * 3,
                 start: i as u32,
                 end: i as u32 + 9,
@@ -434,6 +456,7 @@ mod tests {
                 at: -(i as i64),
                 vector: codes[0],
                 pieces,
+                coded,
                 codes,
             })
             .collect()
@@ -449,7 +472,7 @@ mod tests {
         assert!((0..300).all(|i| seg.passage(i) == want[i]));
         assert_eq!((seg.find(3), seg.find(4), seg.find(0)), (2..4, 4..4, 0..2));
         for piece in 0..2000u16 {
-            let holds: Vec<usize> = (0..300).filter(|&i| s.0[i].contains(&piece)).collect();
+            let holds: Vec<usize> = (0..300).filter(|&i| s[i].0.contains(&piece)).collect();
             assert_eq!(seg.count(piece) as usize, holds.len());
             let got: Vec<usize> = seg
                 .postings(piece)
@@ -468,11 +491,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a piece has no code")]
-    fn a_piece_without_a_code_is_refused() {
+    #[should_panic(expected = "a code belongs to no piece")]
+    fn a_code_without_a_piece_is_refused() {
         let s = sample(3);
         let mut p = passages(&s);
-        p[1].codes = &p[1].codes[1..];
+        p[1].coded = &p[1].coded[1..];
         Segment::build(&p, 2000, 7);
     }
 

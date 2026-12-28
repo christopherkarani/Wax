@@ -12,8 +12,8 @@ pub enum Role {
 }
 
 /// Has to change whenever this code would make other codes from the same model file: when text is
-/// split, centred or turned differently.
-pub const READING: u32 = 1;
+/// split, centred or turned differently. Also when others of them are kept.
+pub const READING: u32 = 2;
 
 /// The most word pieces that fit beside the marks the model needs around them.
 pub const MAX_PIECES: usize = MAX_LEN - LEAD - 1;

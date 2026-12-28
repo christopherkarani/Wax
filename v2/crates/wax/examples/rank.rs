@@ -74,16 +74,7 @@ fn main() {
             .iter()
             .enumerate()
             .flat_map(|(entry, d)| ready[known[d["text"].as_str().unwrap()]].iter().map(move |r| (entry, r)))
-            .map(|(entry, r)| Passage {
-                entry: entry as u64,
-                start: r.start,
-                end: r.end,
-                shelf: 0,
-                at: 0,
-                vector: r.vector,
-                pieces: &r.pieces,
-                codes: &r.codes,
-            })
+            .map(|(entry, r)| r.passage(entry as u64, 0, 0))
             .collect();
         let data = Segment::build(&passages, reader.codes().vocabulary, reader.codes().model);
         let segment = Segment::open(Arc::new(Aligned::new(&data))).unwrap();
