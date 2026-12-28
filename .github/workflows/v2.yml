@@ -62,6 +62,13 @@ jobs:
           picture recall -section recall -question "when do I have to pay for the flat?"
           picture memories -section memories
           picture checks -section checks
+      - name: Print small pictures, for whoever cannot download them
+        if: always()
+        run: |
+          for p in pictures/*.png; do
+            sips -Z 1300 -s format jpeg -s formatOptions 45 "$p" --out small.jpg > /dev/null
+            echo "PICTURE $(basename "$p" .png) $(base64 -i small.jpg | tr -d '\n')"
+          done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
