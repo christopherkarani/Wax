@@ -43,7 +43,8 @@ and so is anything between `<private>` and `</private>`. Runs of `claude -p` are
 neither is what was said before you connected it, which `wax import claude-code` brings in.
 
 If you used Wax 1, `wax import wax-1` brings in what it remembers, from any of its versions. What you
-had it forget or correct stays behind, and its stores are not changed. If Claude Code uses Wax 1,
+had it forget or correct stays behind, and its stores are not changed. You can do it again at any time:
+it adds what is new, and forgets what Wax 1 has forgotten since. If Claude Code uses Wax 1,
 `wax connect claude-code --replace` takes its hooks, its plugin and its server out of the way.
 
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and

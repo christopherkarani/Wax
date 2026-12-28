@@ -170,12 +170,16 @@ extension Check {
         about: "Brings in a store that Wax 1 wrote, with memories that were corrected and forgotten in it, and asks about "
             + "them. Your own Wax 1 store is not touched."
     ) { bench in
-        let old = bench.folder.appending(path: "old.wax")
-        guard let zipped = Command.url(of: "Resources/wax-1.gz", or: "crates/wax-v1/tests/everything.wax.gz") else {
-            throw Command.Problem("The store that Wax 1 wrote is missing.")
+        func store(_ name: String) async throws -> URL {
+            guard let zipped = Command.url(of: "Resources/wax-1/\(name).wax.gz", or: "crates/wax-v1/tests/\(name).wax.gz") else {
+                throw Command.Problem("The store that Wax 1 wrote is missing.")
+            }
+            let copy = bench.folder.appending(path: "\(name).wax.gz")
+            try Data(contentsOf: zipped).write(to: copy)
+            _ = try await Command.run(URL(filePath: "/usr/bin/gunzip"), [copy.path(percentEncoded: false)])
+            return copy.deletingPathExtension()
         }
-        try Data(contentsOf: zipped).write(to: old.appendingPathExtension("gz"))
-        _ = try await Command.run(URL(filePath: "/usr/bin/gunzip"), [old.appendingPathExtension("gz").path(percentEncoded: false)])
+        let old = try await store("everything")
         let before = try Data(contentsOf: old)
 
         let wax = try await WaxStore.open(at: bench.store)
@@ -184,11 +188,12 @@ extension Check {
             done.memories == 13 && done.new == 13 && done.failed.isEmpty && done.unreadable == 0,
             "It brings in \(done.memories) memories, facts and handoffs.")
         await bench.expect(
-            done.forgotten == 2 && done.over == 2,
+            done.forgotten == 2 && done.over == 3,
             "\(done.forgotten) that were forgotten and \(done.over) that were replaced or are over stay behind.")
         try await wax.settle()
         for (question, answer, who) in [
-            ("How high is the mast?", "The mast is 12 metres high.", Speaker.user),
+            ("How high is the mast?", "The mast is 12 metres high.", Speaker.agent),
+            ("Where did I sail with a kind wind?", "I sailed to Texel yesterday", .user),
             ("Where does the boat lie?", "boat lies in Enkhuizen", .agent),
             ("What has to be done after the sail plan?", "Rename the mast types", .agent),
         ] {
@@ -201,8 +206,20 @@ extension Check {
             !all.contains { $0.contains("11 metres") || $0.contains("mooring") || $0.contains("Hoorn") || $0.contains("Delft") },
             "Nothing that was corrected or forgotten in Wax 1 comes back.")
         let again = try await wax.importWax1(from: [old])
-        await bench.expect(again.new == 0, "Doing it again adds nothing.")
+        await bench.expect(again.new == 0 && again.withdrawn == 0, "Doing it again changes nothing.")
         await bench.expect(try Data(contentsOf: old) == before, "The store of Wax 1 is as it was.")
+
+        // Two copies of another store, before and after something was forgotten in it.
+        let first = try await wax.importWax1(from: [store("earlier")])
+        let second = try await wax.importWax1(from: [store("later")])
+        await bench.expect(
+            first.new == 11 && second.new == 4 && second.withdrawn == 3,
+            "What is forgotten or corrected in Wax 1 later is taken away here too: \(second.withdrawn) memories.")
+        let now = try await wax.memories(limit: 100).compactMap(\.text)
+        await bench.expect(
+            !now.contains { $0.hasPrefix("The harbour opens") || $0.contains("sail is red") }
+                && now.contains("The sail is blue."),
+            "The harbour is forgotten, and the sail is blue and no longer red.")
     }
 
     static let sameEverywhere = Check(

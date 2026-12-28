@@ -20,10 +20,13 @@ public struct NewMemory: Encodable, Sendable {
     public var key: String?
     /// Anything else to keep with it.
     public var meta: JSON?
+    /// When it is over. From then on it is not found any more, and soon after it is erased. Never,
+    /// if nil.
+    public var until: Date?
 
     public init(
         _ text: String, from who: Speaker = .user, in space: String = "", thread: String = "",
-        at: Date? = nil, key: String? = nil, meta: JSON? = nil
+        at: Date? = nil, key: String? = nil, meta: JSON? = nil, until: Date? = nil
     ) {
         self.text = text
         self.who = who
@@ -32,10 +35,11 @@ public struct NewMemory: Encodable, Sendable {
         self.at = at
         self.key = key
         self.meta = meta
+        self.until = until
     }
 
     enum CodingKeys: CodingKey {
-        case text, who, space, thread, at, key, meta
+        case text, who, space, thread, at, key, meta, until
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -47,6 +51,7 @@ public struct NewMemory: Encodable, Sendable {
         try c.encodeIfPresent(at?.wax, forKey: .at)
         try c.encodeIfPresent(key, forKey: .key)
         try c.encodeIfPresent(meta, forKey: .meta)
+        try c.encodeIfPresent(until?.wax, forKey: .until)
     }
 }
 
@@ -69,9 +74,11 @@ public struct Memory: Identifiable, Hashable, Sendable, Decodable {
     public let replaces: UUID?
     /// False once it is corrected or forgotten.
     public let isCurrent: Bool
+    /// When it is over and forgotten by itself.
+    public let until: Date?
 
     enum CodingKeys: String, CodingKey {
-        case id, text, who, space, thread, at, saved, key, meta, replaces
+        case id, text, who, space, thread, at, saved, key, meta, replaces, until
         case sequence = "seq"
         case isCurrent = "current"
     }
@@ -90,6 +97,7 @@ public struct Memory: Identifiable, Hashable, Sendable, Decodable {
         meta = try c.decodeIfPresent(JSON.self, forKey: .meta)
         replaces = try c.decodeIfPresent(UUID.self, forKey: .replaces)
         isCurrent = try c.decode(Bool.self, forKey: .isCurrent)
+        until = try c.decodeIfPresent(Int64.self, forKey: .until).map(Date.init(wax:))
     }
 }
 
@@ -302,14 +310,19 @@ public struct Moved: Decodable, Hashable, Sendable {
     public let memories: Int
     /// How many of these were not in the store yet.
     public let new: Int
+    /// How many were brought in earlier and are now forgotten here too, because they were forgotten
+    /// or corrected there since.
+    public let withdrawn: Int
     /// How many were left out because they were deleted or forgotten there,
     public let forgotten: Int
     /// or corrected since, or not true any more, or only meant to be kept until some day,
     public let over: Int
     /// or because they are damaged or not a text,
     public let unreadable: Int
-    /// or longer than a memory can be.
+    /// or longer than a memory can be,
     public let tooLong: Int
+    /// or nothing but a password or something private, which was saved by itself.
+    public let `private`: Int
 
     public struct Failed: Decodable, Hashable, Sendable {
         public let store: String
@@ -317,7 +330,7 @@ public struct Moved: Decodable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case stores, failed, memories, new, forgotten, over, unreadable
+        case stores, failed, memories, new, withdrawn, forgotten, over, unreadable, `private`
         case tooLong = "too_long"
     }
 }

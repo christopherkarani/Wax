@@ -1,12 +1,16 @@
 //! Bringing in what Wax 1 remembered.
 
-use crate::{Error, New, Result, Wax, Who, secrets::without_secrets};
+use crate::{Entry, Error, Id, New, Result, Wax, Who, secrets::without_secrets};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 use wax_store::LONGEST;
-use wax_v1::{From1, Memory};
+use wax_v1::{Found, From1, Memory, Why};
+
+/// How much is saved at once.
+const BATCH: usize = 512;
 
 /// What was brought in from stores of Wax 1.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,36 +23,40 @@ pub struct Moved {
     pub memories: usize,
     /// How many of them were not in the store yet.
     pub new: usize,
+    /// How many were brought in earlier and are now forgotten here too, because they were forgotten
+    /// or corrected there since.
+    pub withdrawn: usize,
     /// How many were left out because they were deleted or forgotten there,
     pub forgotten: usize,
     /// or corrected since, or not true any more, or only meant to be kept until some day,
     pub over: usize,
     /// or because they are damaged or not a text,
     pub unreadable: usize,
-    /// or longer than a memory can be.
+    /// or longer than a memory can be,
     pub too_long: usize,
+    /// or nothing but a password or something private, which was saved by itself.
+    pub private: usize,
 }
 
-/// The stores where Wax 1 keeps what it remembers, unless it was told otherwise: the one for good,
-/// and one for each session of an agent.
+/// The store where Wax 1 keeps what it remembers, if there is one, unless it was told otherwise.
+///
+/// What an agent saved during a session is in a store of its own at first, and what is worth keeping
+/// is copied to this one when the session ends. The rest is not shown any more, so it is not brought
+/// in from there either.
 pub fn wax_1_stores() -> Vec<PathBuf> {
-    let Some(home) = std::env::home_dir() else { return Vec::new() };
-    let sessions = std::fs::read_dir(home.join(".local/share/waxmcp/sessions"));
-    let mut sessions: Vec<PathBuf> = sessions.into_iter().flatten().flatten().map(|f| f.path()).collect();
-    sessions.retain(|s| s.extension().is_some_and(|e| e == "wax") && s.is_file());
-    sessions.sort();
-    let main = home.join(".wax/memory.wax");
-    main.is_file().then_some(main).into_iter().chain(sessions).collect()
+    let main = std::env::home_dir().map(|h| h.join(".wax/memory.wax"));
+    main.filter(|m| m.is_file()).into_iter().collect()
 }
 
 impl Wax {
     /// Saves what stores of Wax 1 remember, such as [`wax_1_stores`], and leaves out what was
     /// forgotten or replaced there. Their projects become spaces and their sessions threads. If
-    /// several people share a store, each gets spaces of their own, as in `alice` and
-    /// `alice/garden`.
+    /// several people share a store, each gets spaces of their own, as in `user:alice` and
+    /// `user:alice/garden`.
     ///
     /// Those stores are not changed, and they can be in use. Doing it again adds only what is new,
-    /// and a memory that is in several stores is saved once.
+    /// and forgets what was brought in earlier but was forgotten or replaced there since. What was
+    /// forgotten here does not come back.
     pub fn import_wax_1(&self, stores: &[PathBuf]) -> Result<Moved> {
         let mut done = Moved::default();
         for store in stores {
@@ -62,30 +70,154 @@ impl Wax {
     }
 
     fn import_one(&self, store: &Path, done: &mut Moved) -> std::result::Result<(), Stopped> {
-        let mut batch = Vec::new();
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
-        let left = wax_v1::read(store, now, |memory| {
-            let new = new(memory, now);
-            if new.text.len() > LONGEST {
-                done.too_long += 1;
-                return Ok(());
-            }
-            done.memories += 1;
-            batch.push(new);
-            if batch.len() == 512 {
-                done.new += self.remember_all(&batch)?.new;
-                batch.clear();
-            }
-            Ok::<_, Stopped>(())
+        let mut mover =
+            Mover { wax: self, now, done, new: Vec::new(), old: Vec::new(), spaces: HashMap::new() };
+        let all = wax_v1::read(store, now, |found| match found {
+            Found::Memory(m) => mover.bring(m),
+            Found::Gone(key, why) => mover.withdraw(key, why),
         });
         // Whatever could be read is worth keeping.
-        done.new += self.remember_all(&batch)?.new;
-        let left = left?;
-        done.forgotten += left.forgotten;
-        done.over += left.over;
-        done.unreadable += left.unreadable;
+        mover.save()?;
+        all
+    }
+}
+
+struct Mover<'a> {
+    wax: &'a Wax,
+    now: i64,
+    done: &'a mut Moved,
+    /// To be saved, and then to be forgotten.
+    new: Vec<New>,
+    old: Vec<Id>,
+    /// The spaces for the folders that came up.
+    spaces: HashMap<String, String>,
+}
+impl Mover<'_> {
+    fn bring(&mut self, mut m: Memory) -> std::result::Result<(), Stopped> {
+        // What was saved by itself may have a password in it. The first versions did not look.
+        if m.notes.contains_key("wax.capture") {
+            m.text = without_secrets(m.text);
+            if m.text.trim().is_empty() {
+                self.done.private += 1;
+                return Ok(());
+            }
+        }
+        if m.text.len() > LONGEST {
+            self.done.too_long += 1;
+            return Ok(());
+        }
+        self.done.memories += 1;
+        let begins = format!("wax-1:{}", m.key);
+        let key = m.cut.as_ref().map_or_else(|| begins.clone(), |c| format!("{begins}:{c}"));
+        let before = self.wax.shared.store.with_key(&begins)?;
+        let is_this = |e: &&Entry| e.key.as_ref() == Some(&key);
+        let is_cut = m.cut.is_some();
+        if !before.iter().any(|e| is_this(&e)) {
+            // If it is there without its text, it is forgotten here. If it is there and nothing is
+            // cut out of this one, then this is from an older copy of the store.
+            if !before.is_empty() && !(is_cut && before.iter().any(|e| e.text.is_some())) {
+                return Ok(());
+            }
+            let new = self.converted(m, key.clone())?;
+            self.new.push(new);
+        }
+        if is_cut {
+            // It was brought in when it still had the words that are cut out now.
+            let with_them = before.iter().filter(|e| !is_this(e) && e.text.is_some());
+            self.old.extend(with_them.map(|e| e.id));
+        }
+        if self.new.len() >= BATCH { self.save() } else { Ok(()) }
+    }
+
+    fn withdraw(&mut self, key: Option<String>, why: Why) -> std::result::Result<(), Stopped> {
+        *match why {
+            Why::Forgotten => &mut self.done.forgotten,
+            Why::Over => &mut self.done.over,
+            Why::Unreadable => &mut self.done.unreadable,
+        } += 1;
+        let Some(key) = key.filter(|_| why != Why::Unreadable) else { return Ok(()) };
+        for e in self.wax.shared.store.with_key(&format!("wax-1:{key}"))? {
+            // If it was corrected here, what it says now may still be right.
+            if e.text.is_some() && (e.current || why == Why::Forgotten) {
+                self.old.push(e.id);
+                self.done.withdrawn += 1;
+            }
+        }
+        if self.old.len() >= BATCH { self.save() } else { Ok(()) }
+    }
+
+    fn save(&mut self) -> std::result::Result<(), Stopped> {
+        // In this order, so that nothing is lost if this is the last thing that happens.
+        if !self.new.is_empty() {
+            self.done.new += self.wax.remember_all(&self.new)?.new;
+            self.new.clear();
+        }
+        if !self.old.is_empty() {
+            self.wax.forget(&self.old)?;
+            self.old.clear();
+        }
         Ok(())
     }
+
+    fn converted(&mut self, m: Memory, key: String) -> std::result::Result<New, Stopped> {
+        // It is a name, or the folder of the project.
+        let is_folder = |p: &String| {
+            p.starts_with(['/', '\\']) || p.get(1..3).is_some_and(|c| [":\\", ":/"].contains(&c))
+        };
+        let folder = m.project.clone().filter(is_folder);
+        let project = match (&folder, m.project) {
+            (Some(folder), _) => Some(self.space(folder)?),
+            (None, project) => project,
+        };
+        Ok(New {
+            text: m.text,
+            who: match m.from {
+                From1::User => Who::User,
+                From1::Agent => Who::Agent,
+                From1::File => Who::Document,
+            },
+            space: space(m.user, project),
+            thread: m.session.unwrap_or_default(),
+            at: Some(m.at.clamp(0, self.now)),
+            key: Some(key),
+            meta: match folder {
+                // Whatever is saved there from now on belongs with it.
+                Some(folder) => Some(serde_json::json!({ "wax_1": m.notes, "folder": folder }).to_string()),
+                None if m.notes.is_empty() => None,
+                None => Some(serde_json::json!({ "wax_1": m.notes }).to_string()),
+            },
+            until: m.until,
+        })
+    }
+
+    /// The space for a folder, which may be gone, or on another computer. Then nothing tells whether
+    /// it is the same as another one with its name, so this has the name of its parent too.
+    fn space(&mut self, folder: &str) -> std::result::Result<String, Stopped> {
+        if let Some(space) = self.spaces.get(folder) {
+            return Ok(space.clone());
+        }
+        // It looks at what is saved.
+        self.save()?;
+        let mut space = self.wax.space_of(folder)?;
+        if self.spaces.values().any(|s| *s == space) && !Path::new(folder).exists() {
+            let mut parts = folder.rsplit(['/', '\\']).filter(|p| !p.is_empty());
+            if let (Some(name), Some(parent)) = (parts.next(), parts.next()) {
+                space = format!("{parent}/{name}");
+            }
+        }
+        self.spaces.insert(folder.into(), space.clone());
+        Ok(space)
+    }
+}
+
+/// People and projects may have the same names, so those of people begin with something that no
+/// project gets here.
+fn space(user: Option<String>, project: Option<String>) -> String {
+    let project = project.map(|p| if p.starts_with("user:") { p.replacen(':', "%3A", 1) } else { p });
+    let Some(user) = user else { return project.unwrap_or_default() };
+    let user = user.replace('%', "%25").replace('/', "%2F");
+    project.map_or_else(|| format!("user:{user}"), |p| format!("user:{user}/{p}"))
 }
 
 /// Why it ended early: one of the two stores.
@@ -104,24 +236,18 @@ impl From<wax_v1::Error> for Stopped {
     }
 }
 
-fn new(m: Memory, now: i64) -> New {
-    let key = Some(format!("wax-1:{}", m.key()));
-    // What was saved by itself may have a password in it. The first versions did not look.
-    let itself = m.notes.contains_key("wax.capture");
-    New {
-        text: if itself { without_secrets(m.text) } else { m.text },
-        who: match m.from {
-            From1::User => Who::User,
-            From1::Agent => Who::Agent,
-            From1::File => Who::Document,
-        },
-        space: match (m.user, m.project) {
-            (Some(user), Some(project)) => format!("{user}/{project}"),
-            (user, project) => user.or(project).unwrap_or_default(),
-        },
-        thread: m.session.unwrap_or_default(),
-        at: Some(m.at.clamp(0, now)),
-        key,
-        meta: (!m.notes.is_empty()).then(|| serde_json::json!({ "wax_1": m.notes }).to_string()),
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn spaces() {
+        let space = |user: Option<&str>, project: Option<&str>| {
+            super::space(user.map(str::to_owned), project.map(str::to_owned))
+        };
+        assert_eq!(space(None, None), "");
+        assert_eq!(space(None, Some("boat")), "boat");
+        assert_eq!(space(Some("boat"), None), "user:boat");
+        assert_eq!(space(Some("a"), Some("b/c")), "user:a/b/c");
+        assert_eq!(space(Some("a/b"), Some("c")), "user:a%2Fb/c");
+        assert_eq!(space(None, Some("user:a")), "user%3Aa");
     }
 }

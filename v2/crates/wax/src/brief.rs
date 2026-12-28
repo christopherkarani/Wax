@@ -461,6 +461,7 @@ mod tests {
             meta: None,
             replaces: None,
             current: true,
+            until: None,
         }
     }
     fn told<'a>(entry: &'a Entry, parts: &[Range<usize>]) -> Told<'a> {

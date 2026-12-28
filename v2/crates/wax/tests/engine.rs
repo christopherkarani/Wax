@@ -1,7 +1,7 @@
 //! The whole of Wax with the real model.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use wax::*;
@@ -523,26 +523,81 @@ fn projects_with_the_same_name_stay_apart() {
 }
 
 #[test]
+fn follows_what_wax_1_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let old = |name: &str| wax_1_store(dir.path(), name);
+    let all = |space: Option<&str>| {
+        let found = wax.list(Page { space, most: 100, ..Page::default() }).unwrap();
+        found.into_iter().map(|e| e.text.unwrap()).collect::<Vec<_>>()
+    };
+    let (earlier, later) = (old("earlier"), old("later"));
+    let done = wax.import_wax_1(std::slice::from_ref(&earlier)).unwrap();
+    assert_eq!((done.memories, done.new, done.private, done.withdrawn), (11, 11, 1, 0));
+    // Two projects of the same name, one whose name only looks like that, and a person.
+    assert_eq!(all(Some("boat")), ["Varnish the deck twice."]);
+    assert_eq!(all(Some("two/boat")), ["Never varnish the deck."]);
+    assert_eq!(all(Some("org/boat")), ["Paint the hull at org/boat."]);
+    assert_eq!(all(Some("user:boat")), ["Boat is what they call me."]);
+    let find = |begins: &str| {
+        let page = Page { most: 100, ..Page::default() };
+        wax.list(page).unwrap().into_iter().find(|e| e.text.as_ref().unwrap().starts_with(begins))
+    };
+    assert_eq!(find("The shed").unwrap().until, Some(4_102_444_800_000));
+    let sister = find("My sister").unwrap().id;
+    // Nothing tells which is right if one is corrected in both places, so both are there then.
+    let sail = wax.correct(find("The sail").unwrap().id, "The sail is brown.", Who::User).unwrap();
+    wax.forget(&[find("Paint the hull").unwrap().id]).unwrap();
+
+    // Since then, one was forgotten there, one corrected, one lost some words, and a fact changed.
+    let done = wax.import_wax_1(std::slice::from_ref(&later)).unwrap();
+    assert_eq!((done.memories, done.new, done.withdrawn), (11, 4, 2));
+    let now = all(None);
+    for gone in ["The harbour", "The sail is red", "boat lies in Hoorn", "Paint the hull"] {
+        assert!(!now.iter().any(|t| t.starts_with(gone)), "{gone}");
+    }
+    for there in [
+        "The sail is blue.",
+        "The sail is brown.",
+        "My sister Anna . She likes tea.",
+        "boat lies in Enkhuizen",
+    ] {
+        assert_eq!(now.iter().filter(|t| *t == there).count(), 1, "{there}");
+    }
+    assert_eq!(now.len(), 11);
+    assert_eq!(wax.get(sister).unwrap().unwrap().text, None);
+    assert_eq!(wax.history(sail).unwrap()[0].text.as_deref(), Some("The sail is red."));
+
+    // Nothing changes any more, and an older copy does not bring anything back but what was only
+    // forgotten there.
+    let again = wax.import_wax_1(&[later]).unwrap();
+    assert_eq!((again.new, again.withdrawn), (0, 0));
+    assert_eq!(all(None), now);
+    wax.import_wax_1(&[earlier]).unwrap();
+    assert!(find("My sister").unwrap().text.unwrap().ends_with("Anna . She likes tea."));
+    assert_eq!(all(None), now);
+}
+
+/// A store that Wax 1 wrote.
+fn wax_1_store(folder: &Path, name: &str) -> PathBuf {
+    let zipped = format!("{}/../wax-v1/tests/{name}.wax.gz", env!("CARGO_MANIFEST_DIR"));
+    let zipped = std::fs::read(zipped).unwrap();
+    let plain = miniz_oxide::inflate::decompress_to_vec(&zipped[10..zipped.len() - 8]).unwrap();
+    std::fs::write(folder.join(name), plain).unwrap();
+    folder.join(name)
+}
+
+#[test]
 fn takes_over_from_wax_1() {
     let dir = tempfile::tempdir().unwrap();
     let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
-    let old = |name: &str| {
-        let zipped = format!("{}/../wax-v1/tests/{name}.wax.gz", env!("CARGO_MANIFEST_DIR"));
-        let zipped = std::fs::read(zipped).unwrap();
-        let file = dir.path().join(name);
-        std::fs::write(
-            &file,
-            miniz_oxide::inflate::decompress_to_vec(&zipped[10..zipped.len() - 8]).unwrap(),
-        )
-        .unwrap();
-        file
-    };
+    let old = |name: &str| wax_1_store(dir.path(), name);
     let (store, other) = (old("everything"), dir.path().join("other"));
     std::fs::write(&other, "something else").unwrap();
     let done = wax.import_wax_1(&[other.clone(), store.clone(), store.clone()]).unwrap();
     assert_eq!(done.failed, [(other, "this is not a store of Wax 1".to_owned())]);
-    assert_eq!((done.stores, done.memories, done.new), (2, 26, 13));
-    assert_eq!((done.forgotten, done.over, done.unreadable, done.too_long), (4, 4, 0, 0));
+    assert_eq!((done.stores, done.memories, done.new, done.withdrawn), (2, 26, 13, 0));
+    assert_eq!((done.forgotten, done.over, done.unreadable, done.too_long), (4, 6, 0, 0));
     assert!(wax.settle(LONG).unwrap());
 
     let find = |question: &str| wax.recall(&Ask::new(question)).unwrap().hits.remove(0).entry;
@@ -555,7 +610,7 @@ fn takes_over_from_wax_1() {
     assert_eq!((e.who, &*e.space, &*e.thread), (Who::Agent, "boat", "5b6c1c1e-7f1f-4f5e-8a68-0c5cf5b5a001"));
     let mut spaces: Vec<String> = wax.spaces().unwrap().into_iter().map(|s| s.0).collect();
     spaces.sort();
-    assert_eq!(spaces, ["", "alice", "alice/shed", "boat"]);
+    assert_eq!(spaces, ["", "boat", "user:alice", "user:alice/shed"]);
 
     // What is forgotten here stays forgotten, and a later look at the old store adds what is new.
     wax.forget(&[find("What is Alice afraid of?").id]).unwrap();

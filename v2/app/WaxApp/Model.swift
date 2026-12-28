@@ -141,6 +141,7 @@ final class Model {
                 let left = done.forgotten + done.over
                 news = "Added \(done.new.formatted()) of the \(done.memories.formatted()) memories in Wax 1."
                     + (left > 0 ? " \(left.formatted()) that were forgotten or replaced stayed there." : "")
+                    + (done.withdrawn > 0 ? " Forgot \(done.withdrawn.formatted()) that Wax 1 has forgotten since." : "")
             }
             let lost = done.unreadable + done.tooLong
             if let failed = done.failed.first {

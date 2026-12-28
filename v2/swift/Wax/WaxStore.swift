@@ -151,13 +151,13 @@ public final class WaxStore: Sendable {
         try await call(Import(folder: folder.path(percentEncoded: false)))
     }
 
-    /// Saves what Wax 1 remembers: in these files, or else in `~/.wax/memory.wax` and the sessions
-    /// of its agents. What was forgotten or replaced there is left out. Its projects become spaces
-    /// and its sessions threads. If several people share a store, each gets spaces of their own, as
-    /// in `alice` and `alice/garden`.
+    /// Saves what Wax 1 remembers: in these files, or else in `~/.wax/memory.wax`. What was
+    /// forgotten or replaced there is left out. Its projects become spaces and its sessions threads.
+    /// If several people share a store, each gets spaces of their own, as in `user:alice` and
+    /// `user:alice/garden`.
     ///
     /// Those files are not changed, and Wax 1 can be using them. Doing it again adds only what is
-    /// new.
+    /// new, and forgets what was brought in earlier but was forgotten or replaced there since.
     @discardableResult
     public func importWax1(from stores: [URL]? = nil) async throws -> Moved {
         try await call(ImportWax1(stores: stores?.map { $0.path(percentEncoded: false) }))

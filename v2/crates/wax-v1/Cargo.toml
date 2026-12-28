@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "serialize"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "serialize"] }
 sha2 = "0.11"
 
 [lints]
@@ -16,3 +16,4 @@ workspace = true
 
 [dev-dependencies]
 miniz_oxide = "0.9"
+tempfile = "3"

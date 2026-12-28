@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use wax_v1::{Error, From1, Left, Memory, read};
+use wax_v1::{Error, Found, From1, Memory, Why, read};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -24,13 +24,30 @@ fn file(name: &str, bytes: &[u8]) -> PathBuf {
     folder.join("memory.wax")
 }
 
-fn all(path: &Path) -> Result<(Vec<Memory>, Left), Error> {
-    let mut all = Vec::new();
-    let left = read(path, NOW, |m| {
-        all.push(m);
+/// The memories, and how many were forgotten, are over and cannot be read.
+fn all(path: &Path) -> Result<(Vec<Memory>, [usize; 3]), Error> {
+    let (mut all, mut left) = (Vec::new(), [0; 3]);
+    read(path, NOW, |found| {
+        match found {
+            Found::Memory(m) => all.push(m),
+            Found::Gone(_, why) => left[why as usize] += 1,
+        }
         Ok::<_, Error>(())
     })?;
     Ok((all, left))
+}
+
+/// What is gone, by the text that it had in another copy of the store.
+fn gone<'a>(path: &Path, before: &'a [Memory]) -> Vec<(&'a str, Why)> {
+    let mut gone = Vec::new();
+    read(path, NOW, |found| {
+        if let Found::Gone(Some(key), why) = found {
+            gone.extend(before.iter().find(|m| m.key == key).map(|m| (&*m.text, why)));
+        }
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    gone
 }
 
 #[test]
@@ -39,7 +56,7 @@ fn reads_what_released_versions_wrote() {
         let bytes = unzipped(version);
         let path = file(version, &bytes);
         let (found, left) = all(&path).unwrap();
-        assert_eq!(left, Left { forgotten: 1, over: 0, unreadable: 0 }, "{version}");
+        assert_eq!(left, [1, 0, 0], "{version}");
         assert_eq!(found.len(), 101);
         let mut texts = found.iter().map(|m| m.text.as_str());
         for i in (0..60).filter(|&i| i != 7) {
@@ -71,17 +88,18 @@ fn reads_what_released_versions_wrote() {
 fn leaves_out_what_wax_1_would_not_show() {
     let path = file("everything", &unzipped("everything"));
     let (found, left) = all(&path).unwrap();
-    // A place that was forgotten and a fact that was; the first height of the mast and a memory
-    // that was only kept for a while.
-    assert_eq!(left, Left { forgotten: 2, over: 2, unreadable: 0 });
+    // A place that was forgotten and a fact that was; the first height of the mast, where the boat
+    // lay before, and a memory that was only kept for a while.
+    assert_eq!(left, [2, 3, 0]);
     let got: Vec<(From1, Option<&str>, Option<&str>, &str)> =
         found.iter().map(|m| (m.from, m.user.as_deref(), m.project.as_deref(), &*m.text)).collect();
     let (boat, alice) = (Some("boat"), Some("alice"));
     let saved = [
         // Wax 1 had written the date after "yesterday".
         (From1::User, None, boat, "I sailed to Texel yesterday and the wind was kind."),
-        (From1::Agent, None, boat, "You need a new anchor before the summer."),
-        (From1::User, None, None, "The mast is 12 metres high."),
+        (From1::Agent, None, Some("/Users/sailor/code/boat"), "You need a new anchor before the summer."),
+        // Nothing tells whether it was the user or an agent who corrected this.
+        (From1::Agent, None, None, "The mast is 12 metres high."),
         // Where she lives was forgotten.
         (From1::Agent, None, None, "My sister Anna . She likes tea. We meet on Sundays."),
         (From1::Agent, None, None, "The user is a carpenter"),
@@ -107,11 +125,42 @@ fn leaves_out_what_wax_1_would_not_show() {
 
     let path = file("unfinished", &unzipped("unfinished"));
     let (found, left) = all(&path).unwrap();
-    assert_eq!(left, Left { forgotten: 2, over: 2, unreadable: 0 });
+    assert_eq!(left, [2, 2, 0]);
     assert!(found[..7].iter().map(|m| &*m.text).eq(saved.iter().map(|s| s.3)));
     assert_eq!(found[7].text, "Written just before the lights went out.");
     assert_eq!(found.len(), 8);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Two copies of a store, before and after something was forgotten and corrected in it.
+#[test]
+fn names_what_is_gone_since() {
+    let (one, two) = (file("earlier", &unzipped("earlier")), file("later", &unzipped("later")));
+    let (before, after) = (all(&one).unwrap().0, all(&two).unwrap().0);
+    let changes = [
+        ("The harbour opens at seven.", Why::Forgotten),
+        ("The sail is red.", Why::Over),
+        ("boat lies in Hoorn", Why::Over),
+    ];
+    assert_eq!(gone(&two, &before), changes);
+    assert_eq!(gone(&one, &before), []);
+    let find =
+        |all: &[Memory], begins: &str| all.iter().find(|m| m.text.starts_with(begins)).unwrap().clone();
+    // Its name stays the same when words are cut out of it.
+    let (whole, cut) = (find(&before, "My sister"), find(&after, "My sister"));
+    assert_eq!((&*whole.text, whole.cut), ("My sister Anna lives in Delft. She likes tea.", None));
+    assert_eq!((&*cut.text, cut.cut.is_some()), ("My sister Anna . She likes tea.", true));
+    assert_eq!(whole.key, cut.key);
+    assert_eq!(find(&after, "The shed").until, Some(4_102_444_800_000));
+    assert_eq!(find(&before, "The sail").from, From1::User);
+    // It says so of the user, but it was saved by an agent.
+    assert_eq!(find(&before, "The agent says").from, From1::Agent);
+    let new: Vec<&str> =
+        after.iter().filter(|m| before.iter().all(|b| b.key != m.key)).map(|m| &*m.text).collect();
+    assert_eq!(new, ["The sail is blue.", "The new ferry has two decks.", "boat lies in Enkhuizen"]);
+    for path in [one, two] {
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 
 /// Whatever is wrong with a file, it is told apart from a store that is just empty, and nothing
@@ -146,7 +195,7 @@ fn survives_damaged_stores() {
     let at = (0..bytes.len()).filter(|&n| bytes[n..].starts_with(b"of geese")).nth(1).unwrap();
     bytes[at] = b'O';
     let (found, left) = look(&bytes).unwrap();
-    assert_eq!((found.len(), left.unreadable), (whole.len() - 1, 1));
+    assert_eq!((found.len(), left), (whole.len() - 1, [2, 3, 1]));
     // The end of the file is missing, or something else follows it.
     let used = good.len();
     for cut in [1, 64, 65, 5000, 100_000] {

@@ -481,9 +481,14 @@ fn the_latest_conversations() {
     assert_eq!(look(&wax, ever, (1, 9)), [["b2 again", "b1"]]);
     assert_eq!((s.thread_of("b3").unwrap().as_deref(), s.thread_of("b4").unwrap()), (Some("b"), None));
     assert!(s.last_saved("a").unwrap().is_some() && s.last_saved("A").unwrap().is_none());
+    // Only a text by that name counts, and not one that is deeper inside.
     let folder = || s.latest_meta("wax", "folder").unwrap();
     assert_eq!(folder(), None);
-    for (key, meta) in [("a4", r#"{"folder": "/wax"}"#), ("a5", r#"{"in": "a folder"}"#)] {
+    for (key, meta) in [
+        ("a4", r#"{"folder": "/wax"}"#),
+        ("a5", r#"{"in": "a folder"}"#),
+        ("a6", r#"{"of": {"folder": "/x"}, "folder": 1}"#),
+    ] {
         s.save(&[New { meta: Some(meta.into()), ..in_thread(key, "wax", "a", Who::User, 1 << 50) }]).unwrap();
         assert_eq!(folder().as_deref(), Some(r#"{"folder": "/wax"}"#));
     }
@@ -491,7 +496,83 @@ fn the_latest_conversations() {
     // What took place long ago may have been saved only now.
     s.save(&[in_thread("old", "wax", "old", Who::User, 1)]).unwrap();
     let all = look(&wax, i64::MIN..i64::MAX, (9, 1));
-    assert_eq!((all.first().unwrap()[0].as_str(), all.last().unwrap()[0].as_str()), ("a5", "old"));
+    assert_eq!((all.first().unwrap()[0].as_str(), all.last().unwrap()[0].as_str()), ("a6", "old"));
+}
+
+#[test]
+fn some_things_are_only_kept_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let soon =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 + 1500;
+    let until = |text: &str, until: Option<i64>| New { until, ..said(text) };
+    let long = until("the shed is rented", Some(soon + 1_000_000));
+    let saved = s
+        .save(&[until("the ferry is late", Some(soon)), until("the tide is low", Some(soon)), long])
+        .unwrap()
+        .ids;
+    // What it is corrected to is over at the same time.
+    let tide = s.correct(saved[1], "the tide is high", Who::User).unwrap();
+    assert_eq!(s.entry(tide).unwrap().unwrap().until, Some(soon));
+    settle(&s);
+    assert_eq!(s.list(Page { most: 9, ..Page::default() }).unwrap().len(), 3);
+    assert!(!s.expire().unwrap());
+
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    // It cannot be found any more, even before it is erased.
+    let shed = |all: Vec<Entry>| {
+        assert_eq!(all.iter().map(|e| e.text.as_deref()).collect::<Vec<_>>(), [Some("the shed is rented")]);
+    };
+    shed(s.list(Page { most: 9, ..Page::default() }).unwrap());
+    shed(s.latest(&Shelves::default(), 0..i64::MAX, (9, 9)).unwrap().concat());
+    shed(s.entries(&[1, 2, 3, 4]).unwrap());
+    let ferry = s.entry(saved[0]).unwrap().unwrap();
+    assert!(ferry.text.is_none() && !ferry.current);
+    assert!(matches!(s.correct(tide, "x", Who::User), Err(Error::NotFound(_))));
+    assert!(holds(&on_disk(dir.path()), b"the ferry is late"));
+    while s.expire().unwrap() {}
+    settle(&s);
+    assert_eq!(s.stats().unwrap().current, 1);
+    drop(s);
+    let all = on_disk(dir.path());
+    for gone in ["the ferry is late", "the tide is low", "the tide is high"] {
+        assert!(!holds(&all, gone.as_bytes()), "{gone}");
+    }
+}
+
+#[test]
+fn keys_that_begin_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let keys = ["a:1", "a:1:x", "a:1:\u{10FFFF}", "a:10", "a:2", "b", "a"];
+    let ids = s.save(&keys.map(|k| New { key: Some(k.into()), ..said(k) })).unwrap().ids;
+    s.forget(&[ids[1]]).unwrap();
+    let find = |begins: &str| -> Vec<(String, bool)> {
+        s.with_key(begins).unwrap().into_iter().map(|e| (e.key.unwrap(), e.current)).collect()
+    };
+    let found = |all: &[(&str, bool)]| all.iter().map(|&(k, c)| (k.to_owned(), c)).collect::<Vec<_>>();
+    assert_eq!(find("a:1:"), found(&[("a:1:x", false), ("a:1:\u{10FFFF}", true)]));
+    assert_eq!(find("a:1").len(), 4);
+    assert_eq!(find("b"), found(&[("b", true)]));
+    assert_eq!(find("c"), []);
+    assert_eq!(find("a:1:\u{10FFFF}"), found(&[("a:1:\u{10FFFF}", true)]));
+    assert!(s.with_key("").is_err());
+}
+
+#[test]
+fn a_store_from_before_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = open(dir.path()).save(&[said("the boat is blue")]).unwrap().ids[0];
+    let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    db.execute_batch("DROP INDEX log_until; ALTER TABLE log DROP COLUMN until; PRAGMA user_version = 1;")
+        .unwrap();
+    drop(db);
+    let s = open(dir.path());
+    assert_eq!(s.entry(id).unwrap().unwrap().text.as_deref(), Some("the boat is blue"));
+    s.save(&[New { until: Some(1), ..said("long over") }]).unwrap();
+    assert_eq!(s.list(Page { most: 9, ..Page::default() }).unwrap().len(), 1);
+    drop(s);
+    assert_eq!(open(dir.path()).stats().unwrap().ever, 2);
 }
 
 #[test]

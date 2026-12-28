@@ -147,7 +147,7 @@ enum Origin {
     /// What Wax 1 remembers, except for what was forgotten or replaced. Its stores are not changed
     #[command(name = "wax-1")]
     Wax1 {
-        /// Its files [default: ~/.wax/memory.wax and the sessions of its agents]
+        /// Its files [default: ~/.wax/memory.wax]
         stores: Vec<PathBuf>,
     },
 }
@@ -320,7 +320,7 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
         What::Import { from: Origin::Wax1 { stores } } if stores.is_empty() => {
             *stores = wax_1_stores();
             if stores.is_empty() {
-                return Err("there is no store of Wax 1 in the usual places; say where it is"
+                return Err("there is no store of Wax 1 in ~/.wax/memory.wax; say where it is"
                     .to_owned()
                     .into());
             }
@@ -465,11 +465,15 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
                     (count(m.memories, "memory", "memories"), count(m.stores, "store", "stores"));
                 writeln!(out, "{memories} in {stores} of Wax 1, {} of them new.", m.new)?;
             }
+            if m.withdrawn > 0 {
+                writeln!(out, "Forgot {} here that Wax 1 does not remember any more.", m.withdrawn)?;
+            }
             for (n, why) in [
                 (m.forgotten, "that were forgotten"),
                 (m.over, "that were replaced or are over"),
                 (m.unreadable, "that are damaged"),
                 (m.too_long, "that are too long"),
+                (m.private, "with nothing but passwords or private parts in them"),
             ] {
                 if n > 0 {
                     writeln!(out, "Left out {n} {why}.")?;

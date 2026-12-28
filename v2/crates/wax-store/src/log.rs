@@ -18,7 +18,7 @@ use std::{
 };
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 /// The longest text of one memory, in bytes: a long book.
 pub const LONGEST: usize = 16 << 20;
 
@@ -37,13 +37,15 @@ CREATE TABLE log (
   key     TEXT,                     -- the caller's own name for it, so that nothing is saved twice
   meta    TEXT,                     -- the caller's own notes, as JSON
   text    TEXT,                     -- gone once forgotten
-  ended   INTEGER                   -- the seq of what replaced it or had it forgotten
+  ended   INTEGER,                  -- the seq of what replaced it or had it forgotten
+  until   INTEGER                   -- when it is to be forgotten by itself
 );
 CREATE UNIQUE INDEX log_origin ON log (origin, n);
 CREATE INDEX log_ended ON log (ended) WHERE ended IS NOT NULL;
 CREATE INDEX log_shelf ON log (shelf, seq);
 CREATE INDEX log_at ON log (at);
 CREATE INDEX log_target ON log (target) WHERE target IS NOT NULL;
+CREATE INDEX log_until ON log (until) WHERE until IS NOT NULL AND text IS NOT NULL;
 -- Not unique, because two copies of a store may each have saved it before they are merged.
 CREATE INDEX log_key ON log (key) WHERE key IS NOT NULL;
 
@@ -96,6 +98,11 @@ CREATE TABLE segment (
 CREATE TABLE purge (seq INTEGER PRIMARY KEY);
 -- What made the codes in pending and in the segments.
 CREATE TABLE made (version INTEGER NOT NULL, model INTEGER NOT NULL);
+";
+/// What a store of version 1 does not have.
+const SINCE_1: &str = "
+ALTER TABLE log ADD COLUMN until INTEGER;
+CREATE INDEX log_until ON log (until) WHERE until IS NOT NULL AND text IS NOT NULL;
 ";
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort
@@ -188,6 +195,9 @@ pub struct New {
     pub key: Option<String>,
     /// Your own notes, as JSON. Wax gives them back and never looks inside.
     pub meta: Option<String>,
+    /// When it is over, in milliseconds since 1970. From then on it is not found any more, and
+    /// soon after it is erased for good. `None` means never.
+    pub until: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,6 +218,8 @@ pub struct Entry {
     pub replaces: Option<Id>,
     /// False once it is replaced or forgotten.
     pub current: bool,
+    /// When it is over and forgotten by itself.
+    pub until: Option<i64>,
 }
 
 /// What came of saving.
@@ -284,23 +296,29 @@ pub struct Moment {
     pub minute: u32,
 }
 
-const ENTRY: &str = "SELECT log.seq, id, text, who, space, thread, at, saved, key, meta, kind, target, ended
+const ENTRY: &str = "SELECT log.seq, id, text, who, space, thread, at, saved, key, meta, kind, target, ended,
+    until, ifnull(until <= unixepoch('subsec') * 1000, false)
   FROM log JOIN shelf USING (shelf)";
 
+/// Which of them can be found: those that were not replaced or forgotten, and are not over.
+const CURRENT: &str = "ended IS NULL AND ifnull(until > unixepoch('subsec') * 1000, true)";
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
+    // It may take a moment until it is really erased.
+    let over: bool = r.get(14)?;
     Ok(Entry {
         seq: r.get(0)?,
         id: r.get(1)?,
-        text: r.get(2)?,
+        text: if over { None } else { r.get(2)? },
         who: Who::from_number(r.get(3)?),
         space: r.get(4)?,
         thread: r.get(5)?,
         at: r.get(6)?,
         saved: r.get(7)?,
         key: r.get(8)?,
-        meta: r.get(9)?,
+        meta: if over { None } else { r.get(9)? },
         replaces: if r.get::<_, i64>(10)? == 1 { r.get(11)? } else { None },
-        current: r.get::<_, Option<i64>>(12)?.is_none(),
+        current: r.get::<_, Option<i64>>(12)?.is_none() && !over,
+        until: r.get(13)?,
     })
 }
 
@@ -316,6 +334,7 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> 
         let tables: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
         match (number("application_id")?, number("user_version")?) {
             (0, 0) if tables == 0 => Ok(false),
+            (APPLICATION, 1) => Ok(false),
             (APPLICATION, VERSION) => Ok(true),
             (APPLICATION, v) if v > VERSION => Err(Error::Newer),
             _ => Err(Error::NotAStore(folder.into())),
@@ -348,7 +367,8 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> 
     // Look again under the lock.
     let t = c.transaction_with_behavior(Immediate)?;
     if !ours(&t)? {
-        t.execute_batch(SCHEMA)?;
+        let is_new = t.query_row("SELECT count(*) = 0 FROM sqlite_schema", [], |r| r.get(0))?;
+        t.execute_batch(if is_new { SCHEMA } else { SINCE_1 })?;
         t.pragma_update(None, "application_id", APPLICATION)?;
         t.pragma_update(None, "user_version", VERSION)?;
     }
@@ -381,16 +401,18 @@ struct Record<'a> {
     at: i64,
     key: Option<&'a str>,
     meta: Option<&'a str>,
+    until: Option<i64>,
     text: Option<&'a str>,
 }
 
 fn write(t: &Transaction, origin: i64, now: i64, r: Record) -> Result<(u64, Id)> {
     let id = Id::new(now);
     t.prepare_cached(
-        "INSERT INTO log (id, origin, n, kind, target, shelf, at, saved, key, meta, text)
-         VALUES (?1, ?2, (SELECT ifnull(max(n), 0) + 1 FROM log WHERE origin = ?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO log (id, origin, n, kind, target, shelf, at, saved, key, meta, text, until)
+         VALUES (?1, ?2, (SELECT ifnull(max(n), 0) + 1 FROM log WHERE origin = ?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                 ?11)",
     )?
-    .execute(params![id, origin, r.kind, r.target, r.shelf, r.at, now, r.key, r.meta, r.text])?;
+    .execute(params![id, origin, r.kind, r.target, r.shelf, r.at, now, r.key, r.meta, r.text, r.until])?;
     let seq = t.last_insert_rowid() as u64;
     if r.text.is_some() {
         t.prepare_cached("INSERT INTO todo (seq) VALUES (?)")?.execute([seq])?;
@@ -455,6 +477,7 @@ impl Store {
                 at: n.at.unwrap_or(now),
                 key,
                 meta,
+                until: n.until,
                 text: Some(&n.text),
             };
             ids.push(write(&t, self.origin, now, r)?.1);
@@ -470,12 +493,16 @@ impl Store {
         self.same_file()?;
         let mut c = self.writer();
         let t = c.transaction_with_behavior(Immediate)?;
-        let find = "SELECT seq, space, thread, meta FROM log JOIN shelf USING (shelf)
-                    WHERE id = ? AND text IS NOT NULL AND ended IS NULL";
-        let old = t.query_row(find, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
-        let (seq, space, thread, meta): (u64, String, String, Option<String>) =
+        let find = format!(
+            "SELECT seq, space, thread, meta, until FROM log JOIN shelf USING (shelf)
+                    WHERE id = ? AND text IS NOT NULL AND {CURRENT}"
+        );
+        let now = now();
+        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
+        let old = t.query_row(&find, [id], row).optional()?;
+        let (seq, space, thread, meta, until): (u64, String, String, Option<String>, Option<i64>) =
             old.ok_or(Error::NotFound(id))?;
-        let (now, shelf) = (now(), shelf(&t, &space, &thread, who)?);
+        let shelf = shelf(&t, &space, &thread, who)?;
         let r = Record {
             kind: 1,
             target: Some(id),
@@ -483,6 +510,7 @@ impl Store {
             at: now,
             key: None,
             meta: meta.as_deref(),
+            until,
             text: Some(text),
         };
         let (new, new_id) = write(&t, self.origin, now, r)?;
@@ -521,6 +549,7 @@ impl Store {
                         at: now,
                         key: None,
                         meta: None,
+                        until: None,
                         text: None,
                     };
                     let (by, _) = write(&t, self.origin, now, r)?;
@@ -550,6 +579,34 @@ impl Store {
         Ok(Forgotten { ids: erased, complete })
     }
 
+    /// Forgets everything that is over by now. Returns whether there was any.
+    pub fn expire(&self) -> Result<bool> {
+        let over: Vec<Id> = {
+            let r = self.reader();
+            let mut q =
+                r.db.prepare_cached("SELECT id FROM log WHERE until <= ? AND text IS NOT NULL LIMIT 1000")?;
+            q.query_map([now()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(!over.is_empty() && !self.forget(&over)?.ids.is_empty())
+    }
+
+    /// Everything that was saved with a [`key`](New::key) that begins like this, whether it can
+    /// still be found or not.
+    pub fn with_key(&self, begins: &str) -> Result<Vec<Entry>> {
+        let r = self.reader();
+        // The first text that comes after all of them: the same, but with a later last character.
+        let mut end: Vec<char> = begins.chars().collect();
+        let end: String = loop {
+            match end.pop().map(|c| (c..=char::MAX).nth(1)) {
+                None => return Err(Error::Invalid("this is no beginning of a key")),
+                Some(None) => {}
+                Some(Some(next)) => break end.iter().chain([&next]).collect(),
+            }
+        };
+        let mut q = r.db.prepare_cached(&format!("{ENTRY} WHERE key >= ? AND key < ? ORDER BY log.seq"))?;
+        Ok(q.query_map([begins, &end], entry)?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn entry(&self, id: Id) -> Result<Option<Entry>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached(&format!("{ENTRY} WHERE id = ? AND kind < 2"))?;
@@ -560,7 +617,10 @@ impl Store {
     /// there or were forgotten.
     pub fn entries(&self, seqs: &[u64]) -> Result<Vec<Entry>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached(&format!("{ENTRY} WHERE log.seq = ? AND text IS NOT NULL"))?;
+        let mut q = r.db.prepare_cached(&format!(
+            "{ENTRY} WHERE log.seq = ? AND text IS NOT NULL
+                AND ifnull(until > unixepoch('subsec') * 1000, true)"
+        ))?;
         let found: rusqlite::Result<Vec<_>> =
             seqs.iter().map(|&s| q.query_row([s], entry).optional()).collect();
         Ok(found?.into_iter().flatten().collect())
@@ -585,7 +645,7 @@ impl Store {
         let most = i64::try_from(p.most).unwrap_or(i64::MAX);
         let get = |limit: &str, value: &dyn ToSql| -> Result<Vec<Entry>> {
             let mut q = r.db.prepare_cached(&format!(
-                "{ENTRY} WHERE kind < 2 AND log.seq < ?1 AND (?2 OR ended IS NULL) AND {limit}
+                "{ENTRY} WHERE kind < 2 AND log.seq < ?1 AND (?2 OR {CURRENT}) AND {limit}
                  ORDER BY log.seq DESC LIMIT ?3"
             ))?;
             Ok(q.query_map(params![before, p.ended, most, value], entry)?.collect::<rusqlite::Result<_>>()?)
@@ -623,14 +683,14 @@ impl Store {
         Ok(q.query_row([key], |r| r.get(0)).optional()?)
     }
 
-    /// The notes of the newest entry in a space whose notes have this word in quotes in them.
-    pub fn latest_meta(&self, space: &str, word: &str) -> Result<Option<String>> {
+    /// The notes of the newest entry in a space whose notes have a text by this name.
+    pub fn latest_meta(&self, space: &str, name: &str) -> Result<Option<String>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached(
-            "SELECT meta FROM log WHERE instr(meta, ?2) AND shelf IN (SELECT shelf FROM shelf WHERE space = ?1)
-             ORDER BY seq DESC LIMIT 1",
+            "SELECT meta FROM log WHERE instr(meta, ?2) AND json_type(meta, '$.' || ?2) = 'text'
+             AND shelf IN (SELECT shelf FROM shelf WHERE space = ?1) ORDER BY seq DESC LIMIT 1",
         )?;
-        Ok(q.query_row(params![space, format!("\"{word}\"")], |r| r.get(0)).optional()?)
+        Ok(q.query_row(params![space, format!("\"{name}\"")], |r| r.get(0)).optional()?)
     }
 
     /// The conversations that something was said in last, the newest first: `most.0` of them, and
@@ -643,10 +703,10 @@ impl Store {
         let r = self.reader();
         let mut q = r.db.prepare_cached("SELECT shelf, space, thread, who FROM shelf WHERE current > 0")?;
         let mut rows = q.query([])?;
-        let mut last = r.db.prepare_cached(
-            "SELECT at, seq FROM log WHERE shelf = ?1 AND kind < 2 AND ended IS NULL AND at >= ?2 AND at < ?3
-             ORDER BY seq DESC LIMIT 1",
-        )?;
+        let mut last = r.db.prepare_cached(&format!(
+            "SELECT at, seq FROM log WHERE shelf = ?1 AND kind < 2 AND {CURRENT} AND at >= ?2 AND at < ?3
+             ORDER BY seq DESC LIMIT 1"
+        ))?;
         let mut found: HashMap<(String, String), (_, Vec<i64>)> = HashMap::new();
         while let Some(row) = rows.next()? {
             let (space, thread): (String, String) = (row.get(1)?, row.get(2)?);
@@ -665,7 +725,7 @@ impl Store {
         found.sort_unstable_by_key(|c| Reverse(c.0));
         found.truncate(most.0);
         let mut get = r.db.prepare_cached(&format!(
-            "{ENTRY} WHERE log.shelf = ?1 AND kind < 2 AND ended IS NULL AND at >= ?2 AND at < ?3
+            "{ENTRY} WHERE log.shelf = ?1 AND kind < 2 AND {CURRENT} AND at >= ?2 AND at < ?3
              ORDER BY log.seq DESC LIMIT ?4"
         ))?;
         let limit = i64::try_from(most.1).unwrap_or(i64::MAX);

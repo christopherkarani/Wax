@@ -2,13 +2,14 @@
 
 fn main() -> Result<(), wax_v1::Error> {
     for path in std::env::args_os().skip(1) {
-        let mut n = 0;
-        let left = wax_v1::read(path.as_ref(), now(), |m| {
-            n += 1;
-            println!("{m:?}");
+        println!("{}", path.display());
+        let done = wax_v1::read(path.as_ref(), now(), |found| {
+            println!("{found:?}");
             Ok::<_, wax_v1::Error>(())
         });
-        println!("{}: {n} memories, {left:?}", path.display());
+        if let Err(why) = done {
+            println!("{why}");
+        }
     }
     Ok(())
 }

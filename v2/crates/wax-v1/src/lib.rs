@@ -1,8 +1,9 @@
 //! Reads the stores of Wax 1, to bring what is in them into Wax 2. It never changes them.
 //!
 //! What counts is what Wax 1 itself would still show: not what was deleted, replaced or forgotten,
-//! nor its notes to itself. Every text is checked against the hash that was saved with it, so what
-//! is damaged is counted and left out.
+//! nor its notes to itself. Every text is checked against the hash that was saved with it, so
+//! nothing that is damaged gets through. What is left out is named, as it may have been brought in
+//! earlier.
 
 mod bytes;
 mod facts;
@@ -12,7 +13,6 @@ use file::{Frame, Role, sha256, slice};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
-    fs::File,
     path::Path,
 };
 
@@ -56,90 +56,149 @@ pub enum From1 {
     File,
 }
 
-/// Something that Wax 1 remembered.
+/// Something that Wax 1 remembers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Memory {
+    /// Its own name, which stays the same as long as it exists, in every copy of the store.
+    pub key: String,
+    /// If words were cut out of it, this tells what is left from what it was before.
+    pub cut: Option<String>,
     pub text: String,
     pub from: From1,
     /// When it was said, in milliseconds since 1970.
     pub at: i64,
+    /// When it is over, if it is only meant to be kept until then.
+    pub until: Option<i64>,
     /// The person it is about, in a store that several people share.
     pub user: Option<String>,
+    /// The name of a project, or the folder that it is in.
     pub project: Option<String>,
     pub session: Option<String>,
     /// Everything else that Wax 1 noted down about it.
     pub notes: BTreeMap<String, String>,
 }
-impl Memory {
-    /// The same for every copy of this memory, whichever store it is in, and for no other.
-    pub fn key(&self) -> String {
-        let mut all = self.user.clone().unwrap_or_default().into_bytes();
-        all.push(0);
-        all.extend(self.text.as_bytes());
-        let hash = sha256(&all);
-        let hash = u128::from_be_bytes(std::array::from_fn(|i| hash[i]));
-        format!("{hash:032x}:{}", self.at)
-    }
+
+/// Why something is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It was deleted or forgotten.
+    Forgotten,
+    /// It was corrected since, or is not true any more, or was only meant to be kept until some day
+    /// that is over.
+    Over,
+    /// It is damaged, or not a text.
+    Unreadable,
 }
 
-/// What was left out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Left {
-    /// Deleted or forgotten.
-    pub forgotten: usize,
-    /// Corrected since, or not true any more, or only meant to be kept until some day that is over.
-    pub over: usize,
-    /// Damaged, or not a text.
-    pub unreadable: usize,
+/// What there is in a store.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    Memory(Memory),
+    /// Something that Wax 1 would not show, with the [`key`](Memory::key) that it had when it still
+    /// did, if that is known.
+    Gone(Option<String>, Why),
 }
 
-/// Hands every memory in a store to `each`, the oldest first, and then the facts.
+/// Hands everything in a store to `each`: the memories, the oldest first, then the facts, and then
+/// what is gone.
 pub fn read<E: From<Error>>(
     path: &Path,
     now: i64,
-    mut each: impl FnMut(Memory) -> Result<(), E>,
-) -> Result<Left, E> {
-    let mut stored = file::open(File::open(path).map_err(Error::Io)?)?;
-    let mut left = Left::default();
-    let changes = Changes::of(&stored.frames);
-    let latest = latest(&stored.frames);
-    for (n, frame) in stored.frames.iter().enumerate() {
-        // If words were cut out of a memory, it was saved again without them.
-        if !is_memory(frame) || own_id(frame).is_some_and(|i| latest[&i].1 != n) {
-            continue;
-        }
-        let id = changes.any.then(|| id(frame));
-        let has = |set: &HashSet<Id>| id.is_some_and(|i| set.contains(&i));
-        if frame.deleted || has(&changes.forgotten) {
-            left.forgotten += 1;
-            continue;
-        }
-        let ended = id.and_then(|i| changes.ended.get(&i)).is_some_and(|&t| t <= now);
-        let until = number(frame, "wax.expires_at_ms").or_else(|| number(frame, "wax.fact.valid_to_ms"));
-        if frame.replaced || ended || until.is_some_and(|t| t <= now) {
-            left.over += 1;
-            continue;
-        }
-        let cuts = id.and_then(|i| changes.cuts.get(&i)).map_or(&[][..], Vec::as_slice);
-        let bytes = slice(&mut stored.file, frame.place.at, frame.place.len)?;
-        let whole = bytes.filter(|b| frame.plain && sha256(b) == frame.place.hash);
-        match whole.and_then(|b| text(b, &frame.meta, cuts)) {
-            Some(text) if text.trim().is_empty() => {}
-            Some(text) => each(memory(frame, text))?,
-            None => left.unreadable += 1,
-        }
-    }
-    match facts::facts(&mut stored.file, &stored.words, now)? {
-        Some(facts) => {
-            for f in facts {
-                let notes = BTreeMap::from([("kind".into(), "fact".into())]);
-                let (user, project, session) = (None, None, None);
-                each(Memory { text: f.text, from: From1::Agent, at: f.at, user, project, session, notes })?;
+    mut each: impl FnMut(Found) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut shown = HashSet::new();
+    let mut gone = Vec::new();
+    let mut hand = |memory: Memory| {
+        shown.insert(memory.key.clone());
+        each(Found::Memory(memory))
+    };
+    // While Wax 1 writes to the store, something may move just before it is read. Then the hash is
+    // wrong, so look where it is now.
+    let mut again: Option<HashSet<Id>> = None;
+    let mut facts = true;
+    for more in (0..3).rev() {
+        let mut stored = file::open(path)?;
+        let changes = Changes::of(&stored.frames);
+        let latest = latest(&stored.frames);
+        let mut wrong = HashSet::new();
+        // Nothing that Wax 1 wrote has more in it than there is in the file.
+        let mut budget = stored.file.metadata().map_err(Error::Io)?.len().saturating_mul(4);
+        for (n, frame) in stored.frames.iter().enumerate().filter(|(_, f)| is_memory(f)) {
+            let id = id(frame);
+            // If words were cut out of a memory, it was saved again without them.
+            if latest.get(&id).is_some_and(|l| l.1 != n) || again.as_ref().is_some_and(|a| !a.contains(&id)) {
+                continue;
+            }
+            if frame.deleted || changes.forgotten.contains(&id) {
+                gone.push((Some(hex(&id)), Why::Forgotten));
+                continue;
+            }
+            let ends = [
+                number(frame, "wax.expires_at_ms"),
+                number(frame, "wax.fact.valid_to_ms"),
+                changes.ended.get(&id).copied(),
+            ];
+            let until = ends.into_iter().flatten().min();
+            if frame.replaced || until.is_some_and(|t| t <= now) {
+                gone.push((Some(hex(&id)), Why::Over));
+                continue;
+            }
+            budget = budget.checked_sub(frame.place.len).ok_or(Error::Damaged("its table of contents"))?;
+            let bytes = slice(&mut stored.file, frame.place.at, frame.place.len)?;
+            let Some(bytes) = bytes.filter(|b| frame.plain && sha256(b) == frame.place.hash) else {
+                wrong.insert(id);
+                continue;
+            };
+            let cuts = changes.cuts.get(&id).map_or(&[][..], Vec::as_slice);
+            let text = text(bytes, &frame.meta, cuts);
+            if !text.trim().is_empty() {
+                let cut = !cuts.is_empty() || frame.meta.contains_key("wax.redact.applied");
+                let cut = cut.then(|| hex(&sha256(text.as_bytes())[..16]));
+                hand(memory(frame, hex(&id), cut, text, until))?;
             }
         }
-        None => left.unreadable += 1,
+        if facts {
+            let found = match &stored.words {
+                Some(words) => facts::facts(&mut stored.file, words)?,
+                None => None,
+            };
+            facts = found.is_none();
+            for f in found.into_iter().flatten() {
+                if f.over || f.until.is_some_and(|t| t <= now) {
+                    gone.push((Some(f.key), Why::Over));
+                    continue;
+                }
+                let Some(text) = f.text else {
+                    gone.push((Some(f.key), Why::Unreadable));
+                    continue;
+                };
+                let notes = BTreeMap::from([("kind".into(), "fact".into())]);
+                let (cut, user, project, session) = (None, None, None, None);
+                let (key, from, at, until) = (f.key, From1::Agent, f.at, f.until);
+                hand(Memory { key, cut, text, from, at, until, user, project, session, notes })?;
+            }
+        }
+        if wrong.is_empty() && !facts {
+            break;
+        }
+        if more == 0 || !stored.changed(path) {
+            gone.extend(wrong.iter().map(|id| (Some(hex(id)), Why::Unreadable)));
+            gone.extend(facts.then_some((None, Why::Unreadable)));
+            break;
+        }
+        again = Some(wrong);
     }
-    Ok(left)
+    for (key, why) in gone {
+        // A fact may have ended and begun again at once, and what Wax 1 shows is not gone.
+        if key.as_ref().is_none_or(|k| !shown.contains(k)) {
+            each(Found::Gone(key, why))?;
+        }
+    }
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether this is something that was saved, and not a part of it or a note of Wax 1 to itself.
@@ -195,7 +254,6 @@ fn id(f: &Frame) -> Id {
 /// What was written down later about memories, by their ids.
 #[derive(Default)]
 struct Changes {
-    any: bool,
     forgotten: HashSet<Id>,
     /// When it stopped being true.
     ended: HashMap<Id, i64>,
@@ -217,9 +275,8 @@ impl Changes {
                     let cut = f.meta.get("wax.redact.range").and_then(|r| range(r));
                     all.cuts.entry(id).or_default().extend(cut);
                 }
-                _ => continue,
+                _ => {}
             }
-            all.any = true;
         }
         all
     }
@@ -232,9 +289,8 @@ fn latest(frames: &[Frame]) -> HashMap<Id, (usize, usize)> {
     for (n, f) in frames.iter().enumerate().filter(|(_, f)| is_memory(f)) {
         let Some(id) = own_id(f) else { continue };
         let cuts = f.meta.get("wax.redact.applied").map_or("", String::as_str);
-        let blank: usize = cuts.split(',').filter_map(range).map(|(a, b)| b - a).sum();
-        let best = all.entry(id).or_insert((blank, n));
-        *best = (*best).max((blank, n));
+        let found = (length(cuts.split(',').filter_map(range).collect()), n);
+        all.entry(id).and_modify(|best| *best = found.max(*best)).or_insert(found);
     }
     all
 }
@@ -249,8 +305,19 @@ fn range(text: &str) -> Option<(usize, usize)> {
     (a < b).then_some((a, b))
 }
 
+/// How much these are together. They may overlap.
+fn length(mut ranges: Vec<(usize, usize)>) -> usize {
+    ranges.sort_unstable();
+    let (mut sum, mut done) = (0, 0);
+    for (a, b) in ranges {
+        sum += b.saturating_sub(a.max(done));
+        done = done.max(b);
+    }
+    sum
+}
+
 /// The text as it was saved, but without what was cut out of it.
-fn text(mut bytes: Vec<u8>, meta: &BTreeMap<String, String>, cuts: &[(usize, usize)]) -> Option<String> {
+fn text(mut bytes: Vec<u8>, meta: &BTreeMap<String, String>, cuts: &[(usize, usize)]) -> String {
     for &(a, b) in cuts {
         let end = b.min(bytes.len());
         if let Some(cut) = bytes.get_mut(a..end) {
@@ -262,10 +329,11 @@ fn text(mut bytes: Vec<u8>, meta: &BTreeMap<String, String>, cuts: &[(usize, usi
     {
         bytes = before;
     }
-    let text = String::from_utf8(bytes).ok()?;
+    // Wax 1 shows what is no text in this way too.
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let gaps = !cuts.is_empty() || meta.contains_key("wax.redact.applied");
     let close = |line: &str| line.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-    Some(if gaps { text.split('\n').map(close).collect::<Vec<_>>().join("\n") } else { text })
+    if gaps { text.split('\n').map(close).collect::<Vec<_>>().join("\n") } else { text }
 }
 
 /// Wax 1 wrote the date after words such as "yesterday", as in "yesterday (2026-03-01)". `added`
@@ -288,7 +356,7 @@ fn without_dates(bytes: &[u8], added: &str) -> Option<Vec<u8>> {
     (len.parse() == Ok(before.len())).then_some(before)
 }
 
-fn memory(f: &Frame, mut text: String) -> Memory {
+fn memory(f: &Frame, key: String, cut: Option<String>, mut text: String, until: Option<i64>) -> Memory {
     let mut notes = f.meta.clone();
     let mut take = |keys: &[&str]| {
         let found: Vec<String> = keys.iter().filter_map(|&k| notes.remove(k)).collect();
@@ -298,9 +366,7 @@ fn memory(f: &Frame, mut text: String) -> Memory {
     let said = take(&["wax.corpus.source_timestamp_ms"]).and_then(|t| t.parse().ok()).filter(|&t| t > 0);
     let saved = created.unwrap_or(f.time);
     let said = said.or_else(|| said_at(f.meta.get("wax.observed_at")?, saved));
-    // A path to a repository has the name of the project at its end.
-    let name = |p: String| p.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_owned();
-    let project = take(&["wax.project", "project", "wax.repo"]).map(name);
+    let project = take(&["wax.project", "project", "wax.repo"]);
     // The conversation in the program that it was saved from, or else what Wax 1 called a session.
     let session = take(&["wax.host_session", "session_id"]);
     let user = take(&["wax.user"]);
@@ -311,10 +377,15 @@ fn memory(f: &Frame, mut text: String) -> Memory {
             text.push_str(task.trim());
         }
     }
-    // These are about the bytes in the old store.
+    // These are about the bytes in the old store, or are said in another way here.
     take(&["wax.content.hash", "wax.relative_dates.insertions", "wax.redact.applied"]);
+    take(&["wax.expires_at_ms", "wax.fact.valid_to_ms"]);
     let is = |key: &str, value: &str| f.meta.get(key).is_some_and(|v| v == value);
-    let from = if is("wax.role", "user") || is("wax.fact.author", "person") {
+    // An agent could say of anything that the user had said it, and kept that when it corrected
+    // something. Whatever has one of these was saved by an agent.
+    let agent = ["wax.memory_type", "wax.durability", "wax.host", "wax.replaces"];
+    let agent = agent.iter().any(|&k| f.meta.contains_key(k));
+    let from = if !agent && (is("wax.role", "user") || is("wax.fact.author", "person")) {
         From1::User
     } else if f.meta.contains_key("source_kind") {
         From1::File
@@ -326,7 +397,7 @@ fn memory(f: &Frame, mut text: String) -> Memory {
             notes.entry(key.into()).or_insert_with(|| v.clone());
         }
     }
-    Memory { text, from, at: said.unwrap_or(saved), user, project, session, notes }
+    Memory { key, cut, text, from, at: said.unwrap_or(saved), until, user, project, session, notes }
 }
 
 /// When something was said, from a day such as `2023-08-22` or a time such as
@@ -418,15 +489,14 @@ mod tests {
     fn dates_and_cuts() {
         let meta = |s: &str| BTreeMap::from([("wax.relative_dates.insertions".to_owned(), s.to_owned())]);
         let dated = b"I went yesterday (21 Aug 2023) and today (22 Aug 2023).".to_vec();
-        let whole = Some("I went yesterday and today.");
-        assert_eq!(text(dated.clone(), &meta("27:16+14,40+14"), &[]).as_deref(), whole);
+        let whole = "I went yesterday and today.";
+        assert_eq!(text(dated.clone(), &meta("27:16+14,40+14"), &[]), whole);
         // It says something that cannot be, so the text stays as it is.
         for no in ["26:16+14,40+14", "27:17+14", "27:40+14,16+14", "27:16+99", "27", ":", "27:1+0"] {
-            assert!(text(dated.clone(), &meta(no), &[]).unwrap().contains("(21 Aug 2023)"), "{no}");
+            assert!(text(dated.clone(), &meta(no), &[]).contains("(21 Aug 2023)"), "{no}");
         }
-        assert_eq!(
-            text(dated, &meta("27:16+14,40+14"), &[(2, 6), (90, 99)]).as_deref(),
-            Some("I yesterday and today.")
-        );
+        assert_eq!(text(dated, &meta("27:16+14,40+14"), &[(2, 6), (90, 99)]), "I yesterday and today.");
+        assert_eq!(text(b"Caf\xE9 au lait".to_vec(), &BTreeMap::new(), &[]), "Caf\u{FFFD} au lait");
+        assert_eq!(length(vec![(5, 9), (0, 3), (1, 2), (8, usize::MAX), (0, 3)]), usize::MAX - 2);
     }
 }

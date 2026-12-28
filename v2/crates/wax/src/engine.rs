@@ -232,6 +232,10 @@ impl Shared {
     }
 
     fn do_all(&self) -> Result<()> {
+        let mut over = true;
+        while over && !self.closing.load(Ordering::Relaxed) {
+            over = self.store.expire()?;
+        }
         while !self.closing.load(Ordering::Relaxed) {
             // Half of the cores, so that the rest of the computer stays quick, unless someone waits.
             let half = self.state().waiting == 0;

@@ -87,22 +87,36 @@ fn brings_in_what_wax_1_remembers() {
     let none = run(&["import", "wax-1"]).unwrap_err();
     assert!(none.contains("no store of Wax 1") && !dir.path().join("a.wax").exists(), "{none}");
 
-    // The same store in both of the places where Wax 1 keeps them, and something that is none.
+    // What only one session of an agent had is not shown by Wax 1 either, unless it was copied.
     let old = wax_v1_store("everything");
     let sessions = home.join(".local/share/waxmcp/sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     std::fs::create_dir_all(home.join(".wax")).unwrap();
     std::fs::write(home.join(".wax/memory.wax"), &old).unwrap();
-    std::fs::write(sessions.join("one.wax"), &old).unwrap();
-    std::fs::write(sessions.join("notes.txt"), "not a store").unwrap();
-    let left = "Left out 4 that were forgotten.\nLeft out 4 that were replaced or are over.\n";
+    std::fs::write(sessions.join("one.wax"), wax_v1_store("unfinished")).unwrap();
+    let left = "Left out 2 that were forgotten.\nLeft out 3 that were replaced or are over.\n";
     let done = run(&["import", "wax-1"]).unwrap();
-    assert_eq!(done, format!("26 memories in 2 stores of Wax 1, 13 of them new.\n{left}"));
+    assert_eq!(done, format!("13 memories in 1 store of Wax 1, 13 of them new.\n{left}"));
     assert!(run(&["recall", "how high is the mast?"]).unwrap().contains("The mast is 12 metres high."));
     assert!(run(&["import", "wax-1"]).unwrap().contains(", 0 of them new."));
 
-    std::fs::write(sessions.join("two.wax"), "not a store either").unwrap();
-    let some = run(&["import", "wax-1"]).unwrap_err();
+    // A copy of a store from before something was forgotten in it, and one from after that.
+    let one = sessions.join("one.wax");
+    std::fs::write(&one, wax_v1_store("earlier")).unwrap();
+    let one = one.to_str().unwrap();
+    let done = run(&["import", "wax-1", one]).unwrap();
+    let private = "Left out 1 with nothing but passwords or private parts in them.\n";
+    assert_eq!(done, format!("11 memories in 1 store of Wax 1, 11 of them new.\n{private}"));
+    std::fs::write(one, wax_v1_store("later")).unwrap();
+    let done = run(&["import", "wax-1", one]).unwrap();
+    assert!(
+        done.contains(", 4 of them new.\nForgot 3 here that Wax 1 does not remember any more.\n"),
+        "{done}"
+    );
+    assert!(!run(&["list"]).unwrap().contains("The harbour opens at seven."));
+    let two = home.join("two.wax");
+    std::fs::write(&two, "not a store").unwrap();
+    let some = run(&["import", "wax-1", one, two.to_str().unwrap()]).unwrap_err();
     assert!(some.contains("two.wax: this is not a store of Wax 1"), "{some}");
 }
 

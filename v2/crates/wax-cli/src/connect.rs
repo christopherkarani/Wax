@@ -120,7 +120,7 @@ impl ClaudeCode {
         let there = self.settings.parent().is_some_and(Path::is_dir) || program().is_some();
         let off = settings.get("disableAllHooks") == Some(&Value::Bool(true));
         let plugin = settings.get("enabledPlugins").is_some_and(|p| p[PLUGIN] == true);
-        let wax_1 = without_wax_1(settings).1.into_iter().next();
+        let wax_1 = shared(&settings, WAX_1).or_else(|| without_wax_1(settings).1.into_iter().next());
         let wax_1 = wax_1.or_else(|| plugin.then(|| format!("the plugin {PLUGIN}")));
         Ok(State { there, tools, hooks, off, wax_1 })
     }
@@ -136,6 +136,7 @@ impl ClaudeCode {
         let now =
             SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let add_hooks = |settings: Object| {
+            alone(&settings, &[HOOK, WAX_1])?;
             // If only the program was moved, go on where it was.
             let old = without_hooks(settings.clone()).1;
             let quote = |w: &String| if cfg!(windows) { w.clone() } else { quoted(w) };
@@ -178,7 +179,7 @@ impl ClaudeCode {
         if matches!(self.state()?.tools, Tools::Ours | Tools::Old) {
             claude(&["mcp", "remove", "--scope", "user", "wax"])?;
         }
-        Ok(())
+        alone(&read(&self.settings)?.unwrap_or_default().0, &[HOOK])
     }
 
     /// The server that Claude Code has by the name of Wax.
@@ -271,24 +272,85 @@ fn since(hook: &str) -> i64 {
 
 /// Settings without the hooks of Wax. Also returns their commands.
 fn without_hooks(settings: Object) -> (Object, Vec<String>) {
-    without(settings, |command| {
-        let end = command.trim_end_matches(" || true").rsplit_once(HOOK).map_or("", |c| c.1);
-        !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit())
+    without(settings, |words| {
+        let words = if words.get(1).is_some_and(|w| w == "--store") { words.get(2..) } else { Some(words) };
+        matches!(words, Some([_, a, b, c, since]) if [a, b, c] == ["hook", "claude-code", "--since"]
+            && !since.is_empty() && since.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 /// The same for those of Wax 1.
 fn without_wax_1(settings: Object) -> (Object, Vec<String>) {
-    without(settings, |command| command.contains(WAX_1))
+    let begins: Vec<&str> = WAX_1.split_whitespace().collect();
+    without(settings, |words| words.get(1..=begins.len()).is_some_and(|w| w == begins))
+}
+
+/// An error if a command of the user does something with Wax and something else too. Only the user
+/// knows what should be left of it.
+fn alone(settings: &Object, marks: &[&str]) -> Result<(), String> {
+    match marks.iter().find_map(|m| shared(settings, m)) {
+        Some(hook) => Err(format!(
+            "one of the hooks of Claude Code runs Wax together with something else, so take Wax out of it by hand:\n  {hook}"
+        )),
+        None => Ok(()),
+    }
+}
+/// The first command with this in it that is not one of ours or of Wax 1.
+fn shared(settings: &Object, mark: &str) -> Option<String> {
+    let rest = without_wax_1(without_hooks(settings.clone()).0).0;
+    let groups = rest.get("hooks")?.as_object()?.values().filter_map(Value::as_array).flatten();
+    let mut hooks = groups.filter_map(|g| g["hooks"].as_array()).flatten().map(text);
+    hooks.find(|t| t.contains(mark))
+}
+
+/// What a hook runs, with everything that is said to it.
+fn text(hook: &Value) -> String {
+    let args = hook["args"].as_array().into_iter().flatten();
+    let words: Vec<&str> = [&hook["command"]].into_iter().chain(args).filter_map(Value::as_str).collect();
+    words.join(" ")
+}
+
+/// The same in words, if it runs a single program and nothing else.
+fn words(hook: &Value) -> Option<Vec<String>> {
+    let command = hook["command"].as_str()?;
+    if let Some(args) = hook["args"].as_array() {
+        return [&hook["command"]].into_iter().chain(args).map(|w| w.as_str().map(str::to_owned)).collect();
+    }
+    let command = command.trim();
+    let mut rest = command.strip_suffix("|| true").unwrap_or(command).chars().peekable();
+    let mut words = Vec::new();
+    while rest.peek().is_some() {
+        let mut word = String::new();
+        let mut quote = None;
+        while let Some(c) = rest.next_if(|c| quote.is_some() || !c.is_ascii_whitespace() || *c == '\n') {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some('\''), c) => word.push(c),
+                (None, '\'' | '"') => quote = Some(c),
+                (_, '\\') if cfg!(not(windows)) => {
+                    let next = rest.next()?;
+                    if quote.is_some() && !"$`\"\\".contains(next) {
+                        word.push(c);
+                    }
+                    word.push(next);
+                }
+                (_, '`') | (None, ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\n') => return None,
+                (_, '$') if rest.peek() == Some(&'(') => return None,
+                _ => word.push(c),
+            }
+        }
+        if quote.is_some() {
+            return None;
+        }
+        words.push(word);
+        while rest.next_if(|c| c.is_ascii_whitespace() && *c != '\n').is_some() {}
+    }
+    Some(words)
 }
 
 /// Settings without some of the hooks, and without what is then empty because of that. Also returns
 /// the commands of those hooks.
-fn without(mut settings: Object, which: impl Fn(&str) -> bool) -> (Object, Vec<String>) {
-    let own = |hook: &Value| {
-        let args = hook["args"].as_array().into_iter().flatten();
-        let words: Vec<&str> = [&hook["command"]].into_iter().chain(args).filter_map(Value::as_str).collect();
-        Some(words.join(" ")).filter(|c| which(c))
-    };
+fn without(mut settings: Object, which: impl Fn(&[String]) -> bool) -> (Object, Vec<String>) {
+    let own = |hook: &Value| words(hook).filter(|w| which(w)).map(|_| text(hook));
     let mut gone = Vec::new();
     let Some(Value::Object(hooks)) = settings.get_mut("hooks") else { return (settings, gone) };
     hooks.retain(|_, groups| {
@@ -535,10 +597,42 @@ mod tests {
             object(json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}))
         );
         assert_eq!(gone.len(), 1);
+        // Unless something else is in the same command.
+        for (mark, command) in [
+            (HOOK, "/opt/wax hook claude-code --since 7; say done"),
+            (HOOK, "say done && /opt/wax hook claude-code --since 7 || true"),
+            (HOOK, "nice /opt/wax hook claude-code --since 7"),
+            (HOOK, "echo \"$(date)\" hook claude-code --since 7"),
+            (WAX_1, "/x/wax-cli mcp run-hook --host claude --role prime | tee log"),
+            (WAX_1, "/x/wax-cli mcp run-hook --host claude --role prime\nsay done"),
+        ] {
+            let own =
+                object(json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}));
+            assert_eq!(without_hooks(without_wax_1(own.clone()).0), (own.clone(), vec![]), "{command}");
+            assert_eq!(shared(&own, mark).as_deref(), Some(command));
+            assert!(alone(&own, &[HOOK, WAX_1]).unwrap_err().contains(command));
+        }
         let nothing = c.with_hooks(object(json!({"hooks": null})), 7).unwrap();
         assert_eq!(nothing, c.with_hooks(object(json!({"hooks": {"Stop": null}})), 7).unwrap());
         assert!(c.with_hooks(object(json!({"hooks": []})), 7).is_err());
         assert!(c.with_hooks(object(json!({"hooks": {"Stop": {}}})), 7).is_err());
+    }
+
+    #[test]
+    fn commands_in_words() {
+        let split = |c: &str| words(&json!({ "command": c }));
+        let is = |c: &str, w: &[&str]| assert_eq!(split(c).unwrap(), w, "{c}");
+        is("  /opt/wax  hook ", &["/opt/wax", "hook"]);
+        is("'/a b/wax' --store \"/c d\" hook || true", &["/a b/wax", "--store", "/c d", "hook"]);
+        is("a'b c'\"d\"e '' ';'", &["ab cde", "", ";"]);
+        is("\"$HOME/wax\" hook", &["$HOME/wax", "hook"]);
+        if cfg!(not(windows)) {
+            is(r#"a\ b "\a\"\\""#, &["a b", r#"\a"\"#]);
+        }
+        is("", &[]);
+        for no in ["a;b", "a & b", "a || b", "a >b", "`a`", "\"`a`\"", "$(a)", "a\nb", "a 'b", "(a)"] {
+            assert_eq!(split(no), None, "{no}");
+        }
     }
 
     #[test]
@@ -548,6 +642,9 @@ mod tests {
             // There may be no shell on Windows.
             if let Ok(out) = out {
                 assert_eq!(String::from_utf8_lossy(&out.stdout), w);
+            }
+            if cfg!(not(windows)) {
+                assert_eq!(words(&json!({"command": quoted(w)})).unwrap(), [w]);
             }
         }
     }

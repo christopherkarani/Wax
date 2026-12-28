@@ -57,6 +57,7 @@ struct Memory {
     at: Option<i64>,
     key: Option<String>,
     meta: Option<Value>,
+    until: Option<i64>,
 }
 
 /// Everything that can be asked for. The fields are those of the functions of [`Wax`].
@@ -183,6 +184,7 @@ impl Wax {
                     at: m.at,
                     key: m.key,
                     meta: m.meta.map(|m| m.to_string()),
+                    until: m.until,
                 };
                 let saved = self.remember_all(&memories.into_iter().map(new).collect::<Vec<_>>())?;
                 json!({"ids": names(&saved.ids), "new": saved.new})
@@ -300,10 +302,12 @@ impl Wax {
                     "failed": failed.collect::<Vec<_>>(),
                     "memories": m.memories,
                     "new": m.new,
+                    "withdrawn": m.withdrawn,
                     "forgotten": m.forgotten,
                     "over": m.over,
                     "unreadable": m.unreadable,
                     "too_long": m.too_long,
+                    "private": m.private,
                 })
             }
             Request::Check {} => json!({"damaged": self.check()?}),
@@ -365,6 +369,7 @@ fn entry(e: &Entry) -> Value {
         "meta": e.meta.as_ref().and_then(|m| serde_json::from_str::<Value>(m).ok()),
         "replaces": e.replaces.map(|r| r.to_string()),
         "current": e.current,
+        "until": e.until,
     })
 }
 

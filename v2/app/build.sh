@@ -16,8 +16,11 @@ cp .build/release/WaxApp "$app/Contents/MacOS/Wax"
 cp .build/release/wax-check "$app/Contents/MacOS/wax-check"
 # In a folder of its own, because for most Macs "wax" and "Wax" are the same name.
 cp ../target/release/wax "$app/Contents/Helpers/wax"
-# For one of the checks: a store that Wax 1 wrote.
-cp ../crates/wax-v1/tests/everything.wax.gz "$app/Contents/Resources/wax-1.gz"
+# For one of the checks: stores that Wax 1 wrote.
+mkdir "$app/Contents/Resources/wax-1"
+for store in everything earlier later; do
+  cp "../crates/wax-v1/tests/$store.wax.gz" "$app/Contents/Resources/wax-1/"
+done
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
