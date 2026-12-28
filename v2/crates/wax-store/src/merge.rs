@@ -23,7 +23,19 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-use std::{collections::BTreeMap, ops::RangeInclusive};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::RangeInclusive,
+};
+
+/// Which lines were in the log at some moment, by their origin.
+#[derive(Default)]
+pub(crate) struct Held {
+    all: BTreeMap<Id, Ranges>,
+    /// How far the log went, and the number of the last origin.
+    last: u64,
+    origins: i64,
+}
 
 /// An entry of the log, as another copy of the store has to know it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -284,19 +296,43 @@ pub(crate) fn origin_of(t: &Transaction, id: Id) -> Result<i64> {
 impl Store {
     /// Which lines are here, by their origin.
     pub(crate) fn held(&self) -> Result<BTreeMap<Id, Ranges>> {
-        let r = self.reader();
-        let mut q = r.db.prepare_cached(
-            "SELECT id, first, last FROM origin JOIN
-               (SELECT origin, min(n) AS first, max(n) AS last FROM
-                 (SELECT origin, n, n - row_number() OVER (PARTITION BY origin ORDER BY n) AS gap FROM log)
-                GROUP BY origin, gap) USING (origin)",
-        )?;
-        let mut held: BTreeMap<Id, Ranges> = BTreeMap::new();
-        let mut rows = q.query([])?;
-        while let Some(r) = rows.next()? {
-            held.entry(r.get(0)?).or_default().add(r.get(1)?..=r.get(2)?);
+        let r = &mut *self.reader();
+        let t = r.db.transaction()?;
+        let of = |r: &Row| Ok((r.get::<_, u64>(0)?, r.get::<_, i64>(1)?));
+        let now = t
+            .prepare_cached(
+                "SELECT (SELECT ifnull(max(seq), 0) FROM log), (SELECT ifnull(max(origin), 0) FROM origin)",
+            )?
+            .query_row([], of)?;
+        // Lines are only added, and one that got another number is now the first of a new origin.
+        if (now.0 < r.held.last) || (now.1 != r.held.origins) {
+            r.held = Held::default();
         }
-        Ok(held)
+        let ids: HashMap<i64, Id> = t
+            .prepare_cached("SELECT origin, id FROM origin")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut q = t.prepare_cached(if r.held.last == 0 {
+            "SELECT origin, n FROM log WHERE ?1 = 0 ORDER BY origin, n"
+        } else {
+            "SELECT origin, n FROM log WHERE seq > ?1 ORDER BY +origin, +n"
+        })?;
+        let mut rows = q.query([r.held.last])?;
+        // Most follow one another.
+        let mut run: Option<(i64, u64, u64)> = None;
+        let mut add = |(origin, first, last): (i64, u64, u64)| {
+            r.held.all.entry(ids[&origin]).or_default().add(first..=last);
+        };
+        while let Some(r) = rows.next()? {
+            let (origin, n) = (r.get(0)?, r.get(1)?);
+            match &mut run {
+                Some((o, _, last)) if *o == origin && *last + 1 == n => *last = n,
+                _ => run.replace((origin, n, n)).into_iter().for_each(&mut add),
+            }
+        }
+        run.into_iter().for_each(&mut add);
+        (r.held.last, r.held.origins) = now;
+        Ok(r.held.all.clone())
     }
 
     /// Entries of the log as lines, in order, until they have about this many bytes, and the `seq` of the

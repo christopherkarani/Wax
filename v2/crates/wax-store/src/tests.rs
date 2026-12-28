@@ -312,6 +312,23 @@ fn many_segments_become_few() {
 }
 
 #[test]
+fn says_what_is_to_be_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    s.save(&(0..40).map(|i| said(format!("memory {i}"))).collect::<Vec<_>>()).unwrap();
+    read_all(&s).unwrap();
+    while s.tidy().unwrap() {}
+    assert_eq!(s.stats().unwrap().unread, 0);
+    drop(s);
+    std::fs::remove_dir_all(dir.path().join("index")).unwrap();
+    let s = open(dir.path());
+    assert!(s.stats().unwrap().unread >= 16);
+    read_all(&s).unwrap();
+    assert_eq!(s.stats().unwrap().unread, 0);
+    same_as_log(&s, "memory 7");
+}
+
+#[test]
 fn a_new_model_makes_the_index_again() {
     let dir = tempfile::tempdir().unwrap();
     let old = open(dir.path());

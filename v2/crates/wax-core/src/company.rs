@@ -47,7 +47,8 @@ pub fn in_company<E>(
     for &(other, _) in around.iter().flatten() {
         if compared.add(other) {
             let (part, passage) = ((other >> 32) as u32, other as u32);
-            all.found.push(Found { entry: near.entry(other), part, passage, score: 0.0 });
+            let entry = near.entry(other);
+            all.found.push(Found { entry, part, passage, score: 0.0, by_itself: false });
             others.push(other);
         }
     }
@@ -193,7 +194,7 @@ mod tests {
     use super::*;
     use crate::{
         code::{BITS, signs},
-        index::{Gone, Question},
+        index::{Gone, Question, passages},
         segment::{Aligned, Passage, Segment},
         testing::Rng,
     };
@@ -239,7 +240,10 @@ mod tests {
         let q = Asked::new(parts, &q).unwrap();
         let talk = |shelf: u32| Ok::<_, ()>((shelf < 90).then_some(shelf as u64 / 2));
         let limits = Limits { by_words: 3, by_meaning: 3, threads: 2 };
-        in_company(parts, &q, f, limits, talk).unwrap().found.iter().map(|f| (f.entry, f.score)).collect()
+        let found = in_company(parts, &q, f, limits, talk).unwrap().found;
+        let alone = passages(parts, &q, f, limits).found;
+        assert!(found.iter().all(|f| f.by_itself == alone.iter().any(|a| at(a) == at(f))));
+        found.iter().map(|f| (f.entry, f.score)).collect()
     }
 
     #[test]

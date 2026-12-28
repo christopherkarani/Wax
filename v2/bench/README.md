@@ -26,6 +26,14 @@ that is 91.8%, 96.7% and 69.7%.
 The times are from a virtual machine with four cores. A few questions do not say where their answer is, so
 they do not count here.
 
+With `--answers MODEL`, Claude also answers each question from the brief alone and then judges the
+answers, with the prompts of each benchmark. This uses the `claude` command and your account, for about
+3,100 requests with LoCoMo, 1,000 with LongMemEval and 2,500 with BEAM for each size of brief. It says
+so and asks first.
+
+The data is not part of this repository. LoCoMo and LongMemEval are downloaded, and for BEAM the command
+says what to clone.
+
 ## A million memories
 
 `cargo run --release -p wax --example scale <new folder> 1000000 <store> <questions>` fills a store with the
@@ -38,13 +46,8 @@ those of LongMemEval that is 7.6 GB, and 1.6 million passages. On the same machi
 | The same with reading the question | 17 and 27 ms | 23 and 37 ms |
 | Brief from one of 2,000 projects | | 19 and 24 ms |
 | Save | | 0.4 and 0.9 ms |
-| Open and first question, and with nothing in the file cache | | 34 and 400 ms |
+| Open and first question | | 34 ms |
 | Forget one for good | | 0.5 s |
 
-With `--answers MODEL`, Claude also answers each question from the brief alone and then judges the
-answers, with the prompts of each benchmark. This uses the `claude` command and your account, for about
-3,100 requests with LoCoMo, 1,000 with LongMemEval and 2,500 with BEAM for each size of brief. It says
-so and asks first.
-
-The data is not part of this repository. LoCoMo and LongMemEval are downloaded, and for BEAM the command
-says what to clone.
+Right after a restart, with nothing of it in memory yet (`echo 3 > /proc/sys/vm/drop_caches`), the first
+question takes 0.4 s and the next ones about 0.1 s.

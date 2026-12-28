@@ -2,6 +2,7 @@
 
 use crate::{
     Error, Result, Store,
+    merge::Held,
     segments::{Broken, ROW, Row},
 };
 use rusqlite::{Connection, Transaction};
@@ -57,6 +58,8 @@ pub(crate) struct Reader {
     known: Known,
     /// Which conversation is on a shelf. That never changes.
     pub talks: HashMap<u32, Option<u64>>,
+    /// Which lines are here, as far as that is known.
+    pub held: Held,
 }
 
 /// What is known of the store. Asking again only costs something when something changed.
@@ -75,7 +78,7 @@ struct Known {
 
 impl Reader {
     pub fn new(db: Connection) -> Self {
-        Self { db, known: Known::default(), talks: HashMap::new() }
+        Self { db, known: Known::default(), talks: HashMap::new(), held: Held::default() }
     }
 }
 

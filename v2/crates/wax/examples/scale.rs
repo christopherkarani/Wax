@@ -5,7 +5,7 @@
 //! does.
 //!
 //! With another store, such as the one that `bench/run.py` makes of LongMemEval, the memories are
-//! those in it, over and over: the first time as they are, and then with a few bits changed. The
+//! those in it, over and over: the first time as they are, and then with a few words and bits changed. The
 //! questions are lines of a file, each with a space and a tab before it. Once the folder has as many
 //! memories as asked for, it is only measured.
 
@@ -148,6 +148,9 @@ fn changed(passages: &[Ready], r: &mut Rng) -> Vec<Ready> {
         for code in p.codes.iter_mut().chain([&mut p.vector]) {
             (0..12).for_each(|_| code[r.below(6)] ^= 1 << r.below(64));
         }
+        // One in ten of its words, too, or a brief would take it for a copy.
+        let n = p.pieces.len();
+        (0..n.div_ceil(10)).for_each(|_| p.pieces[r.below(n)] = p.pieces[r.below(n)]);
     }
     passages
 }

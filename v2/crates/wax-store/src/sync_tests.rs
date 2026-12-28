@@ -195,6 +195,10 @@ fn take_strangers_off(phones: &mut [Phone], rng: &mut Rng) {
 
 fn same_everywhere(phones: &[Phone], code: &Code) {
     let first = phones[0].state();
+    // What each has learned bit by bit is the same as what is there.
+    for p in phones {
+        assert_eq!(p.store().held().unwrap(), open(p.store().folder()).held().unwrap());
+    }
     for p in &phones[1..] {
         let other = p.state();
         assert_eq!(p.store().held().unwrap(), phones[0].store().held().unwrap());
@@ -750,6 +754,35 @@ fn a_file_that_is_damaged_later_is_written_again() {
     assert!(!c.store().has_news().unwrap());
     c.store().forget(&[id]).unwrap();
     assert!(!c.sync().clean);
+}
+
+#[test]
+fn what_comes_during_a_sync_is_not_taken_for_read() {
+    let (phones, _) = shared(2);
+    let (a, b) = (&phones[0], &phones[1]);
+    save(a, "the boat is blue");
+    a.sync();
+    let from = parts(a).pop().unwrap();
+    // While this one sends its own, after it has looked for what is new.
+    for i in 0..9 {
+        save(b, &format!("memory {i}"));
+        let asked = std::cell::Cell::new(0);
+        let go = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == i {
+                fs::copy(a.cloud().join(&from), b.cloud().join(&from)).unwrap();
+            }
+            true
+        };
+        b.store().sync(&go).unwrap().unwrap();
+        let there = texts(b).contains(&"the boat is blue".to_owned());
+        assert!(there || !b.cloud().join(&from).exists() || b.store().has_news().unwrap(), "{i}");
+        if there {
+            return;
+        }
+    }
+    b.sync();
+    assert!(texts(b).contains(&"the boat is blue".to_owned()));
 }
 
 #[test]

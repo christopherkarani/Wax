@@ -339,7 +339,7 @@ impl Shared {
             .and_then(|due| if due { self.sync(None).map(|_| ()) } else { Ok(()) });
         // Whether all that was there is here now, and the other way round.
         let is_done = done.is_ok()
-            && self.store().and_then(|s| Ok(s.sharing()?.is_some() && !s.has_news()?)).unwrap_or(false);
+            && self.store().and_then(|s| Ok(s.sharing()?.is_none() || s.is_in_step())).unwrap_or(false);
         let mut s = self.state();
         if let Err(Error::Paused) = done {
             return done;

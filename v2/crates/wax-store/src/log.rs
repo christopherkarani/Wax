@@ -388,6 +388,9 @@ const ENTRY: &str = "SELECT log.seq, id, text, who, space, thread, at, saved, ke
 /// A conversation: its space and its thread.
 type Talk = (String, String);
 
+/// How far to go back through the log for the latest conversations, in lines.
+const BACK: usize = 10_000;
+
 /// The conversations that something was said in last, by going back through the log. `None` if that takes
 /// longer than looking at each conversation, such as when none of them is recent.
 fn latest_by_time(
@@ -396,6 +399,9 @@ fn latest_by_time(
     time: &Range<i64>,
     most: usize,
 ) -> Result<Option<Vec<Talk>>> {
+    if look.thread.is_some() {
+        return Ok(None);
+    }
     let all: usize = if look.spaces.is_empty() {
         c.prepare_cached("SELECT ifnull(max(shelf), 0) FROM shelf")?.query_row([], |r| r.get(0))?
     } else {
@@ -404,19 +410,19 @@ fn latest_by_time(
         counts.sum::<rusqlite::Result<_>>()?
     };
     let mut q = c.prepare_cached(&format!(
-        "SELECT shelf FROM log WHERE kind < 2 AND {CURRENT} AND at >= ? AND at < ? ORDER BY at DESC, seq DESC"
+        "SELECT shelf, kind < 2 AND {CURRENT} FROM log WHERE at >= ? AND at < ? ORDER BY at DESC, seq DESC"
     ))?;
     let mut shelf = c.prepare_cached("SELECT space, thread, who FROM shelf WHERE shelf = ?")?;
     let mut seen = HashSet::new();
     let mut found: Vec<Talk> = Vec::new();
     let mut rows = q.query([time.start, time.end])?;
-    for _ in 0..all.saturating_mul(4) {
+    for _ in 0..all.saturating_mul(4).min(BACK) {
         if found.len() >= most {
             return Ok(Some(found));
         }
         let Some(row) = rows.next()? else { return Ok(Some(found)) };
         let on: i64 = row.get(0)?;
-        if seen.insert(on) {
+        if row.get(1)? && seen.insert(on) {
             let of = |r: &Row| Ok(((r.get(0)?, r.get(1)?), Who::from_number(r.get(2)?)));
             let (talk, who): (Talk, Who) = shelf.query_row([on], of)?;
             if look.fits(&talk.0, &talk.1, who) && !found.contains(&talk) {
@@ -448,12 +454,14 @@ fn latest_by_shelf(c: &Connection, look: &Shelves, time: &Range<i64>, most: usiz
         }
         Ok(())
     };
-    const ALL: &str = "SELECT shelf, space, thread, who FROM shelf WHERE current > 0";
+    const ALL: &str = "SELECT shelf, space, thread, who FROM shelf
+                       WHERE current > 0 AND (?1 IS NULL OR thread = ?1)";
     if look.spaces.is_empty() {
-        add(&mut c.prepare_cached(ALL)?.query([])?)?;
+        add(&mut c.prepare_cached(ALL)?.query([&look.thread])?)?;
     }
     for space in &look.spaces {
-        add(&mut c.prepare_cached(&format!("{ALL} AND space = ?"))?.query([space])?)?;
+        let one = format!("{ALL} AND space = ?2");
+        add(&mut c.prepare_cached(&one)?.query(params![look.thread, space])?)?;
     }
     let mut found: Vec<_> = found.into_iter().collect();
     found.sort_unstable_by_key(|c| Reverse(c.1));
@@ -1106,12 +1114,19 @@ impl Store {
         Ok(found?.into_iter().flatten().collect())
     }
 
-    /// Only the texts at these places in the log. `None` for those that were forgotten.
-    pub fn texts(&self, seqs: impl Iterator<Item = u64>) -> Result<Vec<Option<String>>> {
+    /// Hands over the texts at these places in the log, one after another. `None` for one that was
+    /// forgotten.
+    pub fn each_text(&self, seqs: Vec<u64>, mut f: impl FnMut(Option<&str>)) -> Result<()> {
         let r = self.reader();
         let mut q = r.db.prepare_cached("SELECT text FROM log WHERE seq = ?")?;
-        let one = |seq| Ok(q.query_row([seq], |r| r.get(0)).optional()?.flatten());
-        seqs.map(one).collect()
+        for seq in seqs {
+            let mut rows = q.query([seq])?;
+            f(match rows.next()? {
+                Some(row) => row.get_ref(0)?.as_str_or_null().map_err(rusqlite::Error::from)?,
+                None => None,
+            });
+        }
+        Ok(())
     }
 
     /// Every version of a memory, the oldest first.
@@ -1341,7 +1356,8 @@ impl Store {
     }
 
     pub fn stats(&self) -> Result<Stats> {
-        self.same_file()?;
+        // If an index file is gone, what was in it is to be read again, and this notices.
+        self.view()?;
         let r = self.reader();
         let s = r.db.query_row(
             "SELECT (SELECT ifnull(sum(current), 0) FROM shelf),

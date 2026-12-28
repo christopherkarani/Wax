@@ -600,8 +600,9 @@ impl Store {
         let folder = Folder::open(&s.folder, id, &s.code)?;
         // Nothing that is over goes out.
         while self.expire()? {}
+        let done = Synced::default();
         let mut sync =
-            Sync { store: self, folder, id, go, done: Synced::default(), last: None, unread: None };
+            Sync { store: self, folder, id, go, done, there: BTreeSet::new(), last: None, unread: None };
         let devices = sync.folder.devices()?;
         sync.fetch()?;
         let before = self.last()?;
@@ -613,9 +614,13 @@ impl Store {
         sync.done.devices = self.compare(sync.folder.devices()?)?;
         // Files that are damaged for good do not change that. Another look now and then is enough.
         let clean = sync.done.clean || !sync.done.damaged.is_empty();
+        let mut files = sync.folder.list("log")?;
+        // Others may have written some meanwhile that nobody has looked at here.
+        let known = sync.files()?;
+        files.retain(|f| sync.there.contains(f) || known.contains_key(f));
         let seen = (told && sync.done.unreadable == 0 && sync.done.waiting == 0 && clean).then_some((
             before,
-            sync.folder.list("log")?,
+            files,
             log::now(),
         ));
         if seen.is_none() {
@@ -623,6 +628,11 @@ impl Store {
         }
         *self.synced.lock().unwrap_or_else(|e| e.into_inner()) = seen;
         Ok(Some(sync.done))
+    }
+
+    /// Whether the last sync got everything done. If not, there is no point in trying again at once.
+    pub fn is_in_step(&self) -> bool {
+        self.synced.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// Whether the service is bringing files that a [`sync`](Self::sync) asked for.
@@ -665,6 +675,8 @@ struct Sync<'a> {
     id: Id,
     go: &'a dyn Fn() -> bool,
     done: Synced,
+    /// The files that there were at the beginning.
+    there: BTreeSet<Id>,
     /// The greatest name of a file that is known here.
     last: Option<Id>,
     /// And of one that may be read later.
@@ -700,7 +712,8 @@ impl Sync<'_> {
         for (i, (file, size)) in known.iter().enumerate().filter(|(_, (f, _))| there.contains(f)) {
             self.look_after(*file, *size, i == one)?;
         }
-        let mut left: Vec<Id> = there.into_iter().filter(|f| !known.contains_key(f)).collect();
+        let mut left: Vec<Id> = there.iter().filter(|f| !known.contains_key(f)).copied().collect();
+        self.there = there;
         if left.is_empty() {
             return Ok(());
         }

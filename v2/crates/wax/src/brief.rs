@@ -260,9 +260,11 @@ impl Wax {
                 let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
                 same = self.same(&results.found, &of)?;
                 found = results.found;
-                // Copies of one text may have taken the places of others.
-                let different = same.iter().enumerate().filter(|(i, n)| i == *n).count();
-                if !results.more || different >= enough || most == MOST {
+                // Copies of one text may have taken the places of others. What is only next to them
+                // does not make up for that.
+                let by_itself = found.iter().zip(&same).filter(|(f, _)| f.by_itself);
+                let different: HashSet<usize> = by_itself.map(|(_, &same)| same).collect();
+                if !results.more || different.len() >= enough || most == MOST {
                     break;
                 }
                 most = (most * 4).min(MOST);
@@ -352,13 +354,25 @@ impl Wax {
         let mut alike: HashMap<&[u16], Vec<usize>> = HashMap::new();
         found.iter().enumerate().for_each(|(i, f)| alike.entry(of(f).pieces).or_default().push(i));
         // The model does not see every difference, such as between two emoji.
-        for group in alike.into_values().filter(|g| g.len() > 1) {
-            let texts = self.shared.store()?.texts(group.iter().map(|&i| found[i].entry))?;
-            let mut first: HashMap<&str, usize> = HashMap::new();
-            for (i, text) in group.into_iter().zip(&texts) {
+        let mut groups: Vec<Vec<usize>> = alike.into_values().filter(|g| g.len() > 1).collect();
+        // Each text only once and one at a time, because it can be long and full of the same.
+        let mut all: Vec<usize> = groups.iter().flatten().copied().collect();
+        all.sort_unstable_by_key(|&i| found[i].entry);
+        let mut texts: HashMap<usize, String> = HashMap::new();
+        let mut next = all.chunk_by(|&a, &b| found[a].entry == found[b].entry);
+        let entries: Vec<u64> = next.clone().map(|same| found[same[0]].entry).collect();
+        self.shared.store()?.each_text(entries, |text| {
+            for &i in next.next().unwrap_or(&[]) {
                 let p = of(&found[i]);
-                let text = text.as_deref().and_then(|t| t.get(p.start as usize..p.end as usize));
-                same[i] = *first.entry(text.unwrap_or("")).or_insert(i);
+                let part = text.and_then(|t| t.get(p.start as usize..p.end as usize));
+                texts.insert(i, part.unwrap_or("").to_owned());
+            }
+        })?;
+        for group in &mut groups {
+            group.sort_unstable();
+            let mut first: HashMap<&str, usize> = HashMap::new();
+            for &i in group.iter() {
+                same[i] = *first.entry(&texts[&i]).or_insert(i);
             }
         }
         Ok(same)
