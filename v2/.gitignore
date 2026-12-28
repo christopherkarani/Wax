@@ -4,3 +4,6 @@
 *.xcodeproj/
 /app/build/
 /pictures/
+/python/dist/
+/node/dist/
+__pycache__/

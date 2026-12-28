@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { command } from "../command.js";
+import { Wax, WaxError } from "../index.js";
+
+async function store(t) {
+  const folder = mkdtempSync(join(tmpdir(), "wax é "));
+  const wax = await Wax.open(join(folder, "memory.wax"));
+  t.after(async () => {
+    await wax.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  return { wax, folder };
+}
+
+test("remembers and finds", async (t) => {
+  const { wax } = await store(t);
+  const rent = await wax.remember("The rent is due on the first. 🏠", { space: "home", meta: { from: ["a letter"] } });
+  await wax.rememberAll(["Mira is allergic to peanuts.", { text: "The tests pass now.", who: "agent" }]);
+  const answer = await wax.recall("when do I have to pay for the flat?", { explain: true });
+  const [best] = answer.hits;
+  assert.equal(answer.complete, true);
+  assert.deepEqual([best.memory.id, best.text], [rent, "The rent is due on the first. 🏠"]);
+  assert.deepEqual([best.memory.space, best.memory.meta], ["home", { from: ["a letter"] }]);
+  assert.ok(best.why.some((w) => w.found === "rent"));
+  const { hits } = await wax.recall("tests", { who: "agent" });
+  assert.deepEqual(hits.map((h) => h.memory.who), ["agent"]);
+  assert.equal((await wax.recall("rent", { spaces: ["home"], limit: 1 })).hits.length, 1);
+  // Someone cut a text in the middle of a character.
+  const cut = await wax.remember("Look 🏠".slice(0, -1));
+  assert.equal((await wax.get(cut)).text, "Look \ufffd");
+});
+
+test("knows when it was", async (t) => {
+  const { wax } = await store(t);
+  const at = new Date("2024-02-29T12:30:00.123+03:00");
+  const old = await wax.remember("The boat is red.", { at });
+  const later = await wax.remember("The boat is blue.");
+  assert.deepEqual((await wax.get(old)).at, at);
+  assert.deepEqual((await wax.recall("boat", { until: new Date("2024-03-01") })).hits.map((h) => h.memory.id), [old]);
+  assert.deepEqual((await wax.recall("boat", { since: at.getTime() + 1 })).hits.map((h) => h.memory.id), [later]);
+  await assert.rejects(wax.remember("x", { at: new Date("nonsense") }), TypeError);
+});
+
+test("corrects and forgets", async (t) => {
+  const { wax } = await store(t);
+  const first = await wax.remember("The door code is 1234.");
+  const second = await wax.correct(first, "The door code is 9876.");
+  assert.deepEqual((await wax.history(first)).map((m) => m.replaces), [null, first]);
+  assert.deepEqual((await wax.memories()).map((m) => m.id), [second]);
+  assert.equal((await wax.memories({ ended: true })).length, 2);
+  const gone = await wax.forget(second);
+  assert.deepEqual([new Set(gone.ids), gone.complete], [new Set([first, second]), true]);
+  assert.equal((await wax.get(first)).text, null);
+  assert.equal(await wax.get("00000000-0000-0000-0000-000000000000"), null);
+});
+
+test("writes briefs that begin with the rules", async (t) => {
+  const { wax } = await store(t);
+  const asked = await wax.remember("The boat leaks. Always run the tests first.", { space: "boat" });
+  const [rule] = await wax.rules();
+  assert.deepEqual([rule.memory.id, rule.parts, rule.marked], [asked, ["Always run the tests first."], false]);
+  const brief = await wax.brief("what is wrong with the boat?", { tokens: 500, ahead: 0 });
+  assert.match(brief.text, /The boat leaks\./);
+  assert.deepEqual(brief.sources.map((s) => s.rule), [true, false]);
+  assert.deepEqual((await wax.brief("the boat", { rules: [] })).sources.map((s) => s.rule), [false]);
+  await wax.setRule(asked, false);
+  assert.deepEqual(await wax.rules("boat"), []);
+});
+
+test("goes through pages and looks after itself", async (t) => {
+  const { wax } = await store(t);
+  const all = Array.from({ length: 12 }, (_, i) => ({ text: `Note ${i}`, key: `${i}` }));
+  assert.equal((await wax.rememberAll(all)).new, 12);
+  assert.equal((await wax.rememberAll([all[3]])).new, 0);
+  const page = await wax.memories({ limit: 5 });
+  assert.equal(page[0].text, "Note 11");
+  assert.equal((await wax.memories({ before: page.at(-1), limit: 1 }))[0].text, "Note 6");
+  assert.deepEqual(await wax.spaces(), [{ name: "", current: 12 }]);
+  assert.equal(await wax.settle(30_000), true);
+  const stats = await wax.stats();
+  assert.deepEqual([stats.current, stats.unread, stats.trouble, await wax.check()], [12, 0, null, 0]);
+  assert.ok(stats.logBytes > 0);
+});
+
+test("brings in conversations", async (t) => {
+  const { wax, folder } = await store(t);
+  const chats = join(folder, "projects", "boat");
+  mkdirSync(chats, { recursive: true });
+  const line = { type: "user", uuid: "1", sessionId: "s", cwd: "/code/boat", message: { content: "Paint it red." } };
+  writeFileSync(join(chats, "s.jsonl"), `${JSON.stringify(line)}\n`);
+  const done = await wax.importClaudeCode(join(folder, "projects"));
+  assert.deepEqual([done.conversations, done.new, done.tooLong], [1, 1, 0]);
+  assert.equal((await wax.importCodex(chats)).conversations, 0);
+  assert.equal((await wax.importWax1([join(chats, "none.wax")])).failed.length, 1);
+});
+
+test("says what is wrong", async (t) => {
+  const { wax } = await store(t);
+  await assert.rejects(wax.correct("nonsense", "x"), (e) => e instanceof WaxError && e.kind === "invalid");
+  await assert.rejects(Wax.open(fileURLToPath(import.meta.url)), WaxError);
+  await wax.close();
+  await assert.rejects(wax.stats(), /closed/);
+});
+
+test("answers many at once, and all of them before it closes", async (t) => {
+  const { wax } = await store(t);
+  const all = Array.from({ length: 200 }, (_, i) => wax.remember(`Boat ${i}`).then(() => wax.recall(`boat ${i}`)));
+  await Promise.all(all.slice(0, 100));
+  const late = Array.from({ length: 50 }, () => wax.stats());
+  await Promise.all([wax.close(), ...late]);
+  await Promise.allSettled(all);
+});
+
+test("goes on after the command was stopped", { skip: process.platform === "win32" }, async (t) => {
+  const { wax } = await store(t);
+  await wax.remember("Still there.");
+  const slow = wax.settle(60_000);
+  spawnSync("pkill", ["-9", "-f", `--store ${wax.folder}`]);
+  await slow.catch((e) => assert.equal(e.kind, "ended"));
+  while (!(await wax.stats().catch(() => null)));
+  assert.equal((await wax.memories())[0].text, "Still there.");
+});
+
+test("does not keep a program from ending", async (t) => {
+  const { folder } = await store(t);
+  const index = new URL("../index.js", import.meta.url).href;
+  const program = `import { Wax } from ${JSON.stringify(index)};
+    const wax = await Wax.open(process.argv[1]);
+    await wax.remember("Hello.");
+    console.log((await wax.stats()).current);`;
+  const args = ["--input-type=module", "-e", program, join(folder, "other.wax")];
+  const said = await new Promise((resolve, reject) =>
+    execFile(process.execPath, args, { timeout: 20_000 }, (e, out) => (e ? reject(e) : resolve(out))),
+  );
+  assert.equal(said.trim(), "1");
+});
+
+test("has the wax command", () => {
+  const launcher = fileURLToPath(new URL("../bin/wax.js", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [launcher, ...args], { encoding: "utf8" });
+  assert.match(run("--version").stdout, /^wax 2\./);
+  assert.notEqual(run("nonsense").status, 0);
+  assert.match(command(), /wax/);
+});

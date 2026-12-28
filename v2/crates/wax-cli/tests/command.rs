@@ -199,19 +199,19 @@ fn for_programs() {
         let reply: Value = serde_json::from_str(&replies.next().unwrap().unwrap()).unwrap();
         assert!(reply.get(kind).is_some(), "{reply}");
     }
-    // Those with an id do not wait for each other, and all of them are answered.
-    say.write_all(b"{\"id\":0,\"do\":\"settle\",\"patience\":9000}\n").unwrap();
+    // Those with a "call" do not wait for each other, and all of them are answered.
+    say.write_all(b"{\"call\":0,\"do\":\"settle\",\"patience\":9000}\n").unwrap();
     for id in 1..40 {
-        writeln!(say, r#"{{"id":"{id}","do":"recall","question":"What is {id}?"}}"#).unwrap();
+        writeln!(say, r#"{{"call":"{id}","do":"recall","question":"What is {id}?"}}"#).unwrap();
     }
-    writeln!(say, r#"{{"id":[40],"do":"nothing"}}"#).unwrap();
+    writeln!(say, r#"{{"call":[40],"do":"nothing"}}"#).unwrap();
     drop(say);
     let all: Vec<Value> = replies.map(|r| serde_json::from_str(&r.unwrap()).unwrap()).collect();
     assert_eq!(all.len(), 41);
     assert!((1..40).all(|id| {
-        all.iter().any(|r| r["id"].as_str() == Some(&id.to_string()) && r["ok"]["hits"].is_array())
+        all.iter().any(|r| r["call"].as_str() == Some(&id.to_string()) && r["ok"]["hits"].is_array())
     }));
-    assert!(all.iter().any(|r| r["id"] == serde_json::json!([40]) && r["error"]["kind"] == "invalid"));
+    assert!(all.iter().any(|r| r["call"] == serde_json::json!([40]) && r["error"]["kind"] == "invalid"));
     assert!(c.wait().unwrap().success());
 }
 

@@ -476,10 +476,20 @@ fn words(text: &str, who: Who) -> Option<String> {
                 text.replace_range(from..from + long + close.len(), "");
             }
         }
-        if text.trim_start().starts_with("<wake") {
-            return woken(&text);
+        // Files that were added stand before what was said, as in `@"/a b.png"`.
+        let mut said = text.trim();
+        while let Some((_, after)) = said.strip_prefix("@\"").and_then(|t| t.split_once('"')) {
+            said = after.trim_start();
         }
-        if NOT_SAID.iter().any(|n| text.trim_start().starts_with(n)) || is_put_in(text.trim()) {
+        if said.starts_with("<wake") {
+            return woken(said);
+        }
+        let not_said =
+            |t: &str| t.starts_with("<local-command-") || NOT_SAID.iter().any(|n| t.starts_with(n));
+        if not_said(said)
+            || put_in(said)
+                .is_some_and(|long| not_said(said[long..].trim_start()) || said[long..].trim().is_empty())
+        {
             return None;
         }
         let between = |tag: &str| {
@@ -498,15 +508,13 @@ fn words(text: &str, who: Who) -> Option<String> {
     (!text.is_empty() && text != "(no content)").then(|| text.to_owned())
 }
 
-/// Whether a text is all inside of a tag such as `<task-notification>`. People do not write like that.
-fn is_put_in(text: &str) -> bool {
-    let name = |t: &str| -> Option<String> {
-        let long = t.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')?;
-        t[..long].contains('-').then(|| t[..long].to_owned())
-    };
-    // These come with others after them, and the last one is not always closed.
-    text.starts_with("<local-command-")
-        || text.strip_prefix('<').and_then(name).is_some_and(|n| text.ends_with(&format!("</{n}>")))
+/// How long the tag is that a text begins with, if it is one like `<task-notification>` with all that is
+/// in it. People do not write like that, but programs do.
+pub(crate) fn put_in(text: &str) -> Option<usize> {
+    let tag = text.strip_prefix('<')?;
+    let name = &tag[..tag.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')?];
+    let close = format!("</{name}>");
+    if name.contains('-') { Some(text.find(&close)? + close.len()) } else { None }
 }
 
 /// What the user wrote to an agent that works on a project with others. It gets that in an envelope,
@@ -522,17 +530,46 @@ fn woken(text: &str) -> Option<String> {
                 && is_new
                 && how.contains(sign)
             {
-                all.push(
-                    said.replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&quot;", "\"")
-                        .replace("&amp;", "&"),
-                );
+                all.push(plain(said));
             }
         }
     }
     let all = all.join("\n\n");
     (!all.trim().is_empty()).then(|| all.trim().to_owned())
+}
+
+/// A text from XML, where some characters are written as `&lt;` or `&#39;`.
+fn plain(text: &str) -> String {
+    let mut parts = text.split('&');
+    let mut plain = parts.next().unwrap_or("").to_owned();
+    for part in parts {
+        let known = part.split_once(';').and_then(|(name, rest)| {
+            let c = match name {
+                "lt" => '<',
+                "gt" => '>',
+                "amp" => '&',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let hex = number.strip_prefix(['x', 'X']);
+                    char::from_u32(hex.map_or(number.parse().ok(), |h| u32::from_str_radix(h, 16).ok())?)?
+                }
+            };
+            Some((c, rest))
+        });
+        match known {
+            Some((c, rest)) => {
+                plain.push(c);
+                plain += rest;
+            }
+            None => {
+                plain.push('&');
+                plain += part;
+            }
+        }
+    }
+    plain
 }
 
 /// Milliseconds since 1970, from a time such as `2026-12-28T03:35:46.123Z`.
@@ -697,6 +734,9 @@ mod tests {
             <message trigger="true" from="human" trust="principal" author="Ada">Is a &lt; b &amp;&amp; c?</message>
             </thread></project></wake>"#;
         assert_eq!(user(woken).as_deref(), Some("Is a < b && c?"));
+        assert_eq!(user(&format!("@\"/a b.png\" @\"/c.md\" {woken}")).as_deref(), Some("Is a < b && c?"));
+        assert_eq!(user("@\"/a b.png\" What is it?").as_deref(), Some("@\"/a b.png\" What is it?"));
+        assert_eq!(plain("It&#39;s R&D; a &amp;lt; b&#x20;&#x1F600; &"), "It's R&D; a &lt; b 😀 &");
         let passed_on = r#"<wake><relay from="coordinator"><cited author="user">Use tabs.</cited><note>Do it.</note></relay></wake>"#;
         assert_eq!(user(passed_on).as_deref(), Some("Use tabs."));
     }

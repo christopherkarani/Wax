@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wax-memory"
+description = "Memory for AI agents, on your own computer"
+version = "2.0.0.dev0"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/christopherkarani/Wax"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wax"]
+
+# Puts the library and the wax command into the wheel, which is then for one kind of computer.
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"

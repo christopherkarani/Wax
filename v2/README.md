@@ -14,6 +14,9 @@ stays the released version until Wax 2 replaces it.
 | `wax-ffi` | The same as a C library, with JSON in and JSON out |
 | `wax-cli` | The `wax` command, for people, scripts and AI agents |
 
+[`swift`](swift), [`python`](python) and [`node`](node) are the libraries for those languages, and
+[`app`](app) is an app for the Mac to try it all with.
+
 ## Build
 
 ```sh
@@ -50,7 +53,8 @@ writes one, and `wax rules off m12` says that something is none. An agent gets t
 it works on and those for every project. Where two disagree, it is told that the newer one counts.
 
 What looks like a password or a key is left out, and so is anything between `<private>` and
-`</private>`. Runs of `claude -p` and `codex exec` are not saved. Neither is what was said before you
+`</private>`. Conversations that a program had with them, as with `claude -p` and `codex exec`, are not
+saved, and of what an agent says while it works, only longer reports and its last words are. Neither is what was said before you
 connected them, which `wax import claude-code` and `wax import codex` bring in. If you have a hook of
 your own that keeps some questions from being sent to Codex, those are saved all the same.
 

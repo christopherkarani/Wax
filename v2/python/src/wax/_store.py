@@ -1,0 +1,285 @@
+"""A store of memories."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import threading
+import weakref
+from collections.abc import Iterable
+from dataclasses import fields
+from datetime import datetime
+from pathlib import Path
+from typing import Any, TypeVar
+
+from ._library import library, result
+from ._types import (
+    Answer,
+    Brief,
+    Forgotten,
+    Imported,
+    Memory,
+    Moved,
+    NewMemory,
+    Rule,
+    Saved,
+    Space,
+    Stats,
+    WaxError,
+    Who,
+    to_ms,
+)
+
+T = TypeVar("T")
+
+
+class Wax:
+    """A store of memories, in a folder on this computer. It is made if there is none.
+
+    Any number of threads may use it at once, and several programs may have the same store open. In
+    `asyncio`, use `await asyncio.to_thread(wax.recall, "...")`.
+    """
+
+    def __init__(self, folder: str | os.PathLike[str]):
+        self.folder = Path(folder)
+        self._lock = threading.Condition()
+        self._calls = 0
+        store = ctypes.c_void_p()
+        path = os.fspath(folder).encode()
+        result(library().wax_open(path, len(path), ctypes.byref(store)))
+        self._store: ctypes.c_void_p | None = store
+        self._process = os.getpid()
+        self._end = weakref.finalize(self, _close, store, self._process)
+        # Everything is on disk already, and another thread may still be using it then.
+        self._end.atexit = False
+
+    @staticmethod
+    def version() -> str:
+        """The version of Wax itself."""
+        return str(library().wax_version().decode())
+
+    def close(self) -> None:
+        """Waits for what other threads are doing with the store, and closes it."""
+        with self._lock:
+            self._lock.wait_for(lambda: self._calls == 0)
+            self._store = None
+        self._end()
+
+    def __enter__(self) -> Wax:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"Wax({str(self.folder)!r})"
+
+    def _call(self, do: str, **request: Any) -> dict[str, Any]:
+        asked = {k: v for k, v in request.items() if v is not None}
+        text = json.dumps({"do": do, **asked}, allow_nan=False).encode()
+        with self._lock:
+            if self._store is None:
+                raise WaxError("invalid", "the store is closed")
+            if self._process != os.getpid():
+                raise WaxError("invalid", "open the store again in a new process")
+            store = self._store
+            self._calls += 1
+        try:
+            return result(library().wax_call(store, text, len(text)))
+        finally:
+            with self._lock:
+                self._calls -= 1
+                self._lock.notify_all()
+
+    # Saving
+
+    def remember(
+        self,
+        text: str,
+        *,
+        who: Who = "user",
+        space: str = "",
+        thread: str = "",
+        at: datetime | None = None,
+        key: str | None = None,
+        meta: Any = None,
+        until: datetime | None = None,
+        rule: bool = False,
+    ) -> str:
+        """Saves a text, and gives back its id. It is on disk when this returns."""
+        new = NewMemory(
+            text=text, who=who, space=space, thread=thread, at=at, key=key, meta=meta, until=until, rule=rule
+        )
+        return self.remember_all([new]).ids[0]
+
+    def remember_all(self, memories: Iterable[NewMemory | str]) -> Saved:
+        """Saves many texts at once, all or none. Much quicker than one by one."""
+        new = [(NewMemory(text=m) if isinstance(m, str) else m)._json() for m in memories]
+        return _read(Saved, self._call("remember", memories=new))
+
+    def correct(self, id: str, text: str, *, who: Who = "user") -> str:
+        """Replaces the text of a memory, and gives back the new id. The old text stays in its history,
+        but is no longer found."""
+        return str(self._call("correct", id=id, text=text, who=who)["id"])
+
+    def forget(self, *ids: str) -> Forgotten:
+        """Erases memories and every version of them, for good."""
+        return _read(Forgotten, self._call("forget", ids=list(ids)))
+
+    # Finding
+
+    def recall(
+        self,
+        question: str,
+        *,
+        limit: int = 10,
+        spaces: Iterable[str] = (),
+        who: Iterable[Who] = (),
+        thread: str | None = None,
+        not_thread: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        patience: float | None = None,
+        explain: bool = False,
+    ) -> Answer:
+        """Finds the memories that fit a question.
+
+        Looks everywhere, or only in some `spaces`, at what some of them said, in one `thread` or in all
+        but one, and from the time `since` up to the time `until`. `patience` is how many seconds to
+        wait for the model to read what was only just saved."""
+        where = _where(spaces, who, thread, not_thread, since, until, patience)
+        return Answer._from(self._call("recall", question=question, limit=limit, explain=explain, **where), question)
+
+    def brief(
+        self,
+        question: str = "",
+        *,
+        tokens: int = 2000,
+        spaces: Iterable[str] = (),
+        who: Iterable[Who] = (),
+        thread: str | None = None,
+        not_thread: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        patience: float | None = None,
+        rules: Iterable[str] | None = None,
+        ahead: int | None = None,
+    ) -> Brief:
+        """Packs what fits a question into about so many tokens, for a language model to read. Without a
+        question, it says how the latest conversations ended.
+
+        It begins with what the user asked for from now on, in all spaces where the question looks, or
+        only in those that `rules` names. Dates are those of this computer, or of a clock so many
+        minutes `ahead` of UTC."""
+        where = _where(spaces, who, thread, not_thread, since, until, patience)
+        rules = None if rules is None else _names(rules)
+        return Brief._from(self._call("brief", question=question, tokens=tokens, rules=rules, ahead=ahead, **where))
+
+    # Rules
+
+    def rules(self, *spaces: str) -> list[Rule]:
+        """What the user asked for from now on, such as "always run the tests first", the newest first.
+        Wax finds it in the user's own words, but only if they are English."""
+        return [Rule._from(r) for r in self._call("rules", spaces=list(spaces))["rules"]]
+
+    def set_rule(self, id: str, rule: bool) -> None:
+        """Says that something the user said is a rule, all of it, or that nothing in it is one."""
+        self._call("set_rule", id=id, rule=rule)
+
+    # Looking around
+
+    def get(self, id: str) -> Memory | None:
+        found = self._call("get", id=id)["memory"]
+        return None if found is None else Memory._from(found)
+
+    def history(self, id: str) -> list[Memory]:
+        """Every version of a memory, the oldest first."""
+        return [Memory._from(m) for m in self._call("history", id=id)["memories"]]
+
+    def memories(
+        self, space: str | None = None, *, before: Memory | None = None, ended: bool = False, limit: int = 50
+    ) -> list[Memory]:
+        """The memories, the newest first. For the next page, pass the last one as `before`. With `ended`,
+        also those that were replaced or are no longer true."""
+        seq = None if before is None else before.seq
+        return [Memory._from(m) for m in self._call("list", space=space, before=seq, ended=ended, limit=limit)["memories"]]
+
+    def spaces(self) -> list[Space]:
+        return [_read(Space, s) for s in self._call("spaces")["spaces"]]
+
+    def stats(self) -> Stats:
+        return _read(Stats, self._call("stats"))
+
+    # Bringing in what is already there
+
+    def import_claude_code(self, folder: str | os.PathLike[str] = "~/.claude/projects") -> Imported:
+        """Saves the conversations that Claude Code keeps on this computer. Each project becomes a space
+        and each conversation a thread. Doing it again adds only what is new."""
+        return _read(Imported, self._call("import_claude_code", folder=_path(folder)))
+
+    def import_codex(self, folder: str | os.PathLike[str] = "~/.codex") -> Imported:
+        """The same for Codex."""
+        return _read(Imported, self._call("import_codex", folder=_path(folder)))
+
+    def import_wax_1(self, stores: Iterable[str | os.PathLike[str]] | None = None) -> Moved:
+        """Saves what Wax 1 remembers: in these files, or else in the usual place. They are not changed."""
+        names = None if stores is None else [_path(s) for s in stores]
+        moved = self._call("import_wax_1", stores=names)
+        return _read(Moved, moved | {"failed": [(f["store"], f["why"]) for f in moved["failed"]]})
+
+    # Upkeep
+
+    def settle(self, patience: float = 60) -> bool:
+        """Waits until everything that was saved can be found. False if that takes more than so many
+        seconds."""
+        return bool(self._call("settle", patience=_ms(patience))["settled"])
+
+    def check(self) -> int:
+        """Looks for damage in the index, and says in how many files there is some. They are made
+        again."""
+        return int(self._call("check")["damaged"])
+
+
+def _close(store: ctypes.c_void_p, process: int) -> None:
+    # A copy of a process has the store, but not the threads that work on it.
+    if process == os.getpid():
+        library().wax_close(store)
+
+
+def _read(kind: type[T], ok: dict[str, Any]) -> T:
+    """Later versions may say more than this one knows."""
+    return kind(**{f.name: ok[f.name] for f in fields(kind)})  # type: ignore[arg-type]
+
+
+def _ms(seconds: float) -> int:
+    return max(0, round(min(seconds, 1e9) * 1000))
+
+
+def _path(path: str | os.PathLike[str]) -> str:
+    return str(Path(path).expanduser())
+
+
+def _names(names: Iterable[str]) -> list[str]:
+    # One name by itself is an easy mistake, and would be taken for a list of letters.
+    return [names] if isinstance(names, str) else list(names)
+
+
+def _where(
+    spaces: Iterable[str],
+    who: Iterable[Who],
+    thread: str | None,
+    not_thread: str | None,
+    since: datetime | None,
+    until: datetime | None,
+    patience: float | None,
+) -> dict[str, Any]:
+    return {
+        "spaces": _names(spaces),
+        "who": _names(who),
+        "thread": thread,
+        "not_thread": not_thread,
+        "since": to_ms(since),
+        "until": to_ms(until),
+        "patience": None if patience is None else _ms(patience),
+    }

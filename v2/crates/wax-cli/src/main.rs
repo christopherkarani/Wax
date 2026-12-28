@@ -144,7 +144,7 @@ enum What {
     /// Do what a request in JSON says, for programs
     ///
     /// Without a request, each line of standard input is one, and gets one line back. Those with an
-    /// "id" get it back with the reply, and are worked on at the same time.
+    /// "call" get it back with the reply, and are worked on at the same time.
     Call {
         /// Such as {"do": "stats"}
         request: Option<String>,

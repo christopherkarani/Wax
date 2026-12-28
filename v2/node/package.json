@@ -1,0 +1,34 @@
+{
+  "name": "waxmcp",
+  "version": "2.0.0-dev.0",
+  "private": true,
+  "description": "Memory for AI agents, on your own computer",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/christopherkarani/Wax.git",
+    "directory": "v2/node"
+  },
+  "type": "module",
+  "exports": {
+    "types": "./index.d.ts",
+    "default": "./index.js"
+  },
+  "types": "./index.d.ts",
+  "bin": {
+    "wax": "bin/wax.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "command.js",
+    "bin"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "pack": "node scripts/pack.js dist"
+  }
+}

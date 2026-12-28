@@ -3,7 +3,12 @@
 //! Codex says that the format of those files may change at any time, so what a hook hears does not
 //! depend on them. They only tell whether it was a person who asked.
 
-use crate::{Imported, New, Result, Wax, Who, import::time, json::mended, secrets::without_secrets};
+use crate::{
+    Imported, New, Result, Wax, Who,
+    import::{put_in, time},
+    json::mended,
+    secrets::without_secrets,
+};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -367,9 +372,18 @@ impl Talk {
 
 /// What the user wrote, without what an editor or the app puts before it: which files are open, or
 /// which were added.
-fn asked(text: &str) -> &str {
-    const BEFORE: [&str; 2] = ["# Context from my IDE setup:", "# Files mentioned by the user:"];
+fn asked(mut text: &str) -> &str {
+    const BEFORE: [&str; 4] = [
+        "# Context from my IDE setup:",
+        "# Files mentioned by the user:",
+        "# Files pasted by the user",
+        "## Referenced ChatGPT conversation",
+    ];
     const ASKS: [&str; 3] = ["## My request for Codex:", "## My request:", "## My request"];
+    // What is open in the browser of the app comes in a tag.
+    while let Some(long) = put_in(text.trim_start()) {
+        text = &text.trim_start()[long..];
+    }
     if !BEFORE.iter().any(|b| text.trim_start().starts_with(b)) {
         return text;
     }
@@ -500,6 +514,13 @@ mod tests {
         let with =
             "# Context from my IDE setup:\n\n## Active file: a.rs\n\n## My request for Codex:\nRename it.\n";
         assert_eq!(asked(with).trim(), "Rename it.");
+        assert_eq!(
+            asked(
+                "<in-app-browser-context>\n<url>a</url>\n</in-app-browser-context>\n\n# Files pasted by the user\n\n## a.png: /a.png\n\n## My request:\nWhat is it?"
+            ),
+            "What is it?"
+        );
+        assert_eq!(asked("<my-app>a</my-app>\nWhy?"), "\nWhy?");
         assert_eq!(
             asked("# Files mentioned by the user:\n\n## a.png: /a.png\n\n## My request:\nWhat is it?"),
             "What is it?"

@@ -185,8 +185,7 @@ impl Wax {
     pub fn call(&self, request: &str) -> String {
         let run = || {
             // Not from a list, which would make the order of the fields matter.
-            let request = serde_json::from_str::<Map<String, Value>>(request);
-            match request.and_then(|r| Request::deserialize(Value::Object(r))) {
+            match object(request).and_then(|r| Request::deserialize(Value::Object(r))) {
                 Ok(r) => self.answer(r).unwrap_or_else(|e| failure(&e)),
                 Err(e) => error("invalid", &format!("the request cannot be read: {e}")),
             }
@@ -365,6 +364,14 @@ fn brought(i: Imported) -> Value {
         "new": i.new,
         "too_long": i.too_long,
         "unread": i.unread,
+    })
+}
+
+/// Reads an object, also one with halves of characters in it.
+pub fn object(text: &str) -> serde_json::Result<Map<String, Value>> {
+    serde_json::from_str(text).or_else(|e| match text.contains("\\u") {
+        true => serde_json::from_str(&mended(text)),
+        false => Err(e),
     })
 }
 
