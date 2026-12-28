@@ -109,6 +109,10 @@ enum Request {
     Settle {
         patience: u64,
     },
+    /// Saves the conversations that Claude Code keeps in a folder.
+    ImportClaudeCode {
+        folder: String,
+    },
     /// Replies how many index files were damaged and are made again.
     Check {},
 }
@@ -211,6 +215,10 @@ impl Wax {
                 })
             }
             Request::Settle { patience } => json!(self.settle(Duration::from_millis(patience))?),
+            Request::ImportClaudeCode { folder } => {
+                let i = self.import_claude_code(folder.as_ref())?;
+                json!({"conversations": i.conversations, "messages": i.messages, "new": i.new})
+            }
             Request::Check {} => json!(self.check()?),
         };
         Ok(json!({ "ok": ok }))

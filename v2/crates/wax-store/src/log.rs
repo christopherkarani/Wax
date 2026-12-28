@@ -289,8 +289,8 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<i64> {
             _ => Err(Error::NotAStore(folder.into())),
         }
     };
-    // Before anything is changed.
-    ours(c)?;
+    // Before anything is changed. All from one moment, as another process may be making the tables.
+    ours(&*c.transaction()?)?;
     let end = Instant::now() + crate::PATIENCE;
     while let Err(e) = c.pragma_update(None, "journal_mode", "WAL") {
         // SQLite does not wait by itself here, when another process is making the same store.

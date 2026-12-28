@@ -40,7 +40,7 @@ fn read(text: &str) -> Vec<Ready> {
 }
 fn read_all(s: &Store) -> Result<()> {
     loop {
-        let todo = s.todo(2000, |_, _| true)?;
+        let todo = s.todo(2000, false, |_, _| true)?;
         if todo.is_empty() {
             return Ok(());
         }
@@ -96,6 +96,14 @@ fn find_in_log(s: &Store, text: &str) -> Vec<(u64, f32)> {
     let segment = Segment::open(Arc::new(Aligned::new(&data))).unwrap();
     find(&[Part { segment: &segment, gone: &Gone::default() }], text)
 }
+/// A search gives what it would give from an index made in one go.
+fn same_as_log(s: &Store, text: &str) {
+    let (got, want) = (find(&s.view().unwrap().parts(), text), find_in_log(s, text));
+    let at = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+    let near = |all: &[(u64, f32)]| all[at.saturating_sub(2)..(at + 4).min(all.len())].to_vec();
+    let sizes = (got.len(), want.len());
+    assert!(got == want, "{text}: {sizes:?} found, differs at {at}: {:?} and {:?}", near(&got), near(&want));
+}
 use std::sync::Arc;
 
 /// Every file of the store, read into one place.
@@ -134,7 +142,7 @@ fn saving_correcting_and_forgetting() {
         assert_eq!(s.history(id).unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), [ids[0], new, again]);
     }
     settle(&s);
-    assert_eq!(find(&s.view().unwrap().parts(), "called"), find_in_log(&s, "called"));
+    same_as_log(&s, "called");
     assert_eq!(s.spaces().unwrap(), [("".into(), 1), ("home".into(), 1)]);
 
     let gone = s.forget(&[again, new]).unwrap();
@@ -230,7 +238,7 @@ fn the_index_always_agrees_with_the_log() {
                 }
                 60..80 => {
                     // The other program may read the same ones, or read later ones first.
-                    let mut todo = s.todo(1 + r.below(300), |_, _| true).unwrap();
+                    let mut todo = s.todo(1 + r.below(300), r.below(2) == 0, |_, _| true).unwrap();
                     if r.below(3) == 0 {
                         todo.drain(..todo.len() / 2);
                     }
@@ -295,7 +303,7 @@ fn many_segments_become_few() {
     settle(&s);
     let sizes: Vec<usize> = s.view().unwrap().segments.iter().map(|s| s.segment.len()).collect();
     assert!(sizes.len() < 30, "{sizes:?}");
-    assert_eq!(find(&s.view().unwrap().parts(), "w7 number"), find_in_log(&s, "w7 number"));
+    same_as_log(&s, "w7 number");
 }
 
 #[test]
@@ -459,7 +467,7 @@ fn everything_at_once() {
     s.check().unwrap();
     settle(&s);
     for q in ["w1 by", "w2 changed", "w30 w3"] {
-        assert_eq!(find(&s.view().unwrap().parts(), q), find_in_log(&s, q));
+        same_as_log(&s, q);
     }
 }
 
@@ -561,7 +569,7 @@ fn a_kill_at_any_moment_loses_nothing() {
         assert_eq!(ok, "ok");
         assert_eq!(s.check().unwrap(), 0, "no index file is damaged by a kill");
         read_all(&s).unwrap();
-        assert_eq!(find(&s.view().unwrap().parts(), "item w7"), find_in_log(&s, "item w7"));
+        same_as_log(&s, "item w7");
         settle(&s);
         for id in &told.forgot {
             assert!(

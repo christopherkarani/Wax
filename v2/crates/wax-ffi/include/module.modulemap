@@ -1,0 +1,4 @@
+module CWax {
+    header "wax.h"
+    export *
+}

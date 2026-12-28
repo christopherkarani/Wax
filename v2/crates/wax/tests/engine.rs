@@ -131,3 +131,68 @@ fn two_programs_see_each_others_memories() {
         assert!(from.recall(&ask).unwrap().hits.iter().all(|h| h.entry.id != id));
     }
 }
+
+#[test]
+fn conversations_with_claude_code_come_in_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projects/-Users-me-wax");
+    std::fs::create_dir_all(project.join("s/subagents")).unwrap();
+    let line = |uuid: usize, who: &str, text: &str| {
+        format!(
+            r#"{{"type":"{who}","uuid":"{uuid}","sessionId":"s","timestamp":"2026-12-28T03:35:46Z","cwd":"/Users/me/wax","message":{{"role":"{who}","content":"{text}"}}}}"#
+        ) + "\n"
+    };
+    let mut all: String = (0..1100).map(|i| line(i, "user", &format!("Number {i}"))).collect();
+    let file = project.join("s.jsonl");
+    // The last line is still being written.
+    std::fs::write(&file, format!("{all}{{\"type\":\"us")).unwrap();
+    std::fs::write(project.join("s/subagents/agent-1.jsonl"), line(9999, "user", "Do this")).unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let first = wax.import_claude_code(&dir.path().join("projects")).unwrap();
+    assert_eq!((first.conversations, first.messages, first.new), (1, 1100, 1100));
+    all += &line(1100, "assistant", "The deploy key was rotated on Tuesday.");
+    std::fs::write(&file, all).unwrap();
+    let again = wax.import_claude_code(&dir.path().join("projects")).unwrap();
+    assert_eq!((again.messages, again.new), (1101, 1));
+    assert!(wax.settle(Duration::from_secs(60)).unwrap());
+    let a = wax.recall(&Ask::new("when did we change the deploy key?")).unwrap();
+    assert_eq!((a.hits[0].entry.who, a.hits[0].entry.space.as_str()), (Who::Agent, "wax"));
+}
+
+#[test]
+fn a_search_does_not_wait_when_there_is_far_too_much_to_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let many = |n: usize| {
+        (0..n).map(|i| New {
+            text: format!("The parcel {i} is in room {}. ", i % 9).repeat(20),
+            ..New::default()
+        })
+    };
+    wax.remember_all(&many(5000).collect::<Vec<_>>()).unwrap();
+    wax.remember(New { text: "The violin is in the attic.".into(), ..New::default() }).unwrap();
+    let start = Instant::now();
+    let a = wax
+        .recall(&Ask { patience: Duration::from_millis(500), ..Ask::new("where is my instrument?") })
+        .unwrap();
+    assert!(!a.complete && start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(a.hits[0].text(), "The violin is in the attic.");
+    // Without any patience nothing is read, but what is known already can be found.
+    let a = wax.recall(&Ask { patience: Duration::ZERO, ..Ask::new("where is my instrument?") }).unwrap();
+    assert!(!a.complete && a.hits[0].text() == "The violin is in the attic.");
+}
+
+#[test]
+fn a_long_text_from_another_program_is_read_when_it_is_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a.wax");
+    let wax = Wax::open(&folder, Reader::bundled()).unwrap();
+    wax.settle(Duration::from_secs(60)).unwrap();
+    // The background thread of this one does not get to know of what the store itself saves.
+    let text = "The ferry leaves at noon. ".repeat(1000) + "The captain is called Ingrid.";
+    let ask = Ask { patience: Duration::from_secs(60), ..Ask::new("who is the captain?") };
+    let other = wax_store::Store::open(&folder, Reader::bundled().codes()).unwrap();
+    other.save(&[New { text, ..New::default() }]).unwrap();
+    let a = wax.recall(&ask).unwrap();
+    assert!(a.complete && a.hits[0].text().ends_with("called Ingrid."));
+}

@@ -18,7 +18,8 @@ pub struct Ask {
     pub until: Option<i64>,
     /// The most memories to give back.
     pub limit: usize,
-    /// How long to wait for the model to read what was only just saved.
+    /// How long to wait for the model to read what was only just saved. If it has far more to read
+    /// than it can in that time, the search does not wait, but still finds the newest.
     pub patience: Duration,
     /// Say why each memory was found.
     pub explain: bool,
@@ -102,7 +103,7 @@ impl Wax {
             now - std::mem::replace(&mut clock, now)
         };
         // Very long texts come later. Waiting for them would take minutes.
-        let complete = s.catch_up(1 << 16, Instant::now() + ask.patience)?;
+        let complete = s.catch_up(1 << 16, ask.patience)?;
         took.waiting = lap();
         let (pieces, question) = s.reader.question(&ask.question);
         took.reading = lap();

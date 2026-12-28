@@ -1,0 +1,335 @@
+import Foundation
+import Wax
+
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+extension Check {
+    public static let all: [Check] = [
+        meaning, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
+    ]
+    /// These take minutes, so they run only when asked for.
+    public static let long: [Check] = [speed(100_000)]
+
+    static let meaning = Check(
+        id: "meaning", title: "Finds by meaning",
+        about: "Saves 40 facts and asks 20 questions that use other words. This small model should put the right "
+            + "fact first for 16 of them, and among the first three for 18. Lower than that, something broke."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        try await wax.remember(Examples.memories.map { NewMemory($0) })
+        try await wax.settle()
+        var first = 0
+        var firstThree = 0
+        for (question, wanted) in Examples.questions {
+            let hits = try await wax.recall(question, limit: 40).hits
+            let rank = hits.firstIndex { $0.memory.text == Examples.memories[wanted] }.map { $0 + 1 }
+            if rank == 1 {
+                first += 1
+            } else {
+                await bench.note("“\(question)” found the right fact in place \(rank.map(String.init) ?? "none").")
+            }
+            if let rank, rank <= 3 { firstThree += 1 }
+        }
+        await bench.expect(first >= 16, "The right fact came first for \(first) of 20 questions.")
+        await bench.expect(firstThree >= 18, "It was among the first three for \(firstThree) of 20.")
+    }
+
+    static let sameEverywhere = Check(
+        id: "same", title: "Same result on every computer",
+        about: "The model has to give exactly the same numbers on every processor, or a store could not move from "
+            + "one computer to another. Compares a score with the one from a Linux server, to the last digit."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        try await wax.remember(Examples.memories.map { NewMemory($0) })
+        try await wax.settle()
+        let score = try await wax.recall(Examples.questions[1].0).hits.first?.score
+        await bench.expect(score == 0.3266238570213318, "The score is \(score ?? 0).")
+    }
+
+    static let killed = Check(
+        id: "killed", title: "Loses nothing when it is killed",
+        about: "Three programs save to one store as fast as they can and are killed in the middle, 12 times. "
+            + "Everything they were told is saved has to be there, word for word."
+    ) { bench in
+        var saved: [(UUID, String)] = []
+        for round in 1...12 {
+            bench.progress("Round \(round) of 12, \(saved.count) memories so far")
+            let writers = try (1...3).map { try Writer(bench, name: "round \(round) writer \($0)") }
+            try await Task.sleep(for: .milliseconds(Int.random(in: 150...700)))
+            writers.forEach { $0.kill() }
+            for writer in writers { saved += await writer.finished() }
+        }
+        bench.progress("Looking for all \(saved.count)")
+        let wax = try await WaxStore.open(at: bench.store)
+        var missing = 0
+        for (id, text) in saved where try await wax.memory(id)?.text != text { missing += 1 }
+        await bench.expect(saved.count > 100, "\(saved.count) saves were confirmed before 36 kills.")
+        await bench.expect(missing == 0, "\(missing) of them are missing or changed.")
+        let damaged = try await wax.check()
+        await bench.expect(damaged == 0, "\(damaged) index files are damaged.")
+        let readable = try await wax.settle(patience: .seconds(120))
+        await bench.expect(readable, "Afterwards, the store reads and indexes everything as usual.")
+        if let (id, text) = saved.randomElement() {
+            let found = try await wax.recall(text, limit: 3).hits.contains { $0.memory.id == id }
+            await bench.expect(found, "One of them at random can be found again: “\(text)”")
+        }
+    }
+
+    static let together = Check(
+        id: "together", title: "Several programs at once",
+        about: "Two other programs each save up to 200 memories a second while this one searches the same store. "
+            + "Every search has to find what another program saved just before it."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        let writers = try (1...2).map { try Writer(bench, name: "writer \($0)", pause: 5) }
+        let clock = ContinuousClock()
+        let end = clock.now + .seconds(4)
+        var searches = 0
+        var late = 0
+        var slowest = 0.0
+        while clock.now < end {
+            guard let (id, text) = writers[searches % 2].latest() else {
+                try await Task.sleep(for: .milliseconds(5))
+                continue
+            }
+            let start = clock.now
+            let answer = try await wax.recall(text, limit: 5)
+            slowest = max(slowest, (clock.now - start).seconds)
+            if !answer.hits.contains(where: { $0.memory.id == id }) {
+                late += 1
+                await bench.note(
+                    "Missed “\(text)”, but found: \(answer.hits.map { "“\($0.text)”" }.joined(separator: ", ")). "
+                        + "Complete: \(answer.isComplete).")
+            }
+            searches += 1
+        }
+        writers.forEach { $0.kill() }
+        var saved = 0
+        for writer in writers { saved += await writer.finished().count }
+        let there = try await wax.stats().ever
+        await bench.expect(searches > 20, "\(searches) searches while the others saved \(saved) memories.")
+        await bench.expect(late == 0, "\(late) searches missed what another program had just saved.")
+        await bench.expect(there >= saved, "The store holds \(there) memories.")
+        await bench.note("The slowest search took \(milliseconds(slowest)), waiting for the model included.")
+    }
+
+    static let forgets = Check(
+        id: "forgets", title: "Forgetting leaves nothing behind",
+        about: "Saves a secret among other memories, corrects it once, and forgets it. Then looks for its words in "
+            + "every byte of every file of the store."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        try await wax.remember(Examples.many(300))
+        let id = try await wax.remember("The code of the safe is QUARTZ-7731-HERON.", in: "secrets")
+        let new = try await wax.correct(id, to: "The code of the safe is now VELVET-2208-OTTER.")
+        try await wax.remember(Examples.many(600).suffix(300))
+        try await wax.settle()
+        let secrets = ["QUARTZ-7731", "7731-HERON", "VELVET-2208", "2208-OTTER"]
+        let before = try files(in: bench.store, holding: secrets)
+        await bench.expect(!before.isEmpty, "Before, its words are in: \(before.sorted().joined(separator: ", ")).")
+        let hit = try await wax.recall("what opens the safe?", limit: 1).hits.first
+        await bench.expect(hit?.memory.id == new, "A search finds it.")
+
+        let gone = try await wax.forget(new)
+        await bench.expect(Set(gone.ids) == [id, new], "Forgetting it erases both versions.")
+        try await wax.settle()
+        let after = try files(in: bench.store, holding: secrets)
+        await bench.expect(after.isEmpty, "After, its words are in \(after.isEmpty ? "no file" : after.joined(separator: ", ")).")
+        let still = try await wax.recall("what opens the safe?", limit: 50).hits
+        await bench.expect(!still.contains { [id, new].contains($0.memory.id) }, "No search finds it.")
+        let left = try await wax.stats().current
+        await bench.expect(left == 600, "The other \(left) memories are still there.")
+    }
+
+    static let repairs = Check(
+        id: "repairs", title: "Repairs its own index",
+        about: "Damages the index files, and then deletes them all. The store has to notice, make them again from "
+            + "the log, and give the same answers as before."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        try await wax.remember(Examples.memories.map { NewMemory($0) } + Examples.many(3000))
+        try await wax.settle()
+        let question = Examples.questions[0].0
+        let right = try await wax.recall(question).hits.map(\.memory.id)
+
+        let index = bench.store.appending(path: "index")
+        let names = try FileManager.default.contentsOfDirectory(atPath: index.path(percentEncoded: false))
+        for name in names {
+            let file = try FileHandle(forUpdating: index.appending(path: name))
+            let size = try file.seekToEnd()
+            try file.seek(toOffset: size / 2)
+            try file.write(contentsOf: Data([0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA]))
+            try file.close()
+        }
+        let found = try await wax.check()
+        await bench.expect(found == names.count, "\(names.count) files were damaged, and it noticed \(found).")
+        let time = try await ContinuousClock().measure { try await wax.settle() }
+        await bench.note("Making them again took \(milliseconds(time.seconds)) for 3,040 memories.")
+        let repaired = try await wax.recall(question).hits.map(\.memory.id)
+        await bench.expect(repaired == right, "After the repair, the answers are the same.")
+
+        for name in try FileManager.default.contentsOfDirectory(atPath: index.path(percentEncoded: false)) {
+            try FileManager.default.removeItem(at: index.appending(path: name))
+        }
+        let again = try await WaxStore.open(at: bench.store)
+        try await again.check()
+        try await again.settle()
+        let rebuilt = try await again.recall(question).hits.map(\.memory.id)
+        await bench.expect(rebuilt == right, "After deleting every index file, too.")
+    }
+
+    static func speed(_ count: Int) -> Check {
+        Check(
+            id: "speed-\(count)", title: "Speed with \(count.formatted()) memories",
+            about: "Saves \(count.formatted()) made-up memories, waits until the model has read them, and asks 200 questions. "
+                + "Half of the answers have to come within 20 milliseconds."
+        ) { bench in
+            let clock = ContinuousClock()
+            let wax = try await WaxStore.open(at: bench.store)
+            let memories = Examples.many(count)
+            let saving = try await clock.measure {
+                for from in stride(from: 0, to: count, by: 1000) {
+                    try await wax.remember(Array(memories[from..<min(from + 1000, count)]))
+                }
+            }
+            await bench.note("Saving them, 1,000 at a time: \(milliseconds(saving.seconds)).")
+            let reading = try await clock.measure {
+                while try await !wax.settle(patience: .seconds(1)) {
+                    let left = try await wax.stats().unread
+                    bench.progress("The model has read \((count - left).formatted()) of \(count.formatted())")
+                }
+            }
+            let rate = Int(Double(count) / (saving + reading).seconds)
+            await bench.note("Reading them: \(String(format: "%.1f", reading.seconds)) s, \(rate.formatted()) a second.")
+
+            bench.progress("Asking")
+            let all = Examples.many(1000)
+            var asking: [Double] = []
+            var searching: [Double] = []
+            for i in 0..<200 {
+                let words = all[i * 5].text.split(separator: " ")
+                let question = "what happened to the \(words[3...6].joined(separator: " "))?"
+                let start = clock.now
+                let answer = try await wax.recall(question)
+                asking.append((clock.now - start).seconds)
+                searching.append(answer.took.searching / 1000)
+            }
+            var one: [Double] = []
+            for i in 0..<50 {
+                let start = clock.now
+                try await wax.remember("A single memory, number \(i).")
+                one.append((clock.now - start).seconds)
+            }
+            asking.sort()
+            searching.sort()
+            one.sort()
+            await bench.expect(
+                asking[100] < 0.02,
+                "A question: half within \(milliseconds(asking[100])), 95% within \(milliseconds(asking[190])).")
+            await bench.note("Of that, the search itself: half within \(milliseconds(searching[100])).")
+            await bench.note("Saving a single memory safely to disk: half within \(milliseconds(one[25])).")
+            let stats = try await wax.stats()
+            let size = Double(stats.logBytes + stats.indexBytes) / Double(stats.current) / 1000
+            await bench.note("On disk: \(String(format: "%.1f", size)) kB for each memory.")
+        }
+    }
+}
+
+private func milliseconds(_ seconds: Double) -> String {
+    let ms = seconds * 1000
+    return String(format: ms < 10 ? "%.1f ms" : "%.0f ms", ms)
+}
+
+/// The files under `folder` that hold any of `words`, whatever is around them.
+private func files(in folder: URL, holding words: [String]) throws -> [String] {
+    let path = folder.path(percentEncoded: false)
+    var found: [String] = []
+    for name in try FileManager.default.subpathsOfDirectory(atPath: path) {
+        let url = folder.appending(path: name)
+        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+        // Files of the index can go away at any time.
+        guard let data = try? Data(contentsOf: url) else { continue }
+        if words.contains(where: { data.range(of: Data($0.utf8)) != nil }) { found.append(name) }
+    }
+    return found
+}
+
+/// Another program that saves to the store until it is killed.
+private final class Writer: @unchecked Sendable {
+    private let process = Process()
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var lines: [(UUID, String)] = []
+    private let done = AsyncStream.makeStream(of: Never.self)
+    private let output: FileHandle
+
+    /// `pause` is the time between two saves, in milliseconds.
+    init(_ bench: Bench, name: String, pause: Int = 0) throws {
+        process.executableURL = bench.helper
+        process.arguments = ["writer", bench.store.path(percentEncoded: false), name, "\(pause)"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        output = pipe.fileHandleForReading
+        try process.run()
+        // A thread of its own, because reading waits.
+        Thread.detachNewThread { [self] in
+            while case let data = output.availableData, !data.isEmpty { took(data) }
+            done.continuation.finish()
+        }
+    }
+
+    private func took(_ data: Data) {
+        lock.withLock {
+            buffer += data
+            while let end = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                let line = String(decoding: buffer[..<end], as: UTF8.self)
+                buffer = Data(buffer[(end + 1)...])
+                let parts = line.split(separator: "\t", maxSplits: 1)
+                if parts.count == 2, let id = UUID(uuidString: String(parts[0])) {
+                    lines.append((id, String(parts[1])))
+                }
+            }
+        }
+    }
+
+    func latest() -> (UUID, String)? {
+        lock.withLock { lines.last }
+    }
+
+    /// The harshest way: the program gets no chance to do anything more.
+    func kill() {
+        _ = signal(process.processIdentifier, SIGKILL)
+    }
+    private func signal(_ id: Int32, _ what: Int32) -> Int32 {
+        #if canImport(Darwin)
+        Darwin.kill(id, what)
+        #else
+        Glibc.kill(id, what)
+        #endif
+    }
+
+    /// Everything it said it had saved.
+    func finished() async -> [(UUID, String)] {
+        for await _ in done.stream {}
+        process.waitUntilExit()
+        return lock.withLock { lines }
+    }
+}
+
+/// What the other program does.
+public func write(to folder: String, as name: String, pause: Int) async throws {
+    let wax = try await WaxStore.open(at: URL(filePath: folder, directoryHint: .isDirectory))
+    let out = FileHandle.standardOutput
+    var count = 0
+    while true {
+        count += 1
+        let text = "\(name) counted to \(count)"
+        let id = try await wax.remember(text, in: name)
+        try out.write(contentsOf: Data("\(id.uuidString)\t\(text)\n".utf8))
+        if pause > 0 { try await Task.sleep(for: .milliseconds(pause)) }
+    }
+}

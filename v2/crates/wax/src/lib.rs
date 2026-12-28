@@ -14,12 +14,14 @@
 //! ```
 
 mod engine;
+mod import;
 pub mod json;
 #[doc(hidden)]
 pub mod reader;
 mod recall;
 
 pub use engine::Wax;
+pub use import::Imported;
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
 pub use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Shelves, Stats, Who};

@@ -2,4 +2,4 @@
 /models/*.waxm
 .build/
 *.xcodeproj/
-/apple/**/*.a
+/app/build/

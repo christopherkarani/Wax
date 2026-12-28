@@ -1,0 +1,26 @@
+// The checks of the app, without the app.
+
+import Checks
+import Foundation
+
+let arguments = CommandLine.arguments.dropFirst()
+
+if arguments.first == "writer", arguments.count == 4 {
+    try await write(to: arguments[2], as: arguments[3], pause: Int(arguments[4]) ?? 0)
+}
+
+let helper = Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0])
+let every = Check.all + Check.long
+let wanted = arguments.isEmpty ? Check.all : every.filter { arguments.contains($0.id) }
+guard !wanted.isEmpty else {
+    print("There is no such check. There are: \(every.map(\.id).joined(separator: ", "))")
+    exit(2)
+}
+var failed = 0
+for check in wanted {
+    let report = await check.run(helper: helper) { _ in }
+    print("\(report.passed ? "ok    " : "FAILED") \(check.title) (\(String(format: "%.1f", report.seconds)) s)")
+    for line in report.lines { print("       \(line.ok ? " " : "✗") \(line.text)") }
+    if !report.passed { failed += 1 }
+}
+exit(failed == 0 ? 0 : 1)

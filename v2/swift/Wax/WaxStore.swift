@@ -1,0 +1,243 @@
+import CWax
+import Foundation
+
+/// A store of memories, in a folder on this device.
+///
+/// ```swift
+/// let wax = try await WaxStore.open(at: folder)
+/// try await wax.remember("The rent is due on the first.")
+/// let answer = try await wax.recall("when do I have to pay for the flat?")
+/// print(answer.hits.first?.text ?? "nothing")
+/// ```
+///
+/// A store may be used from anywhere, by any number of tasks at once, and by several programs at
+/// the same time. It closes when nothing refers to it any more.
+public final class WaxStore: Sendable {
+    /// The version of Wax itself.
+    public static let version = String(cString: wax_version())
+
+    public let folder: URL
+    private let handle: Handle
+
+    private struct Handle: @unchecked Sendable {
+        let store: OpaquePointer
+    }
+
+    private init(folder: URL, handle: Handle) {
+        self.folder = folder
+        self.handle = handle
+    }
+
+    deinit {
+        // Closing waits for the texts that are being read at this moment.
+        let handle = handle
+        Self.queue.async { wax_close(handle.store) }
+    }
+
+    /// Opens the store in a folder, or makes one if there is none.
+    public static func open(at folder: URL) async throws -> WaxStore {
+        try await away {
+            var store: OpaquePointer?
+            var path = folder.path(percentEncoded: false)
+            let reply = path.withUTF8 { wax_open($0.baseAddress, $0.count, &store) }
+            let _: Nothing? = try result(of: reply)
+            guard let store else { throw WaxError(kind: .internal, message: "the store did not open") }
+            return WaxStore(folder: folder, handle: Handle(store: store))
+        }
+    }
+
+    // MARK: Saving
+
+    /// Saves a text. It is on disk when this returns.
+    @discardableResult
+    public func remember(
+        _ text: String, from who: Speaker = .user, in space: String = "", thread: String = ""
+    ) async throws -> Memory.ID {
+        try await remember([NewMemory(text, from: who, in: space, thread: thread)])[0]
+    }
+
+    /// Saves many texts at once, all or none. Much quicker than one by one.
+    @discardableResult
+    public func remember(_ memories: [NewMemory]) async throws -> [Memory.ID] {
+        try await call(Remember(memories: memories))
+    }
+
+    /// Replaces the text of a memory. The old text stays in its history, but is no longer found.
+    @discardableResult
+    public func correct(_ id: Memory.ID, to text: String, from who: Speaker = .user) async throws -> Memory.ID {
+        try await call(Correct(id: id, text: text, who: who))
+    }
+
+    /// Erases memories and every older version of them, for good.
+    @discardableResult
+    public func forget(_ ids: Memory.ID...) async throws -> Forgotten {
+        try await forget(ids)
+    }
+
+    /// Erases memories and every older version of them, for good.
+    @discardableResult
+    public func forget(_ ids: [Memory.ID]) async throws -> Forgotten {
+        try await call(Forget(ids: ids))
+    }
+
+    // MARK: Finding
+
+    /// Finds the memories that fit a question.
+    public func recall(_ question: String, limit: Int = 10) async throws -> Answer {
+        try await recall(Question(question, limit: limit))
+    }
+
+    /// Finds the memories that fit a question.
+    public func recall(_ question: Question) async throws -> Answer {
+        try await call(question)
+    }
+
+    // MARK: Looking around
+
+    public func memory(_ id: Memory.ID) async throws -> Memory? {
+        try await call(One(do: "get", id: id))
+    }
+
+    /// Every version of a memory, the oldest first.
+    public func history(of id: Memory.ID) async throws -> [Memory] {
+        try await call(One(do: "history", id: id))
+    }
+
+    /// The memories, the newest first. For the next page, pass the last one as `before`.
+    public func memories(
+        in space: String? = nil, before: Memory? = nil, includingEnded: Bool = false, limit: Int = 50
+    ) async throws -> [Memory] {
+        try await call(List(space: space, before: before?.sequence, ended: includingEnded, limit: limit))
+    }
+
+    public func spaces() async throws -> [Space] {
+        try await call(Plain(do: "spaces"))
+    }
+
+    public func stats() async throws -> Stats {
+        try await call(Plain(do: "stats"))
+    }
+
+    // MARK: Bringing in what is already there
+
+    /// Saves what was said in every conversation with Claude Code in a folder, which is usually
+    /// `~/.claude/projects`. Each project becomes a space and each conversation a thread. Doing it
+    /// again adds only what is new.
+    @discardableResult
+    public func importClaudeCode(from folder: URL) async throws -> Imported {
+        try await call(Import(folder: folder.path(percentEncoded: false)))
+    }
+
+    // MARK: Upkeep
+
+    /// Waits until everything that was saved can be found. False if that takes longer than
+    /// `patience`.
+    @discardableResult
+    public func settle(patience: Duration = .seconds(60)) async throws -> Bool {
+        try await call(Settle(patience: patience.milliseconds))
+    }
+
+    /// Reads every file of the store and compares it with its checksum. The number of index files
+    /// that were damaged: they are made again from the log, and nothing is lost.
+    @discardableResult
+    public func check() async throws -> Int {
+        try await call(Plain(do: "check"))
+    }
+
+    // MARK: Underneath
+
+    /// Calls can wait for the disk, so they must not run on the threads that Swift's tasks share.
+    private static let queue = DispatchQueue(label: "wax", qos: .userInitiated, attributes: .concurrent)
+
+    private static func away<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { done in
+            queue.async { done.resume(with: Result(catching: work)) }
+        }
+    }
+
+    private func call<T: Decodable & Sendable>(_ request: some Encodable & Sendable) async throws -> T {
+        try await Self.away {
+            let request = try JSONEncoder().encode(request)
+            let reply = request.withUnsafeBytes { bytes in
+                wax_call(self.handle.store, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+            }
+            return try Self.result(of: reply)
+        }
+    }
+
+    private static func result<T: Decodable>(of reply: UnsafeMutablePointer<CChar>?) throws -> T {
+        guard let reply else { throw WaxError(kind: .internal, message: "there is no reply") }
+        defer { wax_free(reply) }
+        let bytes = Data(bytesNoCopy: reply, count: strlen(reply), deallocator: .none)
+        return try JSONDecoder().decode(Reply<T>.self, from: bytes).result.get()
+    }
+}
+
+private struct Reply<T: Decodable>: Decodable {
+    let result: Result<T, WaxError>
+
+    enum CodingKeys: CodingKey {
+        case ok, error
+    }
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let error = try c.decodeIfPresent(WaxError.self, forKey: .error) {
+            result = .failure(error)
+        } else {
+            result = try .success(c.decode(T.self, forKey: .ok))
+        }
+    }
+}
+
+private struct Nothing: Decodable {}
+
+private struct Plain: Encodable {
+    let `do`: String
+}
+
+private struct One: Encodable {
+    let `do`: String
+    let id: Memory.ID
+}
+
+private struct Remember: Encodable {
+    let `do` = "remember"
+    let memories: [NewMemory]
+}
+
+private struct Correct: Encodable {
+    let `do` = "correct"
+    let id: Memory.ID
+    let text: String
+    let who: Speaker
+}
+
+private struct Forget: Encodable {
+    let `do` = "forget"
+    let ids: [Memory.ID]
+}
+
+private struct List: Encodable {
+    let `do` = "list"
+    let space: String?
+    let before: UInt64?
+    let ended: Bool
+    let limit: Int
+}
+
+private struct Import: Encodable {
+    let `do` = "import_claude_code"
+    let folder: String
+}
+
+private struct Settle: Encodable {
+    let `do` = "settle"
+    let patience: Int64
+}
+
+extension Duration {
+    var milliseconds: Int64 {
+        let (seconds, attoseconds) = components
+        return max(0, seconds) * 1000 + max(0, attoseconds) / 1_000_000_000_000_000
+    }
+}

@@ -1,0 +1,77 @@
+import Foundation
+import Testing
+import Wax
+
+private func temporary() -> URL {
+    FileManager.default.temporaryDirectory.appending(path: "wax-\(UUID().uuidString)")
+}
+
+@Test func savesFindsCorrectsAndForgets() async throws {
+    let folder = temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let wax = try await WaxStore.open(at: folder)
+    let said = Date(timeIntervalSince1970: 1_750_000_000.5)
+    let ids = try await wax.remember([
+        NewMemory(
+            "Das Café heißt »Mokka« ☕️, and it opens at eight.", in: "berlin", thread: "t", at: said, key: "k",
+            meta: .object(["stars": .number(4), "tags": .array([.string("coffee"), .null, .bool(true)])])),
+        NewMemory("The train to Hamburg leaves from platform 7.", from: .agent),
+    ])
+    var question = Question("when does the coffee place open?", limit: 1, explain: true)
+    question.patience = .seconds(60)
+    let answer = try await wax.recall(question)
+    let hit = try #require(answer.hits.first)
+    #expect(answer.isComplete && answer.hits.count == 1 && answer.took.total > 0)
+    #expect(hit.memory.id == ids[0] && hit.memory.at == said && hit.memory.key == "k")
+    #expect(hit.memory.meta == .object(["stars": .number(4), "tags": .array([.string("coffee"), .null, .bool(true)])]))
+    #expect(hit.text == "Das Café heißt »Mokka« ☕️, and it opens at eight.")
+    let asked = Array(question.question.utf8)
+    let opens = try #require(hit.why.first { String(decoding: asked[$0.asked], as: UTF8.self) == "open" })
+    #expect(hit.memory.text![opens.found] == "opens")
+    #expect(abs(hit.why.map(\.share).reduce(0, +) - 1) < 0.001)
+
+    question.spaces = ["hamburg"]
+    #expect(try await wax.recall(question).hits.isEmpty)
+
+    let new = try await wax.correct(ids[0], to: "Café Mokka opens at nine now.")
+    #expect(try await wax.history(of: new).map(\.id) == [ids[0], new])
+    #expect(try await wax.memory(ids[0])?.isCurrent == false)
+    #expect(try await wax.memories(limit: 1).map(\.id) == [new])
+    let last = try await wax.memories(limit: 1).last
+    #expect(try await wax.memories(before: last).map(\.id) == [ids[1]])
+
+    let gone = try await wax.forget(new)
+    #expect(Set(gone.ids) == [ids[0], new] && gone.isComplete)
+    #expect(try await wax.settle())
+    #expect(try await wax.check() == 0)
+    let stats = try await wax.stats()
+    #expect(stats.current == 1 && stats.unread == 0 && stats.trouble == nil)
+    #expect(try await wax.spaces().map(\.name).contains(""))
+}
+
+@Test func saysWhatIsWrong() async throws {
+    let folder = temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("mine".utf8).write(to: folder.appending(path: "notes.txt"))
+    await #expect { _ = try await WaxStore.open(at: folder) } throws: { ($0 as? WaxError)?.kind == .notAStore }
+    let wax = try await WaxStore.open(at: folder.appending(path: "a.wax"))
+    await #expect { try await wax.correct(UUID(), to: "x") } throws: { ($0 as? WaxError)?.kind == .notFound }
+    #expect(try await wax.memory(UUID()) == nil)
+}
+
+@Test func manyTasksAtOnce() async throws {
+    let folder = temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let wax = try await WaxStore.open(at: folder)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for i in 0..<100 {
+            group.addTask {
+                try await wax.remember("Box \(i) is on shelf \(i % 7).")
+                _ = try await wax.recall("where is box \(i)?")
+            }
+        }
+        try await group.waitForAll()
+    }
+    #expect(try await wax.stats().current == 100)
+}

@@ -139,30 +139,65 @@ fn made(c: &Connection) -> Result<Option<(u32, u64)>> {
     Ok(q.query_row([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))).optional()?)
 }
 
-impl Store {
-    /// The oldest entries that the model has not read yet, up to about `bytes` of text in all.
-    /// Leaves out those that `take` says no to, given the place in the log and the length.
-    pub fn todo(&self, bytes: usize, take: impl Fn(u64, usize) -> bool) -> Result<Vec<Todo>> {
-        let r = self.reader();
-        let mut q = r
-            .db
-            .prepare_cached("SELECT seq, octet_length(text) FROM todo JOIN log USING (seq) ORDER BY seq")?;
-        let mut text = r.db.prepare_cached("SELECT text FROM log WHERE seq = ? AND text IS NOT NULL")?;
-        let mut rows = q.query([])?;
-        let (mut all, mut size) = (Vec::new(), 0);
-        while size < bytes
-            && let Some(r) = rows.next()?
-        {
-            let (seq, long) = (r.get(0)?, r.get::<_, Option<usize>>(1)?.unwrap_or(0));
-            if take(seq, long) {
-                size += long;
-                all.push(Todo {
-                    seq,
-                    text: text.query_row([seq], |r| r.get(0)).optional()?.unwrap_or_default(),
-                });
-            }
+/// Goes through the entries that the model has not read yet until those that `take` says yes to
+/// add up to `bytes`. Returns what they add up to.
+fn unread(
+    c: &Connection,
+    bytes: usize,
+    newest: bool,
+    mut take: impl FnMut(u64, usize) -> Result<bool>,
+) -> Result<usize> {
+    const OLDEST: &str = "SELECT seq, octet_length(text) FROM todo JOIN log USING (seq) ORDER BY seq";
+    const NEWEST: &str = "SELECT seq, octet_length(text) FROM todo JOIN log USING (seq) ORDER BY seq DESC";
+    let mut q = c.prepare_cached(if newest { NEWEST } else { OLDEST })?;
+    let mut rows = q.query([])?;
+    let mut size = 0;
+    while size < bytes
+        && let Some(r) = rows.next()?
+    {
+        let long = r.get::<_, Option<usize>>(1)?.unwrap_or(0);
+        if take(r.get(0)?, long)? {
+            size += long.max(1);
         }
+    }
+    Ok(size)
+}
+
+impl Store {
+    /// Entries that the model has not read yet, up to about `bytes` of text in all, starting with
+    /// the oldest or the newest. Leaves out those that `take` says no to, given the place in the
+    /// log and the length.
+    pub fn todo(&self, bytes: usize, newest: bool, take: impl Fn(u64, usize) -> bool) -> Result<Vec<Todo>> {
+        let r = self.reader();
+        let mut text = r.db.prepare_cached("SELECT text FROM log WHERE seq = ? AND text IS NOT NULL")?;
+        let mut all = Vec::new();
+        unread(&r.db, bytes, newest, |seq, long| {
+            let wanted = take(seq, long);
+            if wanted {
+                let text = text.query_row([seq], |r| r.get(0)).optional()?.unwrap_or_default();
+                all.push(Todo { seq, text });
+            }
+            Ok(wanted)
+        })?;
         Ok(all)
+    }
+
+    /// Goes through the entries that the model has not read yet, starting with the oldest or the
+    /// newest, until those that `take` says yes to have `bytes` of text. Returns how much they
+    /// have.
+    pub fn unread(
+        &self,
+        bytes: usize,
+        newest: bool,
+        mut take: impl FnMut(u64, usize) -> bool,
+    ) -> Result<usize> {
+        unread(&self.reader().db, bytes, newest, |seq, long| Ok(take(seq, long)))
+    }
+
+    /// The place in the log of the newest entry.
+    pub fn last(&self) -> Result<u64> {
+        let r = self.reader();
+        Ok(r.db.prepare_cached("SELECT ifnull(max(seq), 0) FROM log")?.query_row([], |r| r.get(0))?)
     }
 
     /// Records what the model made of some entries. Ones that another process did first, or that
@@ -324,7 +359,7 @@ impl Store {
         }
         let passages: Vec<Passage> = rows.iter().map(Row::passage).collect();
         self.enter(c, &passages, first, last, ended_then, |t| {
-            Ok(t.execute("DELETE FROM pending WHERE seq <= ?", [last])? > 0)
+            Ok(t.execute("DELETE FROM pending WHERE seq BETWEEN ? AND ?", params![first, last])? > 0)
         })
     }
 
