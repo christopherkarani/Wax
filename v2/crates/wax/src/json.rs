@@ -449,8 +449,7 @@ impl Wax {
                 json!({})
             }
             Request::StopSharing {} => {
-                self.leave().await?;
-                json!({})
+                json!({"told": self.leave().await?})
             }
             Request::Check {} => json!({"damaged": self.check()?}),
             Request::Pause { wait } => {

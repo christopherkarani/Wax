@@ -26,7 +26,7 @@ mod view;
 pub use log::{
     Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
 };
-pub use mirror::{Errand, Errands, Listing, Server, mark};
+pub use mirror::{Errand, Errands, Left, Listing, Server, mark};
 pub use segments::{Read, Ready, Todo};
 pub use sync::{Device, Sharing, Synced};
 pub use view::View;

@@ -22,8 +22,8 @@
 
 use crate::{
     Error, Id, Result, Store, begin, log,
-    merge::{Line, merge},
-    mirror::Server,
+    merge::{Line, end_doubt, merge},
+    mirror::{self, Errands, Server},
     ranges::Ranges,
     segments::{Lock, sync_folder},
 };
@@ -52,6 +52,11 @@ const LARGEST_WHOSE: u64 = 1 << 16;
 /// How long to wait for a file with earlier lines before going on without it, or for one that cannot be
 /// read before taking it for damaged, in milliseconds.
 const LATE: i64 = 86_400_000;
+#[cfg(test)]
+thread_local! {
+    /// The day is over.
+    pub(crate) static IS_LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// How often to say that this device is still there, in milliseconds.
 const STILL_HERE: i64 = 3_600_000;
 
@@ -430,7 +435,7 @@ pub(crate) fn write(path: &Path, what: &[u8]) -> Result<()> {
 
 /// Locked by the one program that syncs. Closing the file is not enough to let go of it: a program that
 /// this one is just starting has it open too, for a moment.
-struct Syncing(Lock);
+pub(crate) struct Syncing(pub Lock);
 impl Drop for Syncing {
     fn drop(&mut self) {
         let _ = self.0.give_back();
@@ -447,9 +452,11 @@ impl Store {
         let r = self.reader();
         let mut q = r.db.prepare_cached("SELECT place, code, name, id, server FROM shared")?;
         let row = |r: &Row| {
+            let server: Option<String> = r.get(4)?;
             let sharing = Sharing {
-                folder: r.get::<_, String>(0)?.into(),
-                server: r.get(4)?,
+                // The store may have moved.
+                folder: if server.is_some() { self.mirror() } else { r.get::<_, String>(0)?.into() },
+                server,
                 code: Code::from_bytes(r.get(1)?),
                 name: r.get(2)?,
             };
@@ -485,6 +492,7 @@ impl Store {
             fs::create_dir_all(folder.join(within))?;
         }
         write(&folder.join("wax.json"), &serde_json::to_vec_pretty(&whose).expect("it is plain text"))?;
+        self.leave_server()?;
         self.share_through(folder, id, code, name, None)
     }
 
@@ -499,6 +507,7 @@ impl Store {
         if whose.proof != hex(&Seal::new(&code, &id.0).proof()) {
             return Err(Error::Invalid("the code belongs to another folder"));
         }
+        self.leave_server()?;
         self.share_through(folder, id, code, name, None)
     }
 
@@ -512,37 +521,54 @@ impl Store {
     ) -> Result<Sharing> {
         self.same_file()?;
         let place = folder.to_str().ok_or(Error::Invalid("the name of the folder is not readable text"))?;
-        let c = self.writer();
-        let t = begin(&c, self.patience)?;
-        unshare(&t)?;
-        t.execute(
-            "INSERT INTO shared (place, id, code, name, server) VALUES (?, ?, ?, ?, ?)",
-            params![place, id, code.bytes(), name, server],
-        )?;
-        t.commit()?;
+        self.change(|t| {
+            unshare(t)?;
+            t.execute("DELETE FROM server_left WHERE place = ?", [plain(id)])?;
+            t.execute(
+                "INSERT INTO shared (place, id, code, name, server) VALUES (?, ?, ?, ?, ?)",
+                params![place, id, code.bytes(), name, server],
+            )?;
+            Ok(())
+        })?;
         Ok(Sharing { folder: folder.into(), server: server.map(Into::into), code, name: name.into() })
     }
 
-    /// Stops sharing. What is here stays, and so does what other devices and the folder have.
+    /// Stops sharing. What is here stays, and so does what other devices and the folder have. A server has yet to
+    /// [hear](Self::servers_left) of it.
     pub fn stop_sharing(&self) -> Result<()> {
         self.same_file()?;
         let before = self.shared_folder()?;
-        self.change(unshare)?;
-        // Another program may be syncing, and notices soon.
-        let syncing = Syncing(Lock::open(&self.folder.join("lock-sync"))?);
-        syncing.0.take()?;
-        // If the folder is out of reach, the others can still take this device off their list.
-        if let Some((s, id)) = before
-            && let Ok(folder) = Folder::open(&s.folder, id, &s.code)
-        {
-            for own in self.own_origins()? {
-                folder.remove(&device_name(own));
+        let own: Vec<String> = self.own_origins()?.into_iter().map(device_name).collect();
+        self.change(|t| {
+            if let Some((s, _)) = &before {
+                mirror::leave(t, s, &own)?;
             }
+            unshare(t)
+        })?;
+        // Whoever is syncing notices that soon.
+        let _alone = self.alone()?;
+        // If the folder is out of reach, the others can still take this device off their list.
+        if let Some((s, id)) = before {
             if s.server.is_some() {
                 self.clear_mirror()?;
+            } else if let Ok(folder) = Folder::open(&s.folder, id, &s.code) {
+                own.iter().for_each(|f| _ = folder.remove(f));
             }
         }
         Ok(())
+    }
+
+    /// Before this store is shared through something else.
+    pub(crate) fn leave_server(&self) -> Result<()> {
+        if self.server()?.is_some() { self.stop_sharing() } else { Ok(()) }
+    }
+
+    /// Waits for whoever syncs or does [errands](Self::errands), and keeps others from it.
+    pub(crate) fn alone(&self) -> Result<(Errands, Syncing)> {
+        let locks = (self.errands_lock()?, Syncing(Lock::open(&self.folder.join("lock-sync"))?));
+        locks.0.0.take()?;
+        locks.1.0.take()?;
+        Ok(locks)
     }
 
     /// Takes a device off the list, such as one that is lost. It still has its memories and the code. If
@@ -552,7 +578,9 @@ impl Store {
         if self.own_origins()?.first() == Some(&id) {
             return Err(Error::Invalid("this is the device itself; stop sharing instead"));
         }
-        if Folder::open(&s.folder, shared, &s.code)?.remove(&device_name(id)) {
+        let name = device_name(id);
+        self.will_go(&name, &[])?;
+        if Folder::open(&s.folder, shared, &s.code)?.remove(&name) {
             Ok(())
         } else {
             Err(Folder::error(&s.folder, "the device could not be taken off the list; try again in a moment"))
@@ -574,6 +602,16 @@ impl Store {
         Ok(done)
     }
 
+    /// The file with which this device gets on the list of those that share a store, before it has anything of it.
+    pub(crate) fn introduction(&self, id: Id, code: &Code, name: &str) -> Result<(String, Vec<u8>)> {
+        let origins = self.own_origins()?;
+        let file = device_name(*origins.first().ok_or(Error::Changed)?);
+        let about = About { name: name.into(), at: log::now(), origins, held: BTreeMap::new() };
+        let what = serde_json::to_vec(&about).expect("it is plain text");
+        let sealed = Seal::new(code, &id.0).close(&file, &what);
+        Ok((file, sealed))
+    }
+
     /// The devices that share this store, as far as is known here: this one first, and then those that
     /// were heard of last.
     pub fn devices(&self) -> Result<Vec<Device>> {
@@ -584,6 +622,8 @@ impl Store {
     fn compare(&self, devices: BTreeMap<Id, About>) -> Result<Vec<Device>> {
         // An older name of this one can be that of a clone.
         let (held, own) = (self.held()?, self.own_origins()?.first().copied());
+        // Whoever forgot these may not have said so to that device either.
+        let doubts = self.doubts()?;
         let mut all = Vec::new();
         for (id, d) in devices {
             let here = own == Some(id);
@@ -595,11 +635,20 @@ impl Store {
                     missing.insert(*origin, left);
                 }
             }
-            let (behind, to_forget) = self.count(&missing)?;
+            let (behind, mut to_forget) = self.count(&missing)?;
+            if !here {
+                to_forget += doubts;
+            }
             all.push(Device { id, name: d.name, here, at: d.at, behind, to_forget });
         }
         all.sort_by_key(|d| (!d.here, std::cmp::Reverse(d.at)));
         Ok(all)
+    }
+
+    /// How many memories came without their text, and without a word on who forgot them.
+    fn doubts(&self) -> Result<u64> {
+        let r = self.reader();
+        Ok(r.db.prepare_cached("SELECT count(*) FROM shared_doubt")?.query_row([], |r| r.get(0))?)
     }
 
     /// Makes this store the same as the others that share its folder, as far as the folder has news of
@@ -618,6 +667,7 @@ impl Store {
             return Ok(None);
         }
         let (s, id) = self.shared_folder()?.ok_or(NOT_SHARED)?;
+        self.make_mirror(&s)?;
         let folder = Folder::open(&s.folder, id, &s.code)?;
         // Nothing that is over goes out.
         while self.expire()? {}
@@ -703,6 +753,9 @@ impl Sync<'_> {
     fn run(&mut self, name: &str) -> Result<()> {
         let devices = self.folder.devices()?;
         self.fetch()?;
+        if self.done.waiting + self.done.unreadable == 0 && self.store.doubts()? > 0 {
+            self.store.change(|t| end_doubt(t, &self.store.this))?;
+        }
         let before = self.store.last()?;
         self.publish(&devices)?;
         self.tidy()?;
@@ -786,6 +839,8 @@ impl Sync<'_> {
                 let all = part.ranges();
                 // Not for ever, though.
                 let now = late && !(0..LATE).contains(&(log::now() - file.time()));
+                #[cfg(test)]
+                let now = now || late && IS_LATE.get();
                 let mut some: BTreeMap<Id, Ranges> = BTreeMap::new();
                 for (origin, lines) in &all {
                     let here = held.entry(*origin).or_default();
@@ -965,7 +1020,18 @@ impl Sync<'_> {
     }
     /// Returns whether it is gone. If not, its lines are in later files, so the next time will do.
     fn delete(&self, file: Id) -> Result<bool> {
-        let gone = self.folder.remove(&part_name(file));
+        let name = part_name(file);
+        let mut all = self.files()?;
+        let (mut left, mut instead) = (all.remove(&file).unwrap_or_default(), Vec::new());
+        for (later, seqs) in all.range(file..).rev() {
+            let without = left.without(seqs);
+            if without != left {
+                instead.push(part_name(*later));
+                left = without;
+            }
+        }
+        self.store.will_go(&name, &instead)?;
+        let gone = self.folder.remove(&name);
         if gone {
             self.store.change(|t| leave(t, file))?;
         }
@@ -1124,7 +1190,8 @@ fn enter(t: &Transaction, this: &str, file: Id, size: u64, by: Option<Id>, seqs:
     for r in seqs.iter() {
         q.execute(params![file, r.start(), r.end()])?;
     }
-    Ok(())
+    // Others may be deleted because of it.
+    mirror::expect(t, &part_name(file))
 }
 fn leave(t: &Transaction, file: Id) -> Result<()> {
     t.prepare_cached("DELETE FROM shared_file WHERE file = ?")?.execute([file])?;

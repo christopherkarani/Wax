@@ -284,7 +284,7 @@ export class Calls {
   removeDevice(id: string): Promise<void>;
   /**
    * The memories stay here, in the folder and on the other devices. A server deletes what it has if there is no
-   * other device.
+   * other device. False if it is out of reach now, and hears of this later while the store is open.
    */
-  stopSharing(): Promise<void>;
+  stopSharing(): Promise<boolean>;
 }

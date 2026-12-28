@@ -277,10 +277,10 @@ class Wax:
         """Takes a device off the list, such as one that is lost. It keeps its memories and the code."""
         self._call("remove_device", id=id)
 
-    def stop_sharing(self) -> None:
+    def stop_sharing(self) -> bool:
         """The memories stay here, in the folder and on the other devices. A server deletes what it has if there
-        is no other device."""
-        self._call("stop_sharing")
+        is no other device. False if it is out of reach now, and hears of this later while the store is open."""
+        return bool(self._call("stop_sharing")["told"])
 
     # Upkeep
 

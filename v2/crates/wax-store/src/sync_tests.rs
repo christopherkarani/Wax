@@ -31,16 +31,20 @@ fn files(at: &Path) -> BTreeMap<String, Vec<u8>> {
     all
 }
 
+fn lines_of(seal: &Seal, name: &str, sealed: &[u8]) -> Vec<Line> {
+    let part: serde_json::Value = serde_json::from_slice(&seal.open(name, sealed).unwrap()).unwrap();
+    serde_json::from_value(part["lines"].clone()).unwrap()
+}
 /// Everything readable in the files of a shared folder.
 fn lines_in(at: &Path, code: &Code) -> Vec<(String, Line)> {
-    let whose: serde_json::Value = serde_json::from_slice(&fs::read(at.join("wax.json")).unwrap()).unwrap();
+    // Nobody has made it again yet.
+    let Ok(whose) = fs::read(at.join("wax.json")) else { return Vec::new() };
+    let whose: serde_json::Value = serde_json::from_slice(&whose).unwrap();
     let id: Id = whose["id"].as_str().unwrap().parse().unwrap();
     let seal = Seal::new(code, &id.0);
     let mut all = Vec::new();
     for (name, sealed) in files(at).iter().filter(|(n, _)| n.starts_with("log/")) {
-        let part: serde_json::Value = serde_json::from_slice(&seal.open(name, sealed).unwrap()).unwrap();
-        let lines: Vec<Line> = serde_json::from_value(part["lines"].clone()).unwrap();
-        all.extend(lines.into_iter().map(|l| (name.clone(), l)));
+        all.extend(lines_of(&seal, name, sealed).into_iter().map(|l| (name.clone(), l)));
     }
     all
 }
@@ -63,8 +67,11 @@ type State = (Option<String>, bool, String, Who, Option<Id>, Option<bool>);
 struct Fake {
     /// `None` if it knows nothing of this store.
     files: Option<BTreeMap<String, Vec<u8>>>,
-    /// Whether it is out of reach now and then.
+    /// Whether it is out of reach or full now and then.
     whims: Option<Rng>,
+    code: Code,
+    /// It never lost anything, so whatever a device deletes has to be in files with greater names.
+    is_whole: bool,
 }
 impl Fake {
     fn fails(&mut self) -> bool {
@@ -78,7 +85,7 @@ impl Fake {
     fn serve(&mut self, s: &Store) -> bool {
         let _errands = s.begin_errands().unwrap().unwrap();
         let there = self.listing();
-        let mut news = false;
+        let (mut news, mut refused) = (false, BTreeSet::new());
         for e in s.errands(there.as_ref()).unwrap() {
             if self.fails() {
                 return news;
@@ -94,8 +101,12 @@ impl Fake {
                     news = true;
                     s.drop_here(&name, &mark).unwrap();
                 }
-                Errand::Put { name, was } => {
+                Errand::Put { name, was, .. } => {
                     let Some((new, file)) = s.file_to_send(&name).unwrap() else { continue };
+                    if self.fails() {
+                        refused.insert(name);
+                        continue;
+                    }
                     let files = self.files.get_or_insert_default();
                     assert_eq!(files.get(&name).map(|f| mark(f)), was);
                     files.insert(name.clone(), file);
@@ -105,9 +116,14 @@ impl Fake {
                     }
                     s.is_there(&name, &new).unwrap();
                 }
-                Errand::Delete { name, mark: old } => {
+                Errand::Delete { after, .. } if after.iter().any(|n| refused.contains(n)) => {}
+                Errand::Delete { name, mark: old, .. } => {
                     let gone = self.files.as_mut().unwrap().remove(&name).unwrap();
                     assert_eq!(mark(&gone), old);
+                    assert!(
+                        !self.is_whole || self.has_later(&name, &gone),
+                        "{name} was the last with something"
+                    );
                     if self.fails() {
                         return news;
                     }
@@ -117,10 +133,48 @@ impl Fake {
         }
         news
     }
+    fn lines(&self, name: &str, file: &[u8]) -> BTreeSet<Id> {
+        lines_of(&Seal::new(&self.code, &self.code.place()), name, file).into_iter().map(|l| l.id).collect()
+    }
+    /// Whether all that a file has is in others with greater names.
+    fn has_later(&self, name: &str, file: &[u8]) -> bool {
+        if name.starts_with("devices/") {
+            return true;
+        }
+        let mut left = self.lines(name, file);
+        for (later, file) in self.files.as_ref().unwrap().range(name.to_owned()..) {
+            self.lines(later, file).iter().for_each(|id| _ = left.remove(id));
+        }
+        left.is_empty()
+    }
+    /// Hears which devices have stopped sharing.
+    fn hear(&mut self, s: &Store) {
+        for left in s.servers_left().unwrap() {
+            if self.fails() {
+                return;
+            }
+            if let Some(files) = &mut self.files {
+                if files.keys().any(|f| f.starts_with("devices/") && !left.files.contains(f)) {
+                    left.files.iter().for_each(|f| _ = files.remove(f));
+                } else {
+                    self.files = None;
+                }
+            }
+            s.has_heard(&left).unwrap();
+        }
+    }
+    /// Begins to share, or joins.
+    fn welcome(&mut self, s: &Store, name: &str) {
+        let (file, what) = s.introduce(&self.code, name).unwrap();
+        self.files.get_or_insert_default().insert(file, what);
+        s.share_on("https://a.b", self.code.clone(), name).unwrap();
+    }
 }
 
 struct Phone {
     dir: TempDir,
+    /// Where its store is in there.
+    home: &'static str,
     store: Option<Store>,
     server: Option<Rc<RefCell<Fake>>>,
     /// What the service last saw in the folder of this device, and what it still has to bring there.
@@ -133,10 +187,13 @@ impl Phone {
         fs::create_dir_all(dir.path().join("cloud/log")).unwrap();
         fs::create_dir_all(dir.path().join("cloud/devices")).unwrap();
         let store = Some(open(&dir.path().join("store")));
-        Self { dir, store, server: None, seen: BTreeMap::new(), coming: BTreeMap::new() }
+        Self { dir, home: "store", store, server: None, seen: BTreeMap::new(), coming: BTreeMap::new() }
     }
     fn cloud(&self) -> PathBuf {
-        self.dir.path().join(if self.server.is_some() { "store/server" } else { "cloud" })
+        if self.server.is_some() { self.home().join("server") } else { self.dir.path().join("cloud") }
+    }
+    fn home(&self) -> PathBuf {
+        self.dir.path().join(self.home)
     }
     fn store(&self) -> &Store {
         self.store.as_ref().unwrap()
@@ -229,12 +286,12 @@ fn shared(n: usize) -> (Vec<Phone>, Code) {
 
 /// The same through a server.
 fn shared_on_server(n: usize) -> (Vec<Phone>, Code) {
-    let server = Rc::new(RefCell::new(Fake { files: None, whims: None }));
+    let code = Code::new();
+    let server = Rc::new(RefCell::new(Fake { files: None, whims: None, code: code.clone(), is_whole: true }));
     let mut phones: Vec<Phone> = (0..n).map(|_| Phone::new()).collect();
     phones.iter_mut().for_each(|p| p.server = Some(server.clone()));
-    let code = Code::new();
     for (i, p) in phones.iter().enumerate() {
-        p.store().share_on("https://a.b", code.clone(), &format!("phone {i}")).unwrap();
+        server.borrow_mut().welcome(p.store(), &format!("phone {i}"));
     }
     (phones, code)
 }
@@ -254,7 +311,11 @@ fn settle_all(phones: &mut [Phone], rng: &mut Rng) {
             phones[i].sync();
             upload(phones, i);
         }
-        if !news && phones.iter().all(|p| p.coming.is_empty()) {
+        let is_done = |p: &Phone| {
+            let there = p.server.as_ref().map(|s| s.borrow().listing());
+            p.coming.is_empty() && there.is_none_or(|t| p.store().errands(t.as_ref()).unwrap().is_empty())
+        };
+        if !news && phones.iter().all(is_done) {
             return;
         }
     }
@@ -313,7 +374,6 @@ fn same_everywhere(phones: &[Phone], code: &Code) {
         if let Some(server) = &p.server {
             files.remove("/wax.json");
             assert_eq!(Some(files), server.borrow().files);
-            assert!(!p.store().has_errands().unwrap());
         }
     }
 }
@@ -327,12 +387,17 @@ fn all_ids(p: &Phone) -> BTreeSet<Id> {
 
 /// Makes the store of a device what it was some time ago, or what that of another one is, without Wax
 /// having a way to know: the file itself stays the same one.
-fn set_back(p: &mut Phone, (to, mirror): &Backup) {
+fn set_back(p: &mut Phone, (to, mirror): &Backup, rng: &mut Rng) {
     let this = p.store().this.clone();
     p.store = None;
-    let log = p.dir.path().join("store/log.db");
+    let log = p.home().join("log.db");
     fs::write(&log, to).unwrap();
-    if p.server.is_some() {
+    // Sometimes only the log comes back, and the other files are gone, or as they were.
+    let how = if p.server.is_some() { rng.below(4) } else { 3 };
+    if how == 0 {
+        let _ = fs::remove_dir_all(p.cloud());
+    } else if p.server.is_some() && how > 1 {
+        ["log", "devices"].iter().for_each(|within| fs::create_dir_all(p.cloud().join(within)).unwrap());
         for name in files(&p.cloud()).keys().filter(|n| !mirror.contains_key(*n)) {
             fs::remove_file(p.cloud().join(name.trim_start_matches('/'))).unwrap();
         }
@@ -345,15 +410,15 @@ fn set_back(p: &mut Phone, (to, mirror): &Backup) {
     // On a cloned disk, the folder is in the same place.
     db.execute("UPDATE shared SET place = ?", [p.cloud().to_str().unwrap()]).unwrap();
     db.close().unwrap();
-    p.store = Some(open(&p.dir.path().join("store")));
+    p.store = Some(open(&p.home()));
 }
 /// The log, and the files that are in the store if it is shared through a server.
 type Backup = (Vec<u8>, BTreeMap<String, Vec<u8>>);
 fn backup(p: &mut Phone) -> Backup {
     p.store = None;
-    let log = fs::read(p.dir.path().join("store/log.db")).unwrap();
+    let log = fs::read(p.home().join("log.db")).unwrap();
     let mirror = if p.server.is_some() { files(&p.cloud()) } else { BTreeMap::new() };
-    p.store = Some(open(&p.dir.path().join("store")));
+    p.store = Some(open(&p.home()));
     (log, mirror)
 }
 
@@ -371,6 +436,19 @@ fn backups_and_cloned_disks_do_no_harm() {
 fn a_server_does_as_well_as_a_folder() {
     (200..206).for_each(|seed| simulate(seed, false, true));
     (300..306).for_each(|seed| simulate(seed, true, true));
+}
+
+/// Such as `WAX_SEEDS=400..500,true,true`, for more of them.
+#[test]
+fn as_many_as_somebody_asks_for() {
+    let Ok(asked) = std::env::var("WAX_SEEDS") else { return };
+    let (seeds, how) = asked.split_once(',').unwrap();
+    let (mishaps, server) = how.split_once(',').unwrap();
+    let (first, end) = seeds.split_once("..").unwrap();
+    for seed in first.parse::<u64>().unwrap()..end.parse().unwrap() {
+        println!("{seed}");
+        simulate(seed, mishaps == "true", server == "true");
+    }
 }
 
 /// Devices do things at random, and the service brings files at random. With `mishaps`, some stores are set
@@ -450,6 +528,7 @@ fn simulate(seed: u64, mishaps: bool, server: bool) {
                 // Only if no store is set back, because then the server may be the only one that has something.
                 (13, _) if server && !mishaps && rng.below(4) == 0 => {
                     let mut server = phones[0].server.as_ref().unwrap().borrow_mut();
+                    server.is_whole = false;
                     match rng.below(4) {
                         0 => lost = server.files.clone(),
                         1 => server.files = lost.clone(),
@@ -457,20 +536,49 @@ fn simulate(seed: u64, mishaps: bool, server: bool) {
                         _ => drop(server.files.as_mut().and_then(|f| f.pop_first())),
                     }
                 }
+                // Neither of these may lose anything.
+                (14, _) if server && rng.below(3) == 0 => match rng.below(4) {
+                    0 => {
+                        let what = ["", "log", "devices", "wax.json"][rng.below(4)];
+                        let at = phones[i].cloud().join(what);
+                        let _ = if at.is_file() { fs::remove_file(at) } else { fs::remove_dir_all(at) };
+                    }
+                    1 => {
+                        phones[i].store = None;
+                        let from = phones[i].home();
+                        phones[i].home = if phones[i].home == "store" { "moved" } else { "store" };
+                        fs::rename(&from, phones[i].home()).unwrap();
+                        phones[i].store = Some(open(&phones[i].home()));
+                    }
+                    2 => {
+                        s.stop_sharing().unwrap();
+                        assert!(!phones[i].cloud().exists());
+                        let mut server = phones[i].server.as_ref().unwrap().borrow_mut();
+                        server.hear(s);
+                        server.welcome(s, &format!("phone {i}"));
+                        assert!(s.servers_left().unwrap().is_empty());
+                    }
+                    _ => drop(fs::read_dir(phones[i].cloud().join("log")).map(|files| {
+                        files
+                            .flatten()
+                            .take(1 + rng.below(3))
+                            .for_each(|f| fs::remove_file(f.path()).unwrap());
+                    })),
+                },
                 (12, _) if mishaps => match rng.below(6) {
                     0..2 => backups[i] = backup(&mut phones[i]),
-                    2 => set_back(&mut phones[i], &backups[i]),
+                    2 => set_back(&mut phones[i], &backups[i], &mut rng),
                     3 if rng.below(3) == 0 => {
                         let of = rng.below(phones.len());
                         let other = backup(&mut phones[of]);
-                        set_back(&mut phones[i], &other);
+                        set_back(&mut phones[i], &other, &mut rng);
                     }
                     _ => {}
                 },
                 (11, _) if rng.below(4) == 0 => {
                     settle(s);
                     phones[i].store = None;
-                    phones[i].store = Some(open(&phones[i].dir.path().join("store")));
+                    phones[i].store = Some(open(&phones[i].home()));
                 }
                 _ => {
                     for _ in 0..rng.below(12) {
@@ -480,8 +588,15 @@ fn simulate(seed: u64, mishaps: bool, server: bool) {
             }
         }
         settle_all(&mut phones, &mut rng);
+        if phones.iter().any(|p| p.sync().waiting > 0) {
+            // A store that was set back may never have sent what comes before what is there.
+            assert!(mishaps);
+            sync::IS_LATE.set(true);
+            settle_all(&mut phones, &mut rng);
+        }
         take_strangers_off(&mut phones, &mut rng);
         same_everywhere(&phones, &code);
+        sync::IS_LATE.set(false);
         let state = phones[0].state();
         if mishaps {
             // What nobody had shared is lost with a store that is set back, but nothing else.
@@ -572,7 +687,7 @@ fn a_store_that_is_set_back_loses_nothing() {
         save(&phones[0], text);
         phones[0].sync();
     }
-    set_back(&mut phones[0], &then);
+    set_back(&mut phones[0], &then, &mut Rng(3));
     assert_eq!(texts(&phones[0]), ["one"]);
     let ids = ["four", "five", "six"].map(|t| save(&phones[0], t));
     phones[0].store().forget(&[ids[1]]).unwrap();
@@ -722,7 +837,7 @@ fn a_copied_store_and_the_original_share_what_they_have() {
         fs::copy(phones[0].dir.path().join(f), phones[1].dir.path().join(f)).unwrap();
     }
     for p in &mut phones {
-        p.store = Some(open(&p.dir.path().join("store")));
+        p.store = Some(open(&p.home()));
     }
     // Both correct the same memory, and one of them forgets the other.
     phones[0].store().correct(one, "one, as I know it", Who::User).unwrap();
@@ -762,7 +877,7 @@ fn a_number_that_was_given_twice_hides_nothing() {
     fs::write(phones[1].cloud().join(&two), &sealed).unwrap();
     phones[1].sync();
     fs::remove_file(phones[0].cloud().join(&two)).unwrap();
-    set_back(&mut phones[0], &then);
+    set_back(&mut phones[0], &then, &mut Rng(3));
     phones[0].store().forget(&[secret]).unwrap();
     let four = save(&phones[0], "four");
     phones[0].sync();

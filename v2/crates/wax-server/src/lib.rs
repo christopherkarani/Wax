@@ -7,26 +7,30 @@
 //!
 //! | | |
 //! |---|---|
-//! | `GET /v1/PLACE` | The names of its files with their marks: what tells a file from others with its name. With `If-None-Match`, 304 if nothing has changed. |
+//! | `GET /v1/PLACE` | The names of its files with their marks: what tells a file from others with its name. With `If-None-Match`, 304 if nothing has changed. `Wax-Room` says how many bytes more a file may have, and one that takes the place of others. |
 //! | `GET /v1/PLACE/log/NAME` | A file. The same for `devices` instead of `log`, here and below. |
-//! | `PUT /v1/PLACE/log/NAME` | Keeps a file. `Wax-Was` is the mark of the one that it takes the place of, if there is one. 412 if another one is there. |
+//! | `PUT /v1/PLACE/log/NAME` | Keeps a file. `Wax-Was` is the mark of the one that it takes the place of, if there is one. 412 if another one is there. With `Wax-Replaces: 1`, others are deleted after it, and there is a little more room. 507 if there is none. |
 //! | `DELETE /v1/PLACE/log/NAME` | Deletes it, if it still is the one that `Wax-Was` names. |
-//! | `DELETE /v1/PLACE` | Deletes everything. |
+//! | `DELETE /v1/PLACE` | Deletes everything. With `If-Match`, 412 if it has changed. Nothing new may come for a while after that: 410. |
 
+mod door;
+mod load;
 mod shelf;
 
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::Body,
     extract::{FromRequestParts, Path, State},
     http::{HeaderMap, HeaderName, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::get,
 };
+use load::{Leaving, Loads, Lost, ignore};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use shelf::{No, Shelf};
+use shelf::{New, No, Room, Shelf, tag};
 use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::net::TcpListener;
 use tower_http::{cors, timeout::TimeoutLayer};
 
 pub struct Settings {
@@ -39,15 +43,20 @@ pub struct Settings {
 }
 
 /// Larger than what a single memory can take, once it is sealed.
-const LARGEST: usize = 128 << 20;
+const LARGEST: u64 = 128 << 20;
 /// For a large file on a slow line.
 const LONGEST: Duration = Duration::from_secs(600);
+/// How long those that are there when the server ends have to come to an end.
+const LAST: Duration = Duration::from_secs(10);
 
 const WAS: HeaderName = HeaderName::from_static("wax-was");
 const KEY: HeaderName = HeaderName::from_static("wax-key");
+const REPLACES: HeaderName = HeaderName::from_static("wax-replaces");
+const ROOM: HeaderName = HeaderName::from_static("wax-room");
 
 struct Server {
     shelf: Shelf,
+    loads: Loads,
     key: Option<String>,
 }
 
@@ -59,15 +68,56 @@ impl Server {
     }
 }
 
+/// Answers everybody who comes to `listener`, until `end` comes.
+pub async fn serve(
+    listener: TcpListener,
+    settings: Settings,
+    end: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let end = async {
+        end.await;
+        let _ = tell.send(());
+    };
+    let all = axum::serve(door::Door::new(listener), router(settings)?).with_graceful_shutdown(end);
+    let late = async {
+        // Without a word if it all ended by itself.
+        if told.await.is_ok() {
+            tokio::time::sleep(LAST).await;
+        } else {
+            std::future::pending().await
+        }
+    };
+    tokio::select! {
+        done = all => done?,
+        () = late => {}
+    }
+    Ok(())
+}
+
 pub fn router(settings: Settings) -> Result<Router, Box<dyn std::error::Error>> {
+    // Anything else could not be in a request.
+    if settings.key.as_ref().is_some_and(|k| k.is_empty() || !k.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err("the key may have only letters from a to z, digits and signs, and no spaces".into());
+    }
     let shelf = Shelf::open(&settings.database, settings.most_each, settings.most)?;
-    let server = Arc::new(Server { shelf, key: settings.key });
+    let folder = settings.database.parent().filter(|f| !f.as_os_str().is_empty()).unwrap_or(".".as_ref());
+    let loads = Loads::new(folder.into(), (settings.most / 8).max(2 * LARGEST));
+    let server = Arc::new(Server { shelf, loads, key: settings.key });
     // Web pages may ask as well. They need the token like everybody else.
     let cors = cors::CorsLayer::new()
         .allow_origin(cors::Any)
         .allow_methods([Method::GET, Method::PUT, Method::DELETE])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::IF_NONE_MATCH, WAS, KEY])
-        .expose_headers([header::ETAG])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::IF_MATCH,
+            header::IF_NONE_MATCH,
+            WAS,
+            REPLACES,
+            KEY,
+        ])
+        .expose_headers([header::ETAG, ROOM])
         .max_age(Duration::from_secs(86_400));
     Ok(Router::new()
         .route("/", get(async || "This is a Wax server. See https://github.com/christopherkarani/wax\n"))
@@ -79,6 +129,7 @@ pub fn router(settings: Settings) -> Result<Router, Box<dyn std::error::Error>> 
 }
 
 /// The place, the file if there is one, and the token of a request that makes sense.
+#[derive(Clone)]
 struct Asked {
     place: String,
     name: String,
@@ -114,22 +165,24 @@ fn refuse(status: StatusCode, why: &str) -> Response {
     (status, Json(json!({ "error": why }))).into_response()
 }
 
+fn broken(e: &dyn std::fmt::Display) -> Response {
+    eprintln!("wax-server: {e}");
+    refuse(StatusCode::INTERNAL_SERVER_ERROR, "something is wrong with the server")
+}
+
 /// Asks the database, on a thread that may wait.
 async fn ask<T: Send + 'static>(
     server: Arc<Server>,
     what: impl FnOnce(&Server) -> Result<T, No> + Send + 'static,
 ) -> Result<T, Response> {
     let done = tokio::task::spawn_blocking(move || what(&server)).await;
-    let broken = |e: &dyn std::fmt::Display| {
-        eprintln!("wax-server: {e}");
-        refuse(StatusCode::INTERNAL_SERVER_ERROR, "something is wrong with the server")
-    };
     done.map_err(|e| broken(&e))?.map_err(|no| match no {
         No::Unknown => refuse(StatusCode::NOT_FOUND, "nothing is shared here"),
         No::Forbidden => refuse(StatusCode::FORBIDDEN, "the token is wrong"),
         No::Gone => refuse(StatusCode::GONE, "the file is gone"),
         No::Other => refuse(StatusCode::PRECONDITION_FAILED, "there is another file"),
         No::Full => refuse(StatusCode::INSUFFICIENT_STORAGE, "there may not be more on this server"),
+        No::Ended => refuse(StatusCode::GONE, "all devices have just stopped sharing this"),
         No::Broken(e) => broken(&e),
     })
 }
@@ -138,63 +191,94 @@ fn text(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
     headers.get(name).and_then(|h| h.to_str().ok()).map(Into::into)
 }
 
+/// The tag in such a header. A proxy may have marked it as weak.
+fn tag_in(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
+    text(headers, name).map(|t| t.trim_start_matches("W/").trim_matches('"').into())
+}
+
 async fn list(
     State(server): State<Arc<Server>>,
     asked: Asked,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
-    let seen = text(&headers, &header::IF_NONE_MATCH);
-    // A proxy may have marked it as weak.
-    let seen = seen.and_then(|t| t.trim_start_matches("W/").trim_matches('"').parse().ok());
     let may_begin = server.may_begin(&headers);
-    let listing = ask(server, move |s| match s.shelf.list(&asked.place, &asked.token, seen) {
-        Err(No::Unknown) => Ok(None),
-        listing => listing.map(Some),
-    });
-    Ok(match listing.await? {
-        None => {
-            let why = json!({ "error": "nothing is shared here", "may_begin": may_begin });
-            (StatusCode::NOT_FOUND, Json(why)).into_response()
-        }
-        Some(None) => StatusCode::NOT_MODIFIED.into_response(),
-        Some(Some(l)) => {
-            let tag =
-                [(header::ETAG, format!("\"{}\"", l.version)), (header::CACHE_CONTROL, "no-cache".into())];
-            (tag, Json(json!({ "files": l.files }))).into_response()
-        }
-    })
+    let (files, Room { any, replacing }) =
+        ask(server, move |s| s.shelf.list(&asked.place, &asked.token)).await?;
+    let room = [(ROOM, format!("{any} {replacing}")), (header::CACHE_CONTROL, "no-cache".into())];
+    let Some(files) = files else {
+        let why = json!({ "error": "nothing is shared here", "may_begin": may_begin });
+        return Ok((StatusCode::NOT_FOUND, room, Json(why)).into_response());
+    };
+    let now = tag(&files);
+    let etag = [(header::ETAG, format!("\"{now}\""))];
+    if tag_in(&headers, &header::IF_NONE_MATCH) == Some(now) {
+        return Ok((StatusCode::NOT_MODIFIED, room, etag).into_response());
+    }
+    Ok((room, etag, Json(json!({ "files": files }))).into_response())
 }
 
+const BUSY: &str = "too much is going on at this server; it will do in a moment";
+
 async fn fetch(State(server): State<Arc<Server>>, asked: Asked) -> Result<Response, Response> {
-    let file = ask(server, move |s| s.shelf.get(&asked.place, &asked.token, &asked.name)).await?;
+    let Asked { place, name, token } = asked.clone();
+    let size = ask(server.clone(), move |s| s.shelf.size(&place, &token, &name)).await?;
+    let taken = server.loads.take(size).await;
+    let taken = taken.ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, BUSY))?;
+    let get = move |s: &Server| {
+        let mut file = s.loads.file()?;
+        let size = s.shelf.get(&asked.place, &asked.token, &asked.name, &mut file)?;
+        Ok((file, size))
+    };
+    let (file, size) = ask(server, get).await?;
     let about = [(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")];
-    Ok((about, file).into_response())
+    Ok((about, Body::new(Leaving::new(file, size, taken))).into_response())
 }
 
 async fn put(
     State(server): State<Arc<Server>>,
     asked: Asked,
     headers: HeaderMap,
-    file: Body,
+    mut file: Body,
 ) -> Result<Response, Response> {
-    let was = text(&headers, &WAS);
-    let (place, token) = (asked.place.clone(), asked.token.clone());
+    let done = keep(server, asked, &headers, &mut file).await;
+    if done.is_err() {
+        ignore(file).await;
+    }
+    done.map(|()| StatusCode::NO_CONTENT.into_response())
+}
+async fn keep(
+    server: Arc<Server>,
+    asked: Asked,
+    headers: &HeaderMap,
+    file: &mut Body,
+) -> Result<(), Response> {
+    let size = text(headers, &header::CONTENT_LENGTH).and_then(|n| n.parse::<u64>().ok());
+    let size =
+        size.ok_or_else(|| refuse(StatusCode::LENGTH_REQUIRED, "nobody said how large the file is"))?;
+    if size > LARGEST {
+        return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "the file is too large"));
+    }
+    if size == 0 || !size.is_multiple_of(4096) {
+        return Err(refuse(StatusCode::BAD_REQUEST, "the file is not whole"));
+    }
+    let Asked { place, name, token } = asked;
+    let new = New { name, was: text(headers, &WAS), size, replaces: headers.contains_key(REPLACES) };
     // Before anything is received.
-    let is_theirs = ask(server.clone(), move |s| s.shelf.is_theirs(&place, &token)).await?;
-    if !is_theirs && !server.may_begin(&headers) {
+    let (to, with, what) = (place.clone(), token.clone(), new.clone());
+    let is_theirs = ask(server.clone(), move |s| s.shelf.may_put(&to, &with, &what));
+    if !is_theirs.await? && !server.may_begin(headers) {
         return Err(refuse(
             StatusCode::FORBIDDEN,
             "nobody can begin to share here without the key of this server",
         ));
     }
-    let file = to_bytes(file, LARGEST).await;
-    let file =
-        file.map_err(|_| refuse(StatusCode::PAYLOAD_TOO_LARGE, "the file is too large, or did not arrive"))?;
-    if file.is_empty() || !file.len().is_multiple_of(4096) {
-        return Err(refuse(StatusCode::BAD_REQUEST, "the file is not whole"));
-    }
-    ask(server, move |s| s.shelf.put(&asked.place, &asked.token, &asked.name, was.as_deref(), &file)).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let received = server.loads.receive(std::mem::take(file), size).await;
+    let (mut file, _taken) = received.map_err(|lost| match lost {
+        Lost::Late => refuse(StatusCode::REQUEST_TIMEOUT, "the file did not arrive"),
+        Lost::Busy => refuse(StatusCode::SERVICE_UNAVAILABLE, BUSY),
+        Lost::Broken(e) => broken(&e),
+    })?;
+    ask(server, move |s| s.shelf.put(&place, &token, &new, &mut file)).await
 }
 
 async fn delete(
@@ -207,7 +291,12 @@ async fn delete(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn clear(State(server): State<Arc<Server>>, asked: Asked) -> Result<Response, Response> {
-    ask(server, move |s| s.shelf.clear(&asked.place, &asked.token)).await?;
+async fn clear(
+    State(server): State<Arc<Server>>,
+    asked: Asked,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let (was, may_begin) = (tag_in(&headers, &header::IF_MATCH), server.may_begin(&headers));
+    ask(server, move |s| s.shelf.clear(&asked.place, &asked.token, was.as_deref(), may_begin)).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

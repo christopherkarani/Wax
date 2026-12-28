@@ -8,13 +8,17 @@
 //!
 //! Nor does anything if the server does: it cannot read or change a file without that being noticed, and if it
 //! loses files, the devices put them there again.
+//!
+//! A file is only deleted on the server if this device [meant to](Store::will_go) delete it, and once the files have
+//! arrived that have what was in it. So nothing is lost there if the folder is lost here, or if a file does not get
+//! there.
 
 use crate::{
-    Error, Result, Store,
+    Error, Result, Store, log,
     segments::Lock,
     sync::{self, ABOUT, LARGEST, Sharing, Whose},
 };
-use rusqlite::params;
+use rusqlite::{Transaction, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -36,11 +40,11 @@ pub enum Errand {
     Drop { name: String, mark: String },
     /// [Read](Store::file_to_send) the file, send it to the server, and say that it [is there](Store::is_there).
     /// `was` is the mark of the one that it takes the place of. If the server has another one by now, it should
-    /// refuse.
-    Put { name: String, was: Option<String> },
+    /// refuse. `makes_room` if others are deleted after it.
+    Put { name: String, was: Option<String>, makes_room: bool },
     /// Delete the file on the server, if it is still the one with this mark, and say that it
-    /// [is gone](Store::is_gone).
-    Delete { name: String, mark: String },
+    /// [is gone](Store::is_gone). But only if all the files in `after` have got there just before.
+    Delete { name: String, mark: String, after: Vec<String> },
 }
 
 /// A server, and what it has to be told.
@@ -62,6 +66,11 @@ impl Server {
         let address = address.trim().trim_end_matches('/');
         let (how, rest) = address.split_once("://").ok_or(NOT_ONE)?;
         let (key, rest) = rest.rsplit_once('@').map_or((None, rest), |(key, rest)| (Some(key), rest));
+        if key.map(decoded).is_some_and(|k| !k.bytes().all(|b| b.is_ascii_graphic())) {
+            return Err(Error::Invalid(
+                "the key of a server has only letters from a to z, digits and signs, and no spaces",
+            ));
+        }
         let host = rest.split('/').next().unwrap_or_default();
         if host.is_empty() || rest.contains(|c: char| c.is_whitespace() || "?#\\".contains(c)) {
             return Err(NOT_ONE);
@@ -78,11 +87,30 @@ impl Server {
         }
         Ok(Self {
             address: format!("{}://{rest}", how.to_ascii_lowercase()),
-            key: key.filter(|k| !k.is_empty()).map(Into::into),
+            key: key.map(decoded).filter(|k| !k.is_empty()),
             place: sync::hex(&code.place()),
             token: sync::hex(&code.token()),
         })
     }
+}
+
+/// Programs that take an address apart write some signs in the key as `%` and two hex digits.
+fn decoded(key: &str) -> String {
+    let mut parts = key.split('%');
+    let mut all = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        match part.get(..2).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(sign) => {
+                all.push(sign);
+                all.extend_from_slice(&part.as_bytes()[2..]);
+            }
+            None => {
+                all.push(b'%');
+                all.extend_from_slice(part.as_bytes());
+            }
+        }
+    }
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 /// Whether nobody on the Internet can listen to what is said to this host.
@@ -102,8 +130,18 @@ fn is_near(host: &str) -> bool {
     }
 }
 
+/// A server that has yet to hear that this device does not share through it any more.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Left {
+    pub server: Server,
+    /// The files in which this device said what it has.
+    pub files: Vec<String>,
+}
+/// If it has been out of reach for so long, it is gone.
+const LOST: i64 = 30 * 86_400_000;
+
 /// Whoever has it is the only one that does errands for this store.
-pub struct Errands(Lock);
+pub struct Errands(pub(crate) Lock);
 impl Drop for Errands {
     fn drop(&mut self) {
         let _ = self.0.give_back();
@@ -123,31 +161,111 @@ fn is_ours(name: &str) -> bool {
     })
 }
 
+/// A file that was the same there and here, or that is to be.
+struct Known {
+    /// Empty if the server never had it, as far as is known.
+    mark: String,
+    /// It was to be deleted, because these files have all that was in it.
+    gone: Option<Vec<String>>,
+}
+fn names(json: Option<String>) -> Option<Vec<String>> {
+    json.map(|all| serde_json::from_str(&all).unwrap_or_default())
+}
+/// Notes that a file is here, so that it is missed if it is lost before the server has it.
+pub(crate) fn expect(t: &Transaction, name: &str) -> Result<()> {
+    t.prepare_cached(
+        "INSERT INTO server_file (name, mark) SELECT ?, '' WHERE EXISTS (SELECT 1 FROM shared WHERE server IS NOT NULL)
+         ON CONFLICT DO NOTHING",
+    )?
+    .execute([name])?;
+    Ok(())
+}
+/// Notes that a file is the same there and here. If it was deleted meanwhile, it still is to be.
+fn note(t: &Transaction, name: &str, mark: &str) -> Result<()> {
+    t.prepare_cached(
+        "INSERT INTO server_file (name, mark) VALUES (?, ?) ON CONFLICT DO UPDATE SET mark = excluded.mark",
+    )?
+    .execute([name, mark])?;
+    Ok(())
+}
+
+/// Notes that a server has to be told, if this was shared through one.
+pub(crate) fn leave(t: &Transaction, before: &Sharing, files: &[String]) -> Result<()> {
+    let Some(address) = &before.server else { return Ok(()) };
+    let s = Server::new(address, &before.code)?;
+    let files = serde_json::to_string(files).expect("it is plain text");
+    t.execute(
+        "INSERT OR REPLACE INTO server_left VALUES (?, ?, ?, ?, ?, ?)",
+        params![s.place, s.address, s.key, s.token, files, log::now()],
+    )?;
+    Ok(())
+}
+
+/// Which of the files that are `sent` now have what was in one that is to be deleted. Those that have it may be gone
+/// themselves by now, and others have it instead. What the server had once is still there, because other devices keep
+/// to the same rules.
+fn needs(name: &str, known: &BTreeMap<String, Known>, sent: &BTreeSet<&String>) -> Vec<String> {
+    let (mut all, mut seen) = (BTreeSet::new(), BTreeSet::new());
+    let mut left = vec![name];
+    while let Some(name) = left.pop() {
+        for next in known.get(name).and_then(|k| k.gone.as_ref()).into_iter().flatten() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if sent.contains(next) {
+                all.insert(next.clone());
+            } else {
+                left.push(next);
+            }
+        }
+    }
+    all.into_iter().collect()
+}
+
 impl Store {
-    fn mirror(&self) -> PathBuf {
+    /// Where the files are that are the same on a server.
+    pub(crate) fn mirror(&self) -> PathBuf {
         self.folder.join("server")
     }
 
     /// Shares this store through a server, with a new code, or with that of another device: then both keep what they
-    /// have and become the same. Whether the server knows the code is for the caller to find out before. Nothing
-    /// is sent before the first [errands](Self::errands).
+    /// have and become the same. Whether the server knows the code is for the caller to find out before, and to
+    /// [introduce](Self::introduce) this device. Nothing else is sent before the first [errands](Self::errands).
     pub fn share_on(&self, address: &str, code: Code, name: &str) -> Result<Sharing> {
-        Server::new(address, &code)?;
-        let folder = self.mirror();
-        let id = crate::Id(code.place());
-        let whose = Whose {
-            wax: 1,
-            about: ABOUT.into(),
-            id: sync::plain(id),
-            proof: sync::hex(&Seal::new(&code, &id.0).proof()),
-        };
-        // Something may be left of another time. Nobody uses it, and the server has it too.
-        self.clear_mirror()?;
-        for within in ["log", "devices"] {
-            fs::create_dir_all(folder.join(within))?;
+        let server = Server::new(address, &code)?;
+        if let Some(before) = self.server()?
+            && before.place == server.place
+        {
+            self.same_file()?;
+            self.change(|t| {
+                // Another server does not have what this one has.
+                if before.address != server.address {
+                    t.execute("DELETE FROM server_file", [])?;
+                }
+                t.execute("UPDATE shared SET server = ?, name = ?", [address, name])?;
+                Ok(())
+            })?;
+            return Ok(Sharing {
+                folder: self.mirror(),
+                server: Some(address.into()),
+                code,
+                name: name.into(),
+            });
         }
-        sync::write(&folder.join("wax.json"), &serde_json::to_vec_pretty(&whose).expect("it is plain text"))?;
-        self.share_through(&folder, id, code, name, Some(address))
+        self.leave_server()?;
+        let _alone = self.alone()?;
+        // Something may be left of another time. Nobody uses it.
+        self.clear_mirror()?;
+        let sharing =
+            self.share_through(&self.mirror(), crate::Id(code.place()), code, name, Some(address))?;
+        self.make_mirror(&sharing)?;
+        Ok(sharing)
+    }
+
+    /// The first file for a server, which tells the other devices that this one is there. Without it, one that stops
+    /// sharing at the same moment would take itself for the last one, and delete everything.
+    pub fn introduce(&self, code: &Code, name: &str) -> Result<(String, Vec<u8>)> {
+        self.introduction(crate::Id(code.place()), code, name)
     }
 
     pub(crate) fn clear_mirror(&self) -> Result<()> {
@@ -157,21 +275,73 @@ impl Store {
         }
     }
 
+    /// Makes the folder if this store is shared through a server and it is not there, or not any more.
+    pub(crate) fn make_mirror(&self, s: &Sharing) -> Result<()> {
+        let folder = self.mirror();
+        let whose = folder.join("wax.json");
+        let is_there = || ["log", "devices", "wax.json"].iter().all(|n| folder.join(n).exists());
+        if s.server.is_none() || is_there() {
+            return Ok(());
+        }
+        // What was to take the place of a file may be lost with the folder.
+        self.stay()?;
+        for within in ["log", "devices"] {
+            fs::create_dir_all(folder.join(within))?;
+        }
+        let id = crate::Id(s.code.place());
+        let what = Whose {
+            wax: 1,
+            about: ABOUT.into(),
+            id: sync::plain(id),
+            proof: sync::hex(&Seal::new(&s.code, &id.0).proof()),
+        };
+        let made = sync::write(&whose, &serde_json::to_vec_pretty(&what).expect("it is plain text"));
+        // Another thread may have been quicker.
+        if is_there() { Ok(()) } else { made }
+    }
+
     /// The server that this store is shared through, if it is one.
     pub fn server(&self) -> Result<Option<Server>> {
         let Some(sharing) = self.sharing()? else { return Ok(None) };
         sharing.server.map(|address| Server::new(&address, &sharing.code)).transpose()
     }
 
-    /// The files in which this device says what it has.
-    pub fn device_files(&self) -> Result<Vec<String>> {
-        Ok(self.own_origins()?.into_iter().map(sync::device_name).collect())
+    /// The servers that have yet to hear that this device has stopped sharing through them. Each should delete the
+    /// files of this device, or everything if there is no other one. Then it [has heard](Self::has_heard) it.
+    pub fn servers_left(&self) -> Result<Vec<Left>> {
+        let r = self.reader();
+        let mut q =
+            r.db.prepare_cached("SELECT place, address, key, token, files FROM server_left WHERE at > ?")?;
+        let left = q.query_map([log::now() - LOST], |r| {
+            let server = Server { place: r.get(0)?, address: r.get(1)?, key: r.get(2)?, token: r.get(3)? };
+            let files = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+            Ok(Left { server, files })
+        })?;
+        Ok(left.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn has_heard(&self, left: &Left) -> Result<()> {
+        self.change(|t| {
+            t.execute(
+                "DELETE FROM server_left WHERE place = ? OR at <= ?",
+                params![left.server.place, log::now() - LOST],
+            )?;
+            Ok(())
+        })
     }
 
+    pub(crate) fn errands_lock(&self) -> Result<Errands> {
+        Ok(Errands(Lock::open(&self.folder.join("lock-server"))?))
+    }
     /// `None` if another program is at it.
     pub fn begin_errands(&self) -> Result<Option<Errands>> {
-        let all = Errands(Lock::open(&self.folder.join("lock-server"))?);
-        Ok(all.0.try_take()?.then_some(all))
+        let all = self.errands_lock()?;
+        if !all.0.try_take()? {
+            return Ok(None);
+        }
+        if let Some(sharing) = self.sharing()? {
+            self.make_mirror(&sharing)?;
+        }
+        Ok(Some(all))
     }
 
     /// The files here.
@@ -202,67 +372,122 @@ impl Store {
     }
 
     /// The files that were the same there and here when somebody last looked.
-    fn known(&self) -> Result<Listing> {
+    fn known(&self) -> Result<BTreeMap<String, Known>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached("SELECT name, mark FROM server_file")?;
-        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        let mut q = r.db.prepare_cached("SELECT name, mark, gone FROM server_file")?;
+        let known =
+            q.query_map([], |r| Ok((r.get(0)?, Known { mark: r.get(1)?, gone: names(r.get(2)?) })))?;
+        Ok(known.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether there is something here that the server has not been told, as far as is known here.
-    pub fn has_errands(&self) -> Result<bool> {
-        Ok(self.here()? != self.known()?)
+    /// This device is about to delete a file from the folder, because others have all that is in it. So the server
+    /// should as well, once it has those. Files that are gone without this come back.
+    pub(crate) fn will_go(&self, name: &str, instead: &[String]) -> Result<()> {
+        self.change(|t| {
+            t.prepare_cached(
+                "INSERT INTO server_file (name, mark, gone) SELECT ?, '', ?
+                 WHERE EXISTS (SELECT 1 FROM shared WHERE server IS NOT NULL)
+                 ON CONFLICT DO UPDATE SET gone = excluded.gone",
+            )?
+            .execute([name, &serde_json::to_string(instead).expect("it is plain text")])?;
+            Ok(())
+        })
+    }
+    /// Nothing is to be deleted on the server any more.
+    fn stay(&self) -> Result<()> {
+        self.change(|t| {
+            t.execute("UPDATE server_file SET gone = NULL WHERE gone IS NOT NULL", [])?;
+            Ok(())
+        })
     }
 
     /// What has to be done to make the server and this device the same, given what the server has. `None` if it
     /// knows nothing of this store: then it gets everything, and nothing is deleted here.
     pub fn errands(&self, there: Option<&Listing>) -> Result<Vec<Errand>> {
         let nothing = Listing::new();
-        let (here, known) = (self.here()?, self.known()?);
-        let was = if there.is_some() { &known } else { &nothing };
+        // In this order, or what is deleted meanwhile would seem to be lost.
+        let here = self.here()?;
+        let known = self.known()?;
+        let was = |name: &str| known.get(name).filter(|_| there.is_some());
         let there = there.unwrap_or(&nothing);
         let own = self.own_origins()?.first().map(|id| sync::device_name(*id));
 
+        let instead: BTreeSet<&String> = known.values().filter_map(|k| k.gone.as_ref()).flatten().collect();
         let names: BTreeSet<&String> = here.keys().chain(there.keys()).chain(known.keys()).collect();
         let (mut get, mut drop, mut put, mut delete) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (mut same, mut gone) = (Vec::new(), Vec::new());
+        let (mut same, mut gone, mut lost) = (Vec::new(), Vec::new(), false);
         for name in names.into_iter().filter(|n| is_ours(n)) {
-            let (r, l, k) = (there.get(name), here.get(name), was.get(name));
+            let (r, l, k) = (there.get(name), here.get(name), was(name));
+            let is_known = |mark: &String| k.is_some_and(|k| k.mark == *mark);
             let name = name.clone();
             match (r, l) {
                 (Some(r), Some(l)) if r == l => {
-                    if known.get(&name) != Some(r) {
+                    if known.get(&name).is_none_or(|k| k.mark != *r) {
                         same.push((name, r.clone()));
                     }
                 }
                 // Whichever is not as it was is the newer one. Only this device writes what it says of itself.
                 (Some(r), Some(l)) => {
-                    if k != Some(l) && (k == Some(r) || own.as_ref() == Some(&name)) {
-                        put.push(Errand::Put { name, was: Some(r.clone()) });
+                    if !is_known(l) && (is_known(r) || own.as_ref() == Some(&name)) {
+                        put.push((name, Some(r.clone())));
                     } else {
                         get.push(Errand::Get { name, mark: r.clone() });
                     }
                 }
-                (Some(r), None) if k == Some(r) => delete.push(Errand::Delete { name, mark: r.clone() }),
-                (Some(r), None) => get.push(Errand::Get { name, mark: r.clone() }),
-                (None, Some(l)) if k == Some(l) => drop.push(Errand::Drop { name, mark: l.clone() }),
-                (None, Some(_)) => put.push(Errand::Put { name, was: None }),
-                (None, None) => gone.push(name),
+                (Some(r), None) => match k.filter(|k| k.mark == *r) {
+                    Some(Known { gone: Some(_), .. }) => delete.push((name, r.clone())),
+                    k => {
+                        lost |= k.is_some();
+                        get.push(Errand::Get { name, mark: r.clone() });
+                    }
+                },
+                (None, Some(l)) if is_known(l) => drop.push(Errand::Drop { name, mark: l.clone() }),
+                (None, Some(_)) => put.push((name, None)),
+                (None, None) => match known.get(&name) {
+                    // It never got there, and others are still to be deleted because of what was in it.
+                    Some(Known { gone: Some(_), .. }) if instead.contains(&name) => {}
+                    k => {
+                        lost |= k.is_some_and(|k| k.mark.is_empty() && k.gone.is_none());
+                        gone.push(name);
+                    }
+                },
             }
         }
         if !same.is_empty() || !gone.is_empty() {
             self.change(|t| {
-                let mut q = t.prepare_cached("INSERT OR REPLACE INTO server_file VALUES (?, ?)")?;
-                same.iter().try_for_each(|(name, mark)| q.execute([name, mark]).map(|_| ()))?;
+                same.iter().try_for_each(|(name, mark)| note(t, name, mark))?;
                 let mut q = t.prepare_cached("DELETE FROM server_file WHERE name = ?")?;
                 Ok(gone.iter().try_for_each(|name| q.execute([name]).map(|_| ()))?)
             })?;
         }
+        // Files are missing here that nobody meant to delete. Then so may be those that were to take their place.
+        if lost {
+            self.stay()?;
+            delete.clear();
+        }
         // What a device says of itself goes last, because it is about the files.
-        let is_device = |e: &Errand| matches!(e, Errand::Put { name, .. } if name.starts_with("devices/"));
-        let (devices, log): (Vec<_>, Vec<_>) = put.into_iter().partition(is_device);
+        let (devices, log): (Vec<_>, Vec<_>) = put.into_iter().partition(|(n, _)| n.starts_with("devices/"));
+        let sent: BTreeSet<&String> = log.iter().map(|(n, _)| n).collect();
+        let mut delete: Vec<(Vec<String>, String, String)> =
+            delete.into_iter().map(|(name, mark)| (needs(&name, &known, &sent), name, mark)).collect();
+        let replaced: BTreeSet<String> = delete.iter().flat_map(|(after, ..)| after).cloned().collect();
+        let mut send = Vec::new();
+        // Each as soon as it can be, to make room for what comes after that.
+        let mut delete_after = |last: Option<&String>, send: &mut Vec<Errand>| {
+            for (after, name, mark) in delete.extract_if(.., |(after, ..)| after.last() == last) {
+                send.push(Errand::Delete { name, mark, after });
+            }
+        };
+        delete_after(None, &mut send);
+        for (name, was) in &log {
+            let makes_room = replaced.contains(name);
+            send.push(Errand::Put { name: name.clone(), was: was.clone(), makes_room });
+            delete_after(Some(name), &mut send);
+        }
+        send.extend(devices.into_iter().map(|(name, was)| Errand::Put { name, was, makes_room: false }));
         // `log` comes after `devices` by name, and has to be here first.
         get.reverse();
-        Ok([get, drop, log, delete, devices].concat())
+        Ok([get, drop, send].concat())
     }
 
     /// Takes in a file that came from the server. False if it is not the one that was asked for, or not whole.
@@ -272,8 +497,10 @@ impl Store {
             return Ok(false);
         }
         sync::write(&self.mirror().join(name), file)?;
-        self.is_there(name, mark)?;
-        Ok(true)
+        self.change(|t| {
+            t.execute("INSERT OR REPLACE INTO server_file (name, mark) VALUES (?, ?)", [name, mark])?;
+            Ok(true)
+        })
     }
 
     /// Deletes a file here that is gone from the server, unless it has changed meanwhile.
@@ -300,10 +527,7 @@ impl Store {
 
     /// The server has this file, and so has this device.
     pub fn is_there(&self, name: &str, mark: &str) -> Result<()> {
-        self.change(|t| {
-            t.execute("INSERT OR REPLACE INTO server_file VALUES (?, ?)", params![name, mark])?;
-            Ok(())
-        })
+        self.change(|t| note(t, name, mark))
     }
 
     /// Neither of them has it any more.
@@ -334,6 +558,8 @@ mod tests {
         assert_eq!(read(" https://wax.example.com/ "), is("https://wax.example.com", None));
         assert_eq!(read("HTTPS://a.b/c/"), is("https://a.b/c", None));
         assert_eq!(read("https://open@sesame@a.b:99"), is("https://a.b:99", Some("open@sesame")));
+        assert_eq!(read("https://a%2Fb%40c%@a.b"), is("https://a.b", Some("a/b@c%")));
+        assert!(read("https://two words@a.b").is_none() && read("https://two%20words@a.b").is_none());
         for near in [
             "localhost:8787",
             "127.0.0.1",

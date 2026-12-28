@@ -1,6 +1,6 @@
 use clap::Parser;
 use std::{net::SocketAddr, path::PathBuf};
-use wax_server::{Settings, router};
+use wax_server::{Settings, serve};
 
 /// Keeps the sealed files through which devices share a Wax store.
 ///
@@ -26,17 +26,25 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> std::process::ExitCode {
+    if let Err(e) = run().await {
+        eprintln!("wax-server: {e}");
+        return 1.into();
+    }
+    0.into()
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    let router = router(Settings {
+    let settings = Settings {
         database: args.database,
         key: args.key.filter(|k| !k.is_empty()),
         most_each: args.most_each.saturating_mul(1_000_000),
         most: args.most.saturating_mul(1_000_000),
-    })?;
+    };
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     println!("Listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, router).with_graceful_shutdown(end()).await?;
+    serve(listener, settings, end()).await?;
     Ok(())
 }
 

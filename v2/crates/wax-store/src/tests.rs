@@ -61,6 +61,8 @@ fn read_all(s: &Store) -> Result<()> {
     }
 }
 pub(crate) fn settle(s: &Store) {
+    // Whoever looks first finds out which files are missing.
+    s.view().unwrap();
     read_all(s).unwrap();
     while s.tidy().unwrap() {}
 }
@@ -738,7 +740,7 @@ fn a_store_from_before_goes_on() {
     let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
     db.execute_batch(
         "DROP TABLE shared; DROP TABLE shared_lines; DROP TABLE shared_file; DROP TABLE shared_text;
-         DROP TABLE server_file; DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
+         DROP TABLE server_file; DROP TABLE server_left; DROP TABLE shared_doubt; DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
          PRAGMA user_version = 1;",
     )
     .unwrap();
@@ -927,16 +929,17 @@ fn a_kill_at_any_moment_loses_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (mut r, mut saved) = (Rng(1), 0);
     let end = Instant::now() + Duration::from_secs(20);
-    for round in 0..60 {
-        // A slow computer has to go on until something was saved.
-        let late = Instant::now() > end;
-        if late && saved > 50 {
+    let mut least = 30;
+    for round in 0.. {
+        // A busy computer has to go on until something was saved.
+        if saved > 50 && (round >= 60 || Instant::now() > end) {
             break;
         }
-        let least = if late { 500 } else { 30 };
+        assert!(round < 500, "only {saved} saves were tried");
         let told =
             run_and_kill(dir.path(), 1 + round % 3, Duration::from_millis(least + r.below(250) as u64));
         saved += told.saved.len();
+        least = if told.saved.is_empty() { (2 * least).min(4000) } else { 30 };
         let s = open(dir.path());
         for (id, text) in &told.saved {
             let e = s.entry(id.parse().unwrap()).unwrap().expect("a confirmed save is there");
@@ -959,7 +962,6 @@ fn a_kill_at_any_moment_loses_nothing() {
             );
         }
     }
-    assert!(saved > 50, "only {saved} saves were tried");
 }
 
 #[test]

@@ -4,7 +4,8 @@
 //! they have the same lines, in whichever order they came:
 //!
 //! - What is forgotten is forgotten in every version, also in those that come later or from a copy
-//!   that did not know yet.
+//!   that did not know yet. A memory that comes without its text says so as well: the copy that forgot it may be lost
+//!   by now, and what it said about that with it.
 //! - If copies have corrected a memory in different ways, the last correction counts. The others are
 //!   older versions of it.
 //! - If copies have saved something under the same key, it is one memory: the first of them, unless one
@@ -18,7 +19,10 @@
 
 use crate::{
     Id, LONGEST, Result, Store, Who,
-    log::{Version, clean_later, erase, marked, new_origin, note_rules, now, origin, shelf, versions},
+    log::{
+        Version, clean_later, erase, forget_all, marked, new_origin, note_rules, now, origin, say_forgotten,
+        shelf, versions,
+    },
     ranges::Ranges,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -142,6 +146,8 @@ pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merg
             if erased && l.has_text() {
                 // The other copy did not know, and has shared the text.
                 note_text(t, seq)?;
+            } else if !erased && l.is_memory() && l.text.is_none() {
+                done.erased += forget_all(t, this, &versions(t, l.id)?)?.len();
             }
             done.seqs.add(seq..=seq);
             continue;
@@ -177,10 +183,8 @@ pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merg
         done.seqs.add(seq..=seq);
         match (l.kind, l.target) {
             (2, Some(target)) => {
-                for v in versions(t, target)?.iter().filter(|v| v.text) {
-                    erase(t, v, seq)?;
-                    done.erased += 1;
-                }
+                t.prepare_cached("DELETE FROM shared_doubt WHERE id = ?")?.execute([target])?;
+                done.erased += erase_all(t, &versions(t, target)?, seq)?;
             }
             (3, Some(target)) => say_whether_rule(t, target)?,
             _ => merge_memory(t, l, seq, &mut done)?,
@@ -190,6 +194,21 @@ pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merg
         clean_later(t)?;
     }
     Ok(done)
+}
+
+/// Says that memories are forgotten that came without their text, if nobody else has. Whoever did may be lost.
+pub(crate) fn end_doubt(t: &Transaction, this: &str) -> Result<()> {
+    let ids: Vec<Id> = t
+        .prepare_cached("SELECT id FROM shared_doubt")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in ids {
+        for v in versions(t, id)?.iter().filter(|v| v.id == id) {
+            say_forgotten(t, this, v)?;
+        }
+    }
+    t.execute("DELETE FROM shared_doubt", [])?;
+    Ok(())
 }
 
 /// Finds an origin and a number for a line that is not here yet: those that it comes with, or, if
@@ -225,6 +244,13 @@ fn place(t: &Transaction, l: &Line) -> Result<(i64, u64)> {
     Ok(found)
 }
 
+/// Erases all versions that still have their text, because of what `by` says. Returns how many.
+fn erase_all(t: &Transaction, all: &[Version], by: u64) -> Result<usize> {
+    let left = || all.iter().filter(|v| v.text);
+    left().try_for_each(|v| erase(t, v, by))?;
+    Ok(left().count())
+}
+
 /// Finds the place of a memory that has just come among the versions of it that are here.
 fn merge_memory(t: &Transaction, l: &Line, seq: u64, done: &mut Merged) -> Result<()> {
     let end = |v: Option<u64>| -> Result<()> {
@@ -233,16 +259,16 @@ fn merge_memory(t: &Transaction, l: &Line, seq: u64, done: &mut Merged) -> Resul
         Ok(())
     };
     let all = versions(t, l.id)?;
-    let forgotten = all.iter().any(|v| v.forgotten);
-    if forgotten || l.text.is_none() {
+    let is_erased = |v: &Version| v.seq.is_some_and(|s| s != seq) && !v.text;
+    if l.text.is_none() || all.iter().any(|v| v.forgotten || is_erased(v)) {
         end(Some(seq))?;
         if l.has_text() {
             note_text(t, seq)?;
+        } else if !all.iter().any(|v| v.id == l.id && v.forgotten) {
+            t.prepare_cached("INSERT OR REPLACE INTO shared_doubt VALUES (?, ?)")?
+                .execute(params![seq, l.id])?;
         }
-        for v in all.iter().filter(|v| forgotten && v.text) {
-            erase(t, v, seq)?;
-            done.erased += 1;
-        }
+        done.erased += erase_all(t, &all, seq)?;
         return Ok(());
     }
     t.prepare_cached("UPDATE log SET text = ?, meta = ? WHERE seq = ?")?

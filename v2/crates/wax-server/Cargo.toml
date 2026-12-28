@@ -8,17 +8,19 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4", features = ["derive", "env"] }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+http-body = "1"
+rusqlite = { version = "0.44", default-features = false, features = ["blob", "bundled", "cache"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower-http = { version = "0.6", features = ["cors", "timeout"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

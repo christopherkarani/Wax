@@ -128,11 +128,11 @@ enum What {
     },
     /// Take away what connect has set up. The memories stay
     Disconnect { agent: Agent },
-    /// Keep the memories on several devices the same, through a folder that a service such as iCloud
-    /// Drive, Dropbox or Syncthing brings to all of them
+    /// Keep the memories on several devices the same, through a folder or a Wax server
     ///
-    /// Everything in the folder is encrypted. Once it is set up, this happens by itself while the Wax
-    /// app is open or a connected agent works. Without a subcommand, it happens now.
+    /// The folder is one that a service such as iCloud Drive, Dropbox or Syncthing brings to all of them. Everything
+    /// in it or on the server is encrypted. Once it is set up, this happens by itself while the Wax app is open or a
+    /// connected agent works. Without a subcommand, it happens now.
     Sync {
         #[command(subcommand)]
         what: Option<Share>,

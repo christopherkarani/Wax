@@ -8,7 +8,7 @@ use std::{
 };
 use tempfile::TempDir;
 use wax::{Ask, Error, New, Page, Reader, Wax};
-use wax_server::{Settings, router};
+use wax_server::{Settings, serve};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -27,10 +27,12 @@ impl Server {
     }
     fn begin(&mut self, at: SocketAddr, key: Option<&str>, most: u64) {
         let database = self.dir.path().join("server.db");
-        let router = router(Settings { database, key: key.map(Into::into), most_each: most, most }).unwrap();
+        let settings = Settings { database, key: key.map(Into::into), most_each: most, most };
         let listener = self.runtime.block_on(tokio::net::TcpListener::bind(at)).unwrap();
         self.address = format!("http://{}", listener.local_addr().unwrap());
-        self.runtime.spawn(async move { axum::serve(listener, router).await });
+        self.runtime.spawn(async move {
+            serve(listener, settings, std::future::pending()).await.map_err(|e| e.to_string())
+        });
     }
     /// What it has on disk.
     fn bytes(&self) -> Vec<u8> {
@@ -146,6 +148,141 @@ fn a_server_with_a_key_and_little_room() {
     sync(&phone);
     assert_eq!(texts(&phone).len(), 1);
     assert!(texts(&phone)[0].starts_with("another"));
+}
+
+fn join(wax: &Wax, server: &Server, code: &str) {
+    wax.join_on(&server.address, code, "another").unwrap();
+}
+/// Whether a server still has something under a code.
+fn has(server: &Server, code: &str) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    match open(dir.path(), "a").join_on(&server.address, code, "a") {
+        Ok(_) => true,
+        Err(Error::Invalid(_)) => false,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Such as if somebody puts back only the log from a backup.
+#[test]
+fn files_that_are_lost_here_come_back_from_the_server() {
+    let server = Server::new(None, 100_000_000);
+    let dir = tempfile::tempdir().unwrap();
+    let mac = open(dir.path(), "mac");
+    for i in 0..5 {
+        mac.remember(say(&format!("The boat number {i} is blue."))).unwrap();
+    }
+    let code = mac.share_on(&server.address, "Mac").unwrap().code.to_string();
+    sync(&mac);
+    let phone = open(dir.path(), "phone");
+    join(&phone, &server, &code);
+    phone.remember(say("The sail is white.")).unwrap();
+    sync(&phone);
+    // The other one is gone for good, so only the server has what it said.
+    drop(phone);
+    std::fs::remove_dir_all(dir.path().join("mac/server")).unwrap();
+    sync(&mac);
+    assert_eq!(texts(&mac).len(), 6);
+    drop(mac);
+    // A folder that has moved, too.
+    std::fs::remove_dir_all(dir.path().join("mac/server/log")).unwrap();
+    std::fs::rename(dir.path().join("mac"), dir.path().join("moved")).unwrap();
+    let mac = open(dir.path(), "moved");
+    mac.remember(say("The mast is red.")).unwrap();
+    sync(&mac);
+    let other = open(dir.path(), "other");
+    join(&other, &server, &code);
+    sync(&other);
+    assert_eq!(texts(&other).len(), 7);
+    assert!(!dir.path().join("mac").exists());
+}
+
+#[test]
+fn one_leaves_at_the_moment_another_joins() {
+    let server = Server::new(None, 100_000_000);
+    let dir = tempfile::tempdir().unwrap();
+    let mut from = open(dir.path(), "0");
+    from.remember_all(&(0..25).map(|i| say(&format!("The boat number {i} is blue."))).collect::<Vec<_>>())
+        .unwrap();
+    let mut code = from.share_on(&server.address, "0").unwrap().code.to_string();
+    sync(&from);
+    for i in 1..4 {
+        // The new one has nothing of it yet, and has said so to nobody but the server.
+        let to = open(dir.path(), &i.to_string());
+        join(&to, &server, &code);
+        assert!(from.stop_sharing().unwrap());
+        sync(&to);
+        assert_eq!(texts(&to).len(), 25);
+        assert_eq!(to.devices().unwrap().len(), 1);
+        code = to.sharing().unwrap().unwrap().code.to_string();
+        from = to;
+    }
+    assert!(from.stop_sharing().unwrap());
+    assert!(!has(&server, &code));
+}
+
+#[test]
+fn nothing_stays_on_a_server_that_nobody_shares_through() {
+    let mut server = Server::new(None, 100_000_000);
+    let dir = tempfile::tempdir().unwrap();
+    let mac = open(dir.path(), "mac");
+    let share = |i: usize| {
+        let long = format!("The story number {i} is long. ").repeat(20_000);
+        mac.remember_all(&(0..8).map(|n| say(&format!("{n} {long}"))).collect::<Vec<_>>()).unwrap();
+        mac.share_on(&server.address, "Mac").unwrap().code.to_string()
+    };
+    // While something is on its way there.
+    for i in 0..4 {
+        let code = share(i);
+        std::thread::scope(|s| {
+            s.spawn(|| mac.sync(LONG, false));
+            std::thread::sleep(Duration::from_millis(40 * i as u64));
+            assert!(mac.stop_sharing().unwrap());
+        });
+        assert!(!dir.path().join("mac/server").exists());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!has(&server, &code));
+    }
+    // While the server is out of reach.
+    let code = share(9);
+    sync(&mac);
+    let at: SocketAddr = server.address.trim_start_matches("http://").parse().unwrap();
+    server.runtime = tokio::runtime::Runtime::new().unwrap();
+    assert!(!mac.stop_sharing().unwrap());
+    assert!(mac.sharing().unwrap().is_none());
+    drop(mac);
+    server.begin(at, None, 100_000_000);
+    assert!(has(&server, &code));
+    // The one that asked is a device now, but nobody will ever hear of it again.
+    let _mac = open(dir.path(), "mac");
+    let left = |_: ()| {
+        rusqlite::Connection::open(dir.path().join("mac/log.db"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM server_left", [], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    within(LONG, || left(()) == 0);
+}
+
+/// Something that never fits does not keep what is forgotten on the server.
+#[test]
+fn a_full_server_still_forgets() {
+    let server = Server::new(None, 200_000);
+    let dir = tempfile::tempdir().unwrap();
+    let (mac, phone) = (open(dir.path(), "mac"), open(dir.path(), "phone"));
+    let secret = mac.remember(say("The door code is QUARTZ-7731.")).unwrap();
+    mac.remember(say("The cat is called Miso.")).unwrap();
+    let code = mac.share_on(&server.address, "Mac").unwrap().code.to_string();
+    sync(&mac);
+    join(&phone, &server, &code);
+    sync(&phone);
+    mac.remember(say(&"a very long story ".repeat(20_000))).unwrap();
+    mac.sync(LONG, false).unwrap_err();
+    mac.forget(&[secret]).unwrap();
+    let full = mac.sync(LONG, false).unwrap_err().to_string();
+    assert!(full.contains("there may not be more"), "{full}");
+    sync(&phone);
+    assert_eq!(texts(&phone), ["The cat is called Miso."]);
 }
 
 /// Answers every request with this, or never.

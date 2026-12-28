@@ -250,8 +250,8 @@ async function deliver({ method, url, headers, body }, time, signals) {
       redirect: "error",
       referrerPolicy: "no-referrer",
     });
-    const tag = reply.headers.get("etag") ?? "";
-    return { status: reply.status, tag, body: new Uint8Array(await reply.arrayBuffer()) };
+    const about = ["etag", "wax-room"].map((name) => `${reply.headers.get(name) ?? ""}\n`).join("");
+    return { status: reply.status, about, body: new Uint8Array(await reply.arrayBuffer()) };
   } catch (error) {
     const why = stop.signal.aborted ? "it does not answer" : `this browser cannot reach it: ${error.message}`;
     return { status: 0, body: new TextEncoder().encode(why) };

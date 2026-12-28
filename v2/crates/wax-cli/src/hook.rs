@@ -148,7 +148,8 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
 fn share(wax: &Wax, most: Duration) {
     let done = match wax.sharing() {
         Ok(Some(_)) => wax.sync(most, most < LONG).map(|_| ()),
-        shared => shared.map(|_| ()),
+        Ok(None) => wax.tell_servers(most).map(|_| ()),
+        Err(e) => Err(e),
     };
     if let Err(e) = done {
         let _ = writeln!(io::stderr(), "wax: {e}");

@@ -93,7 +93,7 @@ struct DevicesView: View {
         Button("Stop Sharing…") { isStopping = true }
             .disabled(isBusy)
             .confirmationDialog("Stop sharing on this Mac?", isPresented: $isStopping) {
-                Button("Stop Sharing", role: .destructive) { change { try await $0.stopSharing() } }
+                Button("Stop Sharing", role: .destructive) { stop() }
             } message: {
                 Text(
                     sharing.place.isFileURL
@@ -138,6 +138,14 @@ struct DevicesView: View {
             }
             await look()
             isBusy = false
+        }
+    }
+
+    private func stop() {
+        change {
+            if try await !$0.stopSharing() {
+                news = "The server could not be reached. It hears of this later, while Wax is open."
+            }
         }
     }
 

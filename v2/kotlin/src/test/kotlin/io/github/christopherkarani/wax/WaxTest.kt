@@ -1,5 +1,6 @@
 package io.github.christopherkarani.wax
 
+import java.io.DataInputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -148,21 +149,25 @@ class WaxTest {
         }
     }
 
+    @Suppress("DEPRECATION") // The other readers of lines take more than the line.
     @Test
     fun talksToAServer() {
         val asked = AtomicReference("")
         ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { socket ->
             thread(isDaemon = true) {
-                // It says that there is nothing yet, and that anybody may begin.
-                val body = """{"error":"nothing","may_begin":true}"""
-                val reply = "HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                // It says that there is nothing yet, and that anybody may begin, and takes what comes.
+                val nothing = """{"error":"nothing","may_begin":true}"""
+                val none = "HTTP/1.1 404 Not Found\r\nContent-Length: ${nothing.length}\r\nConnection: close\r\n\r\n$nothing"
+                val taken = "HTTP/1.1 201 Created\r\nETag: \"1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 while (true) {
                     val one = runCatching { socket.accept() }.getOrNull() ?: break
                     one.use {
-                        val lines = it.getInputStream().bufferedReader()
-                        asked.compareAndSet("", lines.readLine())
-                        lines.lineSequence().takeWhile { line -> line.isNotEmpty() }.count()
-                        it.getOutputStream().write(reply.toByteArray())
+                        val sent = DataInputStream(it.getInputStream())
+                        val head = generateSequence { sent.readLine() }.takeWhile { line -> line.isNotEmpty() }.toList()
+                        asked.compareAndSet("", head.first())
+                        val length = head.firstOrNull { line -> line.startsWith("content-length:", ignoreCase = true) }
+                        sent.readFully(ByteArray(length?.substringAfter(":")?.trim()?.toInt() ?: 0))
+                        it.getOutputStream().write((if (head.first().startsWith("PUT")) taken else none).toByteArray())
                     }
                 }
             }

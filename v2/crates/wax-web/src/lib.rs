@@ -112,17 +112,20 @@ extern "C" fn wax_body() -> *const u8 {
     })
 }
 
-/// Goes on with what a server replied. The room has the `ETag` that came with it, this long, and then the body. If
-/// there was no reply, `status` is 0, and the room says why.
+/// Goes on with what a server replied. The room has the `ETag` and the `Wax-Room` that came with it, each with the end
+/// of a line after it, `about` bytes in all, and then the body. If there was no reply, `status` is 0, and the room
+/// says why.
 #[unsafe(no_mangle)]
-extern "C" fn wax_hear(status: u16, tag: usize) -> *const u8 {
+extern "C" fn wax_hear(status: u16, about: usize) -> *const u8 {
     answer(|all| {
         let (task, _) = all.task.take().ok_or(Error::Invalid("nothing waits for a server"))?;
-        let body = all.room.split_off(tag.min(all.room.len()));
-        let version = String::from_utf8(std::mem::take(&mut all.room)).ok().filter(|v| !v.is_empty());
+        let body = all.room.split_off(about.min(all.room.len()));
+        let about = String::from_utf8(std::mem::take(&mut all.room)).unwrap_or_default();
+        let mut about = about.lines().map(|l| Some(l.to_owned()).filter(|l| !l.is_empty()));
+        let (version, room) = (about.next().flatten(), about.next().flatten());
         let reply = match status {
             0 => Err(String::from_utf8_lossy(&body).into_owned()),
-            _ => Ok(Reply { status, version, body }),
+            _ => Ok(Reply { status, version, room, body }),
         };
         all.go_on(task.hear(reply))
     })

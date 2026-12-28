@@ -5,21 +5,42 @@ use crate::{
     net::{Letter, Reply, Trouble, send},
 };
 use serde::Deserialize;
-use std::sync::Mutex;
+use std::{collections::HashSet, sync::Mutex};
 use wax_store::{Errand, Listing, Server, Store};
 
 /// What a server says about the files of a store.
 pub enum Listed {
     /// Nothing has changed since the version that was asked about.
-    Same,
+    Same(Room),
     Now {
         version: Option<String>,
         files: Listing,
+        room: Room,
     },
     /// Nobody has shared anything with this code there, and whether this device may be the first.
     Unknown {
         may_begin: bool,
+        room: Room,
     },
+}
+
+/// How many bytes a new file may have, and one after which others are deleted. Nothing larger is sent, only to be
+/// refused.
+#[derive(Clone, Copy)]
+pub struct Room {
+    any: u64,
+    replacing: u64,
+}
+impl Room {
+    fn read(said: Option<&str>) -> Self {
+        let mut all = said.unwrap_or_default().split(' ').map(|n| n.parse().unwrap_or(u64::MAX));
+        let mut next = || all.next().unwrap_or(u64::MAX);
+        Self { any: next(), replacing: next() }
+    }
+    fn take(&mut self, size: u64) {
+        self.any = self.any.saturating_sub(size);
+        self.replacing = self.replacing.saturating_sub(size);
+    }
 }
 
 /// What became of a file for the server.
@@ -46,14 +67,14 @@ impl Client<'_> {
         &self,
         method: &'static str,
         file: Option<&str>,
-        more: Option<(&'static str, &str)>,
+        more: &[(&'static str, Option<&str>)],
         body: Option<Vec<u8>>,
     ) -> Result<Reply> {
         let s = &self.server;
         let file = file.map(|f| format!("/{f}")).unwrap_or_default();
         let mut headers = vec![("authorization", format!("Bearer {}", s.token))];
         headers.extend(s.key.clone().map(|k| ("wax-key", k)));
-        headers.extend(more.map(|(name, value)| (name, value.to_owned())));
+        headers.extend(more.iter().filter_map(|(name, value)| Some((*name, (*value)?.to_owned()))));
         headers.extend(body.as_ref().map(|_| ("content-type", "application/octet-stream".to_owned())));
         let letter = Letter { method, url: format!("{}/v1/{}{file}", s.address, s.place), headers, body };
         send(letter, self.go).await.map_err(|trouble| match trouble {
@@ -84,23 +105,25 @@ impl Client<'_> {
         struct Nothing {
             may_begin: bool,
         }
-        let reply = self.ask("GET", None, version.map(|v| ("if-none-match", v)), None).await?;
+        let reply = self.ask("GET", None, &[("if-none-match", version)], None).await?;
+        let room = Room::read(reply.room.as_deref());
         match reply.status {
-            304 => Ok(Listed::Same),
+            304 => Ok(Listed::Same(room)),
             200 => match serde_json::from_slice::<Files>(&reply.body) {
-                Ok(f) => Ok(Listed::Now { version: reply.version, files: f.files }),
+                Ok(f) => Ok(Listed::Now { version: reply.version, files: f.files, room }),
                 Err(_) => Err(self.trouble("there is no Wax server at this address")),
             },
-            404 if let Ok(n) = serde_json::from_slice::<Nothing>(&reply.body) => {
-                Ok(Listed::Unknown { may_begin: n.may_begin })
-            }
+            404 => match serde_json::from_slice::<Nothing>(&reply.body) {
+                Ok(n) => Ok(Listed::Unknown { may_begin: n.may_begin, room }),
+                Err(_) => Err(self.refused(&reply)),
+            },
             _ => Err(self.refused(&reply)),
         }
     }
 
     /// `None` if it is gone by now.
     pub async fn get(&self, file: &str) -> Result<Option<Vec<u8>>> {
-        let reply = self.ask("GET", Some(file), None, None).await?;
+        let reply = self.ask("GET", Some(file), &[], None).await?;
         match reply.status {
             200 => Ok(Some(reply.body)),
             404 | 410 => Ok(None),
@@ -108,8 +131,9 @@ impl Client<'_> {
         }
     }
 
-    pub async fn put(&self, file: &str, was: Option<&str>, what: Vec<u8>) -> Result<Put> {
-        let reply = self.ask("PUT", Some(file), was.map(|w| ("wax-was", w)), Some(what)).await?;
+    pub async fn put(&self, file: &str, was: Option<&str>, makes_room: bool, what: Vec<u8>) -> Result<Put> {
+        let more = [("wax-was", was), ("wax-replaces", makes_room.then_some("1"))];
+        let reply = self.ask("PUT", Some(file), &more, Some(what)).await?;
         match reply.status {
             200..300 => Ok(Put::Done),
             412 => Ok(Put::Other),
@@ -120,7 +144,7 @@ impl Client<'_> {
 
     /// False if another one is there. True if there is none.
     pub async fn delete(&self, file: &str, was: Option<&str>) -> Result<bool> {
-        let reply = self.ask("DELETE", Some(file), was.map(|w| ("wax-was", w)), None).await?;
+        let reply = self.ask("DELETE", Some(file), &[("wax-was", was)], None).await?;
         match reply.status {
             200..300 | 404 | 410 => Ok(true),
             412 => Ok(false),
@@ -128,18 +152,40 @@ impl Client<'_> {
         }
     }
 
-    /// Deletes everything that is there under this code.
-    pub async fn clear(&self) -> Result<()> {
-        let reply = self.ask("DELETE", None, None, None).await?;
+    /// Deletes everything that is there under this code. False if that is not `version` any more.
+    pub async fn clear(&self, version: Option<&str>) -> Result<bool> {
+        let reply = self.ask("DELETE", None, &[("if-match", version)], None).await?;
         match reply.status {
-            200..300 | 404 => Ok(()),
+            200..300 | 404 => Ok(true),
+            412 => Ok(false),
             _ => Err(self.refused(&reply)),
         }
+    }
+
+    /// Tells the server that this device does not share any more. The last one takes everything with it.
+    pub async fn say_goodbye(&self, own: &[String]) -> Result<()> {
+        for _ in 0..4 {
+            match self.list(None).await? {
+                Listed::Now { files, .. }
+                    if files.keys().any(|f| f.starts_with("devices/") && !own.contains(f)) =>
+                {
+                    for file in own.iter().filter(|f| files.contains_key(*f)) {
+                        self.delete(file, None).await?;
+                    }
+                    return Ok(());
+                }
+                Listed::Now { version, .. } if !self.clear(version.as_deref()).await? => {}
+                Listed::Now { .. } | Listed::Same(_) => return Ok(()),
+                // Something may still be on its way there.
+                Listed::Unknown { .. } => return self.clear(None).await.map(|_| ()),
+            }
+        }
+        Err(self.trouble("too much is going on there"))
     }
 }
 
 /// Does an errand. Not done are those that make no sense any more, because another device was quicker.
-async fn run(client: &Client<'_>, store: &Store, errand: Errand) -> Result<Put> {
+async fn run(client: &Client<'_>, store: &Store, errand: Errand, room: &mut Room) -> Result<Put> {
     let done = match errand {
         Errand::Get { name, mark } => match client.get(&name).await? {
             Some(file) => store.take_in(&name, &mark, &file)?,
@@ -149,17 +195,22 @@ async fn run(client: &Client<'_>, store: &Store, errand: Errand) -> Result<Put> 
             store.drop_here(&name, &mark)?;
             true
         }
-        Errand::Put { name, was } => {
+        Errand::Put { name, was, makes_room } => {
             // It may be gone from here meanwhile. The next time sees to that.
             if let Some((mark, file)) = store.file_to_send(&name)? {
-                match client.put(&name, was.as_deref(), file).await? {
+                let size = file.len() as u64;
+                if was.is_none() && size > if makes_room { room.replacing } else { room.any } {
+                    return Ok(Put::Full(client.trouble("there may not be more on this server")));
+                }
+                match client.put(&name, was.as_deref(), makes_room, file).await? {
                     Put::Done => store.is_there(&name, &mark)?,
                     other => return Ok(other),
                 }
+                room.take(size);
             }
             true
         }
-        Errand::Delete { name, mark } => {
+        Errand::Delete { name, mark, .. } => {
             let done = client.delete(&name, Some(&mark)).await?;
             if done {
                 store.is_gone(&name)?;
@@ -178,7 +229,7 @@ pub struct Seen {
 }
 
 /// Makes the folder in the store the same as the one on its server, and says how much there was to do for that.
-/// `None` if another program is at it.
+/// `None` if another program is at it, or if the store is not shared any more.
 pub async fn run_errands(
     store: &Store,
     seen: &Mutex<Option<Seen>>,
@@ -186,37 +237,65 @@ pub async fn run_errands(
 ) -> Result<Option<usize>> {
     let Some(server) = store.server()? else { return Ok(Some(0)) };
     let Some(_errands) = store.begin_errands()? else { return Ok(None) };
+    // Whoever stops sharing waits until this is done, so it has to notice.
+    let place = server.place.clone();
+    let is_shared = || store.server().is_ok_and(|s| s.is_some_and(|s| s.place == place));
+    let go_on = || go() && is_shared();
+    match do_errands(store, &Client { server, go: &go_on }, seen).await {
+        Err(Error::Paused) if go() => Ok(None),
+        done => done.map(Some),
+    }
+}
+
+async fn do_errands(store: &Store, client: &Client<'_>, seen: &Mutex<Option<Seen>>) -> Result<usize> {
     // Only whoever does the errands needs this. If that goes wrong, the server has to say it all again.
     let seen = || seen.lock().unwrap_or_else(|e| e.into_inner());
-    let client = Client { server, go };
-    let mut why = client.trouble("some of its files are damaged");
+    let place = &client.server.place;
     let mut count = 0;
     for _ in 0..4 {
-        let before = seen().take().filter(|s| s.place == client.server.place);
-        let now = match client.list(before.as_ref().and_then(|b| b.version.as_deref())).await? {
-            Listed::Same => before,
-            Listed::Now { version, files } => {
-                Some(Seen { place: client.server.place.clone(), version, files })
+        let before = seen().take().filter(|s| s.place == *place);
+        let version = before.as_ref().and_then(|b| b.version.as_deref());
+        let (now, mut room) = match client.list(version).await? {
+            Listed::Same(room) => (before, room),
+            Listed::Now { version, files, room } => {
+                (Some(Seen { place: place.clone(), version, files }), room)
             }
-            Listed::Unknown { .. } => None,
+            Listed::Unknown { room, .. } => (None, room),
         };
         let errands = store.errands(now.as_ref().map(|s| &s.files))?;
         *seen() = now;
-        let mut is_done = true;
+        let (mut is_done, mut is_freed, mut full) = (true, false, None);
+        // Files that did not get there.
+        let mut missing: HashSet<String> = HashSet::new();
         for errand in errands {
-            match run(&client, store, errand).await? {
-                Put::Done => count += 1,
-                Put::Other => is_done = false,
-                // What is deleted after this may make room for it.
-                Put::Full(e) => (is_done, why) = (false, e),
+            if matches!(&errand, Errand::Delete { after, .. } if after.iter().any(|n| missing.contains(n))) {
+                continue;
             }
-            if !go() {
+            let put = if let Errand::Put { name, .. } = &errand { Some(name.clone()) } else { None };
+            let is_delete = matches!(errand, Errand::Delete { .. });
+            match run(client, store, errand, &mut room).await? {
+                Put::Done => {
+                    count += 1;
+                    is_freed |= is_delete;
+                }
+                other => {
+                    is_done = false;
+                    missing.extend(put);
+                    if let Put::Full(e) = other {
+                        full = Some(e);
+                    }
+                }
+            }
+            if !(client.go)() {
                 return Err(Error::Paused);
             }
         }
-        if is_done {
-            return Ok(Some(count));
+        match full {
+            _ if is_done => return Ok(count),
+            // There may be room now.
+            Some(e) if !is_freed => return Err(e),
+            _ => {}
         }
     }
-    Err(why)
+    Err(client.trouble("some of its files are damaged, or too much is going on there"))
 }

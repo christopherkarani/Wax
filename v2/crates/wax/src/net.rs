@@ -23,6 +23,8 @@ pub struct Reply {
     pub status: u16,
     /// Which version of the list this is.
     pub version: Option<String>,
+    /// How much more the server takes.
+    pub room: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -35,7 +37,7 @@ pub(crate) enum Trouble {
 #[cfg(not(target_family = "wasm"))]
 mod program {
     use super::{Letter, Reply, Trouble};
-    use rustls::crypto::ring;
+    use rustls::{CertificateError, crypto::ring};
     use std::{
         pin::pin,
         sync::{Arc, LazyLock, mpsc},
@@ -44,7 +46,7 @@ mod program {
     };
     use ureq::{
         Agent, SendBody,
-        http::{Request, header},
+        http::Request,
         tls::{RootCerts, TlsConfig},
     };
 
@@ -90,12 +92,38 @@ mod program {
         .map_err(|e| because(&e))?;
         loop {
             match told.recv_timeout(NAP) {
-                Ok(done) => return done.map_err(|e| because(&e)),
+                Ok(done) => return done.map_err(|e| Trouble::Because(why(&e))),
                 Err(mpsc::RecvTimeoutError::Timeout) if go() => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => return Err(Trouble::Stopped),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(because(&"something went wrong")),
             }
         }
+    }
+
+    /// What went wrong, for a person to read.
+    fn why(e: &ureq::Error) -> String {
+        let tls = match e {
+            ureq::Error::Rustls(tls) => Some(tls),
+            ureq::Error::Io(io) => match io.get_ref().and_then(|e| e.downcast_ref()) {
+                None => return io.to_string(),
+                tls => tls,
+            },
+            _ => None,
+        };
+        let Some(rustls::Error::InvalidCertificate(wrong)) = tls else {
+            return e.to_string();
+        };
+        let wrong = match wrong {
+            CertificateError::Expired | CertificateError::ExpiredContext { .. } => "it has expired".into(),
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                "it is for another address".into()
+            }
+            CertificateError::UnknownIssuer => "this computer does not trust who made it".into(),
+            // What the system said.
+            CertificateError::Other(other) => other.0.to_string(),
+            other => other.to_string(),
+        };
+        format!("its certificate is not valid: {wrong}")
     }
 
     fn ask(letter: Letter) -> Result<Reply, ureq::Error> {
@@ -107,10 +135,11 @@ mod program {
             Some(body) => AGENT.run(asked.body(&body[..])?)?,
             None => AGENT.run(asked.body(SendBody::none())?)?,
         };
-        let version = reply.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(Into::into);
+        let of = |name: &str| reply.headers().get(name).and_then(|v| v.to_str().ok()).map(Into::into);
+        let (version, room) = (of("etag"), of("wax-room"));
         let status = reply.status().as_u16();
         let body = reply.body_mut().with_config().limit(LARGEST).read_to_vec()?;
-        Ok(Reply { status, version, body })
+        Ok(Reply { status, version, room, body })
     }
 
     /// Does what never has to wait for a page.
@@ -119,6 +148,20 @@ mod program {
             Poll::Ready(done) => done,
             Poll::Pending => unreachable!("only a page lets others go on meanwhile"),
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_wrong_certificate_is_told_in_words() {
+        let told = |wrong| why(&std::io::Error::other(rustls::Error::InvalidCertificate(wrong)).into());
+        let by_the_system =
+            CertificateError::Other(rustls::OtherError(Arc::from(Box::from("not trusted: -67843"))));
+        assert_eq!(told(by_the_system), "its certificate is not valid: not trusted: -67843");
+        assert_eq!(
+            told(CertificateError::NotValidForName),
+            "its certificate is not valid: it is for another address"
+        );
+        assert_eq!(why(&std::io::Error::other("Connection refused").into()), "Connection refused");
     }
 }
 

@@ -239,9 +239,12 @@ public final class WaxStore: Sendable {
     }
 
     /// Stops sharing on this device. The memories stay here, in the folder and on the other devices. A server
-    /// deletes what it has if there is no other device.
-    public func stopSharing() async throws {
-        let _: Nothing = try await call(Plain(do: "stop_sharing"))
+    /// deletes what it has if there is no other device. Returns false if it is out of reach now, and hears of this
+    /// later while the store is open.
+    @discardableResult
+    public func stopSharing() async throws -> Bool {
+        let reply: Told = try await call(Plain(do: "stop_sharing"))
+        return reply.told
     }
 
     /// Takes a device off the list, such as one that is lost. It keeps its memories and the code.
@@ -371,6 +374,9 @@ private struct Spaces: Decodable {
 }
 private struct Rules: Decodable {
     let rules: [Rule]
+}
+private struct Told: Decodable {
+    let told: Bool
 }
 private struct Settled: Decodable {
     let settled: Bool

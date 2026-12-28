@@ -50,8 +50,8 @@ export class Program {
   }
 
   /** What a server replied, or a status of 0 and why there is no reply. */
-  hear({ status, tag = "", body }) {
-    const begin = encoder.encode(tag);
+  hear({ status, about = "", body }) {
+    const begin = encoder.encode(about);
     const at = this.#do.wax_room(begin.length + body.length);
     this.#write(at, begin);
     this.#write(at + begin.length, body);

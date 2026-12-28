@@ -22,7 +22,7 @@ left, top, right, bottom = map(int, place.groups())
 print((left + right) // 2, (top + bottom) // 2)' "$1")"
 }
 
-adb install -r build/outputs/apk/release/demo-release.apk
+adb install -r build/outputs/apk/release/*.apk
 adb shell pm clear $app
 adb shell am start -W -n $app/.MainActivity
 shows '"0 memories'

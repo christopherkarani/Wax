@@ -411,10 +411,12 @@ test("nobody waits for a server that does not answer", async (t) => {
   let asked = 0;
   const slow = createServer((request, response) => {
     response.setHeader("access-control-allow-origin", "*");
-    response.setHeader("access-control-allow-headers", "authorization, if-none-match, content-type, wax-was, wax-key");
+    response.setHeader("access-control-allow-headers", request.headers["access-control-request-headers"] ?? "*");
+    response.setHeader("access-control-allow-methods", "GET, PUT, DELETE");
     if (request.method === "OPTIONS") return response.writeHead(204).end();
     asked++;
     if (isSlow) return undefined;
+    if (request.method === "PUT") return request.resume().on("end", () => response.writeHead(201, { etag: '"1"' }).end());
     return response.writeHead(404).end(JSON.stringify({ error: "nothing", may_begin: true }));
   });
   slow.listen(0, "127.0.0.1");

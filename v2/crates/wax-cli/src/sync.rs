@@ -18,9 +18,9 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
         Some(Share::Start { place, name }) => {
             check_not_shared(wax)?;
             let name = name.unwrap_or_else(this_computer);
-            let s = match Place::new(place)? {
-                Place::Folder(folder) => wax.share(&folder, &name)?,
-                Place::Server(address) => wax.share_on(&address, &name)?,
+            let (s, has_key) = match Place::new(place)? {
+                Place::Folder(folder) => (wax.share(&folder, &name)?, false),
+                Place::Server(address) => (wax.share_on(&address, &name)?, address.contains('@')),
             };
             writeln!(out, "Your memories are now shared through {}", through(&s))?;
             writeln!(out, "\n  {}\n", s.code)?;
@@ -30,7 +30,9 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
                     "Keep this code. Every other device needs it, and whoever has it can read your"
                 )?;
                 writeln!(out, "memories. The server cannot. `wax sync code` prints it again.")?;
-                writeln!(out, "\nOn another device:")?;
+                let key =
+                    if has_key { ", with the server's key in front of the address as here" } else { "" };
+                writeln!(out, "\nOn another device{key}:")?;
             } else {
                 writeln!(
                     out,
@@ -95,11 +97,24 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
         }
         Some(Share::Stop) => {
             wax.sharing()?.ok_or_else(not_shared)?;
-            wax.stop_sharing()?;
-            Ok(writeln!(out, "This device does not share any more. All memories stay where they are.")?)
+            let told = wax.stop_sharing()?;
+            writeln!(out, "This device does not share any more. All memories stay where they are.")?;
+            if !told {
+                writeln!(
+                    out,
+                    "The server could not be reached. It hears of it later, while the Wax app is open or with `wax sync`."
+                )?;
+            }
+            Ok(())
         }
         None => {
-            wax.sharing()?.ok_or_else(not_shared)?;
+            if wax.sharing()?.is_none() {
+                // One that it was shared through may not have heard that it is not any more.
+                if !wax.tell_servers(Duration::from_secs(20))? {
+                    writeln!(out, "The server that it was shared through cannot be reached yet.")?;
+                }
+                return Err(not_shared().into());
+            }
             now(wax, out)
         }
     }

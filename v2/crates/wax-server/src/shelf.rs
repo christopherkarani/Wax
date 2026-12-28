@@ -2,16 +2,29 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, params};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::File,
+    io::{self, Read, Seek, Write},
+    path::Path,
+    sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
 
 /// How many of the first bytes of a file tell it from all others with its name.
 const MARK: usize = 32;
+/// Devices make few files of many, so nobody who means well has so many.
+const MOST_FILES: i64 = 2_000;
+/// For how long nothing new may come to a place where everything was deleted. Longer than any request takes, because
+/// one from before may still be on its way.
+const ENDED: Duration = Duration::from_secs(900);
+/// Of those that are remembered.
+const MOST_ENDED: usize = 10_000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS place (
   place   TEXT PRIMARY KEY,
   token   BLOB NOT NULL,            -- only a hash of it
-  version INTEGER NOT NULL,         -- goes up with every change
   bytes   INTEGER NOT NULL,         -- how much its files take together
   used    INTEGER NOT NULL          -- on which day somebody last asked for it, in days since 1970
 ) WITHOUT ROWID;
@@ -38,18 +51,48 @@ pub enum No {
     Other,
     /// There may not be more.
     Full,
-    Broken(rusqlite::Error),
+    /// Everything was deleted there a moment ago.
+    Ended,
+    Broken(String),
 }
 impl From<rusqlite::Error> for No {
     fn from(e: rusqlite::Error) -> Self {
-        Self::Broken(e)
+        Self::Broken(e.to_string())
+    }
+}
+impl From<io::Error> for No {
+    fn from(e: io::Error) -> Self {
+        Self::Broken(e.to_string())
     }
 }
 type Answer<T> = Result<T, No>;
 
-pub struct Listing {
-    pub version: i64,
-    pub files: BTreeMap<String, String>,
+/// The files of a place, and their marks.
+pub type Listing = BTreeMap<String, String>;
+
+/// What tells one listing from every other.
+pub fn tag(files: &Listing) -> String {
+    let mut all = Sha256::new();
+    files.iter().for_each(|(name, mark)| all.update(format!("{name} {mark}\n")));
+    hex(&all.finalize()[..16])
+}
+
+/// How large a file may be that comes now, and one that takes the place of others, which are deleted after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub any: u64,
+    pub replacing: u64,
+}
+
+/// A file that somebody wants to put here.
+#[derive(Clone)]
+pub struct New {
+    pub name: String,
+    /// The mark of the one that it takes the place of, if there is to be one.
+    pub was: Option<String>,
+    pub size: u64,
+    /// Whether others are deleted after it.
+    pub replaces: bool,
 }
 
 pub struct Shelf {
@@ -57,6 +100,7 @@ pub struct Shelf {
     /// How many bytes one store, and all of them together, may have here.
     most_each: u64,
     most: u64,
+    ended: Mutex<HashMap<String, Instant>>,
 }
 
 impl Shelf {
@@ -69,7 +113,7 @@ impl Shelf {
         // What is deleted is not to be found in the file any more.
         db.pragma_update(None, "secure_delete", true)?;
         db.execute_batch(SCHEMA)?;
-        Ok(Self { db: Mutex::new(db), most_each, most })
+        Ok(Self { db: Mutex::new(db), most_each, most, ended: Mutex::default() })
     }
 
     fn change<T>(&self, f: impl FnOnce(&Transaction) -> Answer<T>) -> Answer<T> {
@@ -80,11 +124,11 @@ impl Shelf {
         Ok(done)
     }
 
-    /// The version that a place has. Only for whoever has the right token.
-    fn enter(t: &Transaction, place: &str, token: &str) -> Answer<i64> {
-        let mut q = t.prepare_cached("SELECT token, version, used FROM place WHERE place = ?")?;
-        let row = |r: &rusqlite::Row| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, r.get::<_, i64>(2)?));
-        let (hash, version, used) = q.query_row([place], row).optional()?.ok_or(No::Unknown)?;
+    /// Only whoever has the right token gets to a place.
+    fn enter(t: &Transaction, place: &str, token: &str) -> Answer<()> {
+        let mut q = t.prepare_cached("SELECT token, used FROM place WHERE place = ?")?;
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?));
+        let (hash, used) = q.query_row([place], row).optional()?.ok_or(No::Unknown)?;
         if hash != hashed(token) {
             return Err(No::Forbidden);
         }
@@ -92,72 +136,114 @@ impl Shelf {
             t.prepare_cached("UPDATE place SET used = ? WHERE place = ?")?
                 .execute(params![today(), place])?;
         }
-        Ok(version)
-    }
-
-    fn changed(t: &Transaction, place: &str, more: i64) -> Answer<()> {
-        t.prepare_cached("UPDATE place SET version = version + 1, bytes = bytes + ? WHERE place = ?")?
-            .execute(params![more, place])?;
         Ok(())
     }
 
-    /// Whether somebody with this token already has a place here. No if there is nothing yet.
-    pub fn is_theirs(&self, place: &str, token: &str) -> Answer<bool> {
-        match self.change(|t| Self::enter(t, place, token)) {
-            Err(No::Unknown) => Ok(false),
-            version => version.map(|_| true),
+    fn listing(t: &Transaction, place: &str) -> Answer<Listing> {
+        let mut q = t.prepare_cached("SELECT name, mark FROM file WHERE place = ?")?;
+        Ok(q.query_map([place], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn room(&self, t: &Transaction, place: &str) -> Answer<Room> {
+        let mut q = t.prepare_cached(
+            "SELECT ifnull(sum(bytes), 0), ifnull(sum(bytes) FILTER (WHERE place = ?), 0) FROM place",
+        )?;
+        let (all, each): (i64, i64) = q.query_row([place], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        // A little more for what takes the place of others, or nothing could ever be forgotten on a full server.
+        let left = |most: u64, taken: i64| {
+            let taken = taken as u64;
+            (most.saturating_sub(taken), most.saturating_add(most / 8).saturating_sub(taken))
+        };
+        let (each, all) = (left(self.most_each, each), left(self.most, all));
+        Ok(Room { any: each.0.min(all.0), replacing: each.1.min(all.1) })
+    }
+
+    /// What is at a place, if anything, and how much more may come.
+    pub fn list(&self, place: &str, token: &str) -> Answer<(Option<Listing>, Room)> {
+        self.change(|t| {
+            let files = match Self::enter(t, place, token) {
+                Err(No::Unknown) => None,
+                known => known.and_then(|()| Self::listing(t, place).map(Some))?,
+            };
+            Ok((files, self.room(t, place)?))
+        })
+    }
+
+    /// How large a file is.
+    pub fn size(&self, place: &str, token: &str, name: &str) -> Answer<u64> {
+        self.change(|t| {
+            Self::enter(t, place, token)?;
+            Ok(Self::there(t, place, name)?.ok_or(No::Gone)?.1 as u64)
+        })
+    }
+    /// Writes a file to `to`, and returns how large it is.
+    pub fn get(&self, place: &str, token: &str, name: &str, to: &mut File) -> Answer<u64> {
+        self.change(|t| {
+            Self::enter(t, place, token)?;
+            let mut q = t.prepare_cached("SELECT row FROM file WHERE place = ? AND name = ?")?;
+            let row = q.query_row([place, name], |r| r.get(0)).optional()?.ok_or(No::Gone)?;
+            let size = copy(&mut t.blob_open("main", "file", "what", row, true)?, to)?;
+            to.rewind()?;
+            Ok(size)
+        })
+    }
+
+    /// Whether there is room for a file. Returns whether somebody with this token already has a place here.
+    pub fn may_put(&self, place: &str, token: &str, new: &New) -> Answer<bool> {
+        self.change(|t| self.may(t, place, token, new))
+    }
+    fn may(&self, t: &Transaction, place: &str, token: &str, new: &New) -> Answer<bool> {
+        let is_theirs = match Self::enter(t, place, token) {
+            Err(No::Unknown) => false,
+            known => known.map(|()| true)?,
+        };
+        if !is_theirs && self.ended().get(place).is_some_and(|at| at.elapsed() < ENDED) {
+            return Err(No::Ended);
         }
+        let there = Self::there(t, place, &new.name)?.map(|(_, size)| size as u64);
+        let mut q = t.prepare_cached("SELECT count(*) FROM file WHERE place = ?")?;
+        let count: i64 = q.query_row([place], |r| r.get(0))?;
+        let room = self.room(t, place)?;
+        let room = if new.replaces { room.replacing } else { room.any };
+        if new.size.saturating_sub(there.unwrap_or(0)) > room || there.is_none() && count >= MOST_FILES {
+            return Err(No::Full);
+        }
+        Ok(is_theirs)
     }
 
-    /// `None` if nothing has changed since `version`.
-    pub fn list(&self, place: &str, token: &str, version: Option<i64>) -> Answer<Option<Listing>> {
+    /// Keeps a file. The first one makes a place for whoever has this token.
+    pub fn put(&self, place: &str, token: &str, new: &New, from: &mut File) -> Answer<()> {
+        let mut begin = [0; MARK];
+        from.read_exact(&mut begin)?;
+        from.rewind()?;
+        let mark = hex(&begin);
         self.change(|t| {
-            let now = Self::enter(t, place, token)?;
-            if version == Some(now) {
-                return Ok(None);
-            }
-            let mut q = t.prepare_cached("SELECT name, mark FROM file WHERE place = ?")?;
-            let files = q.query_map([place], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            Ok(Some(Listing { version: now, files: files.collect::<rusqlite::Result<_>>()? }))
-        })
-    }
-
-    pub fn get(&self, place: &str, token: &str, name: &str) -> Answer<Vec<u8>> {
-        self.change(|t| {
-            Self::enter(t, place, token)?;
-            let mut q = t.prepare_cached("SELECT what FROM file WHERE place = ? AND name = ?")?;
-            q.query_row([place, name], |r| r.get(0)).optional()?.ok_or(No::Gone)
-        })
-    }
-
-    /// Keeps a file, in the place of the one with the mark `was`, if there is to be one. The first one makes a
-    /// place for whoever has this token.
-    pub fn put(&self, place: &str, token: &str, name: &str, was: Option<&str>, what: &[u8]) -> Answer<()> {
-        self.change(|t| {
-            if let Err(No::Unknown) = Self::enter(t, place, token) {
-                let mut q = t.prepare_cached("INSERT INTO place VALUES (?, ?, 0, 0, ?)")?;
-                q.execute(params![place, hashed(token), today()])?;
-            }
-            Self::enter(t, place, token)?;
-            let (mark, there) = (mark(what), Self::there(t, place, name)?);
+            let there = Self::there(t, place, &new.name)?;
+            let is_theirs = self.may(t, place, token, new)?;
             if there.as_ref().is_some_and(|(m, _)| *m == mark) {
                 // The answer did not arrive the last time.
                 return Ok(());
             }
-            if there.as_ref().map(|(m, _)| m.as_str()) != was {
+            if there.as_ref().map(|(m, _)| m) != new.was.as_ref() {
                 return Err(No::Other);
             }
-            let more = what.len() as i64 - there.map_or(0, |(_, size)| size);
-            let mut q =
-                t.prepare_cached("SELECT sum(bytes), sum(bytes) FILTER (WHERE place = ?) FROM place")?;
-            let (all, each): (i64, i64) = q.query_row([place], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            if more > 0 && (each + more > self.most_each as i64 || all + more > self.most as i64) {
-                return Err(No::Full);
+            if !is_theirs {
+                let mut q = t.prepare_cached("INSERT INTO place VALUES (?, ?, 0, ?)")?;
+                q.execute(params![place, hashed(token), today()])?;
             }
-            t.prepare_cached("INSERT OR REPLACE INTO file (place, name, mark, what) VALUES (?, ?, ?, ?)")?
-                .execute(params![place, name, mark, what])?;
-            Self::changed(t, place, more)
+            t.prepare_cached(
+                "INSERT OR REPLACE INTO file (place, name, mark, what) VALUES (?, ?, ?, zeroblob(?))",
+            )?
+            .execute(params![place, new.name, mark, new.size as i64])?;
+            copy(from, &mut t.blob_open("main", "file", "what", t.last_insert_rowid(), false)?)?;
+            Self::grow(t, place, new.size as i64 - there.map_or(0, |(_, size)| size))
         })
+    }
+
+    fn grow(t: &Transaction, place: &str, more: i64) -> Answer<()> {
+        t.prepare_cached("UPDATE place SET bytes = bytes + ? WHERE place = ?")?
+            .execute(params![more, place])?;
+        Ok(())
     }
 
     pub fn delete(&self, place: &str, token: &str, name: &str, was: Option<&str>) -> Answer<()> {
@@ -168,19 +254,38 @@ impl Shelf {
                 return Err(No::Other);
             }
             t.prepare_cached("DELETE FROM file WHERE place = ? AND name = ?")?.execute([place, name])?;
-            Self::changed(t, place, -size)
+            Self::grow(t, place, -size)
         })?;
         self.wipe()
     }
 
-    /// Deletes all that is at a place.
-    pub fn clear(&self, place: &str, token: &str) -> Answer<()> {
+    /// Deletes all that is at a place, if that is still what has the tag `was`. Nothing comes back there for a while,
+    /// even if there was nothing and this is somebody who `may_begin`: something may be on its way.
+    pub fn clear(&self, place: &str, token: &str, was: Option<&str>, may_begin: bool) -> Answer<()> {
         self.change(|t| {
-            Self::enter(t, place, token)?;
-            t.prepare_cached("DELETE FROM place WHERE place = ?")?.execute([place])?;
+            match Self::enter(t, place, token) {
+                Err(No::Unknown) if may_begin => {}
+                known => {
+                    known?;
+                    if was.is_some() && was != Some(&tag(&Self::listing(t, place)?)) {
+                        return Err(No::Other);
+                    }
+                    t.prepare_cached("DELETE FROM place WHERE place = ?")?.execute([place])?;
+                }
+            }
+            let mut ended = self.ended();
+            if ended.len() >= MOST_ENDED {
+                ended.retain(|_, at| at.elapsed() < ENDED);
+            }
+            if ended.len() < MOST_ENDED {
+                ended.insert(place.into(), Instant::now());
+            }
             Ok(())
         })?;
         self.wipe()
+    }
+    fn ended(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+        self.ended.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The mark and the size of a file.
@@ -200,8 +305,13 @@ fn hashed(token: &str) -> Vec<u8> {
     Sha256::digest(token).to_vec()
 }
 
-pub fn mark(file: &[u8]) -> String {
-    file[..MARK.min(file.len())].iter().map(|b| format!("{b:02x}")).collect()
+/// A part at a time, so that a large file does not take much memory.
+fn copy(from: &mut impl Read, to: &mut impl Write) -> io::Result<u64> {
+    io::copy(&mut io::BufReader::with_capacity(64 << 10, from), to)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn today() -> i64 {

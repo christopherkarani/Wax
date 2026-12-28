@@ -367,9 +367,11 @@ impl Shared {
         }
         s.share = Instant::now() + SOON;
         drop(s);
-        if self.store()?.sharing()?.is_none() {
+        let store = self.store()?;
+        if store.sharing()?.is_none() && store.servers_left()?.is_empty() {
             return Ok(());
         }
+        drop(store);
         #[cfg(not(target_family = "wasm"))]
         {
             let shared = self.clone();
@@ -390,8 +392,12 @@ impl Shared {
     /// The same in a browser, where this is to be called now and then.
     #[cfg(target_family = "wasm")]
     pub async fn share_if_due(&self, hurry: bool) -> Result<()> {
-        let is_due = hurry || self.state().share <= Instant::now();
-        if is_due && self.store()?.sharing()?.is_some() {
+        if !hurry && self.state().share > Instant::now() {
+            return Ok(());
+        }
+        let store = self.store()?;
+        if store.sharing()?.is_some() || !store.servers_left()?.is_empty() {
+            drop(store);
             self.share_and_note().await;
         }
         Ok(())
@@ -399,15 +405,15 @@ impl Shared {
 
     async fn share_and_note(&self) {
         let done = self.share_what_is_new().await;
-        let (is_done, on_server) = self
+        let (is_done, is_shared, on_server) = self
             .store()
             .and_then(|store| {
                 let sharing = store.sharing()?;
                 let on_server = sharing.as_ref().is_some_and(|s| s.server.is_some());
                 // Whether all that was there is here now, and the other way round.
-                Ok((done.is_ok() && (sharing.is_none() || store.is_in_step()), on_server))
+                Ok((done.is_ok() && store.is_in_step(), sharing.is_some(), on_server))
             })
-            .unwrap_or_default();
+            .unwrap_or((false, true, false));
         let mut s = self.state();
         let now = Instant::now();
         if let Err(Error::Paused) = done {
@@ -421,7 +427,12 @@ impl Shared {
         // To see whether something came is quick. To try again what did not work is not. The first time, a file may
         // just have been on its way. And a server has many to answer.
         let is_quiet = on_server && now - s.stirred > QUIET;
-        let again = if (is_done || !s.unfinished) && !is_quiet { SOON } else { OFTEN };
+        let again = match () {
+            // Only a server that has yet to hear that this is over.
+            () if !is_shared => QUIET,
+            () if (is_done || !s.unfinished) && !is_quiet => SOON,
+            () => OFTEN,
+        };
         (s.shared, s.share, s.unfinished) = (Some(now), now + again, !is_done);
         s.sharing_trouble = done.err().map(|e| e.to_string());
     }
@@ -431,8 +442,27 @@ impl Shared {
         !self.stops() && end.is_none_or(|e| Instant::now() < e)
     }
 
+    /// Tells servers that this store is not shared through them any more. Returns whether all have heard it.
+    pub async fn tell_servers(&self, end: Option<Instant>) -> Result<bool> {
+        let store = self.store()?;
+        if store.servers_left()?.is_empty() {
+            return Ok(true);
+        }
+        let Some(_errands) = store.begin_errands()? else { return Ok(false) };
+        for left in store.servers_left()? {
+            let client = server::Client { server: left.server.clone(), go: &|| self.may_go_on(end) };
+            client.say_goodbye(&left.files).await?;
+            store.has_heard(&left)?;
+        }
+        Ok(true)
+    }
+
     /// Returns whether there was anything.
     async fn share_what_is_new(&self) -> Result<bool> {
+        let told = self.tell_servers(None).await;
+        if self.store()?.sharing()?.is_none() {
+            return told.map(|_| false);
+        }
         let done = self.run_errands(None).await;
         // Even if that did not work: a server may be full until it hears what was forgotten.
         if self.store()?.has_news()? {
@@ -486,8 +516,8 @@ impl Shared {
                 }
                 s.news = false;
             }
-            let result = catch_unwind(AssertUnwindSafe(|| self.do_all().and_then(|()| self.share_some())))
-                .unwrap_or(Err(Error::Invalid(MISTAKE)));
+            let result =
+                catch_unwind(AssertUnwindSafe(|| self.do_all())).unwrap_or(Err(Error::Invalid(MISTAKE)));
             let mut s = self.state();
             if let Err(Error::Paused) = result {
                 s.news = true;
@@ -505,7 +535,7 @@ impl Shared {
         }
     }
 
-    fn do_all(&self) -> Result<()> {
+    fn do_all(self: &Arc<Self>) -> Result<()> {
         let mut over = true;
         while over && !self.stops() {
             over = self.store()?.expire()?;
@@ -515,6 +545,8 @@ impl Shared {
             more = self.store()?.find_rules()?;
         }
         while !self.stops() {
+            // Not only once all is read. That can take hours after an import, and others wait for what was forgotten.
+            self.share_some()?;
             // Half of the cores, so that the rest of the computer stays quick, unless someone waits.
             let half = self.state().waiting == 0;
             let threads = if half { self.threads.div_ceil(2) } else { self.threads };

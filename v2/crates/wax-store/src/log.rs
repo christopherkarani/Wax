@@ -17,7 +17,7 @@ use std::{
 use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 8;
+const VERSION: i32 = 9;
 /// How many entries to look through for rules at once. This takes about a tenth of a second.
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
@@ -123,8 +123,23 @@ CREATE TABLE shared (
   name  TEXT NOT NULL,              -- what the user calls this device
   server TEXT                       -- the address of a Wax server that has the same files as the place
 );
+-- Memories that came from another copy without their text, and nobody here has heard yet who forgot them.
+CREATE TABLE shared_doubt (seq INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE);
 -- The files that were the same there and here, and what tells them from others with their names.
-CREATE TABLE server_file (name TEXT PRIMARY KEY, mark TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE server_file (
+  name TEXT PRIMARY KEY,
+  mark TEXT NOT NULL,
+  gone TEXT                         -- if it was deleted here, the names of the files that have what was in it, as JSON
+) WITHOUT ROWID;
+-- The servers that have yet to hear that this copy does not share through them any more.
+CREATE TABLE server_left (
+  place   TEXT PRIMARY KEY,
+  address TEXT NOT NULL,
+  key     TEXT,
+  token   TEXT NOT NULL,
+  files   TEXT NOT NULL,            -- in which this copy said what it has, as JSON
+  at      INTEGER NOT NULL
+) WITHOUT ROWID;
 -- The files in it that this copy has merged, and which entries of the log each holds.
 CREATE TABLE shared_file (
   file  BLOB PRIMARY KEY,
@@ -168,6 +183,10 @@ const SINCE: [&str; VERSION as usize - 1] = [
        first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (file, first)) WITHOUT ROWID;",
     "ALTER TABLE shared ADD COLUMN server TEXT;
      CREATE TABLE server_file (name TEXT PRIMARY KEY, mark TEXT NOT NULL) WITHOUT ROWID;",
+    "CREATE TABLE shared_doubt (seq INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE);
+     ALTER TABLE server_file ADD COLUMN gone TEXT;
+     CREATE TABLE server_left (place TEXT PRIMARY KEY, address TEXT NOT NULL, key TEXT, token TEXT NOT NULL,
+       files TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;",
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort
@@ -781,6 +800,22 @@ pub(crate) fn erase(t: &Transaction, v: &Version, by: u64) -> Result<()> {
     Ok(())
 }
 
+/// Says of all versions that still have their text that they are forgotten. Returns which.
+pub(crate) fn forget_all(t: &Transaction, this: &str, all: &[Version]) -> Result<Vec<Id>> {
+    let mut done = Vec::new();
+    for v in all.iter().rev().filter(|v| v.text) {
+        erase(t, v, say_forgotten(t, this, v)?)?;
+        done.push(v.id);
+    }
+    Ok(done)
+}
+pub(crate) fn say_forgotten(t: &Transaction, this: &str, v: &Version) -> Result<u64> {
+    let now = now();
+    let (key, meta, until, text) = (None, None, None, None);
+    let r = Record { kind: 2, target: Some(v.id), shelf: v.shelf, at: now, key, meta, until, text };
+    Ok(write(t, this, now, r)?.0)
+}
+
 /// Has the index files and the journal cleaned, even if there is nothing to take out of the index.
 pub(crate) fn clean_later(t: &Transaction) -> Result<()> {
     t.execute("INSERT OR IGNORE INTO purge SELECT -max(seq) FROM log", [])?;
@@ -1046,21 +1081,13 @@ impl Store {
         {
             let c = self.writer();
             let t = begin(&c, self.patience)?;
-            let now = now();
             for &id in ids {
                 let all = versions(&t, id)?;
                 // Forgetting something twice is fine, but forgetting what never was is a mistake.
                 if !all.iter().any(|v| v.id == id && v.seq.is_some()) {
                     return Err(Error::NotFound(id));
                 }
-                for v in all.iter().rev().filter(|v| v.text) {
-                    let (target, shelf) = (Some(v.id), v.shelf);
-                    let (key, meta, until, text) = (None, None, None, None);
-                    let r = Record { kind: 2, target, shelf, at: now, key, meta, until, text };
-                    let (by, _) = write(&t, &self.this, now, r)?;
-                    erase(&t, v, by)?;
-                    erased.push(v.id);
-                }
+                erased.extend(forget_all(&t, &self.this, &all)?);
             }
             // A mark of its own, so that cleaning up after another forget does not remove it.
             if !erased.is_empty() {

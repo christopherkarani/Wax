@@ -145,7 +145,7 @@ export class Calls {
   }
 
   async stopSharing() {
-    await this.#call("stop_sharing");
+    return (await this.#call("stop_sharing")).told;
   }
 
   #through(where) {
