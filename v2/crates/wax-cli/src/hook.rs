@@ -22,9 +22,9 @@ const FITTING: usize = 1500;
 /// Code, and in bytes for Codex.
 const LONGEST: usize = 9_500;
 /// A question that nothing was said about finds something too, but it seldom scores this much.
-/// Asked in the conversation they are about, 95 in 100 questions of two benchmarks do, and asked in
-/// another one, 19 to 46. How far the best stands out from the rest tells much less.
-const FITS: f32 = 0.33;
+/// Asked in the conversation they are about, 90 and 96 in 100 questions of two benchmarks do, and asked
+/// in another one, 13 and 47. How far the best stands out from the rest tells much less.
+const FITS: f32 = 0.36;
 /// How long someone waits who only wants to go on, if another program is writing to the store. What
 /// is not saved because of it is saved with the answer, or by the next conversation.
 const SHORT: Duration = Duration::from_secs(1);
