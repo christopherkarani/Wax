@@ -6,9 +6,11 @@ import Wax
 /// The open store, and what the windows show of it.
 @MainActor @Observable
 final class Model {
+    /// The store that the wax command uses, too, if nobody says otherwise.
+    static let usualFolder = URL.applicationSupportDirectory.appending(path: "Wax/memory.wax", directoryHint: .isDirectory)
     /// Another folder can be chosen with `defaults write` or as an argument: `-store <folder>`.
     let folder = UserDefaults.standard.string(forKey: "store").map { URL(filePath: $0, directoryHint: .isDirectory) }
-        ?? URL.applicationSupportDirectory.appending(path: "Wax/memory.wax", directoryHint: .isDirectory)
+        ?? usualFolder
 
     private(set) var wax: WaxStore?
     private(set) var cannotOpen = false

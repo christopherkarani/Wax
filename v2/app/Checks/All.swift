@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
+        meaning, briefs, agents, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
     public static let long: [Check] = [speed(100_000)]
@@ -70,6 +70,48 @@ extension Check {
             rent.text.contains("Document: The rent is due") && lines.count == 2 && lines.allSatisfy { $0.hasPrefix("  (m") },
             "The forged lines stay inside the memory they are from.")
         await bench.note("Half of them took less than \(milliseconds(times.sorted()[10] / 1000)).")
+    }
+
+    static let agents = Check(
+        id: "agents", title: "An AI agent can use it",
+        about: "Starts the wax command the way Claude Code does, for two agents at once that work on different projects. "
+            + "They save, find, correct and erase something, while this program has the same store open."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        try await wax.remember("The boat needs new paint before the summer.", in: "boat")
+        let boat = try Agent(store: bench.store, in: bench.folder.appending(path: "boat"))
+        let house = try Agent(store: bench.store, in: bench.folder.appending(path: "house"))
+        let clock = ContinuousClock()
+        let start = clock.now
+        let tools = try await boat.connect()
+        await bench.note("The first answer came after \(milliseconds((clock.now - start).seconds)).")
+        await bench.expect(tools == ["recall", "remember", "correct", "forget"], "Its tools: \(tools.joined(separator: ", ")).")
+        _ = try await house.connect()
+
+        let paint = try await boat.call("recall", ["question": "What does the boat need?"])
+        await bench.expect(paint.contains("[m1] User: The boat needs new paint"), "It finds what this program saved.")
+        let saved = try await boat.call("remember", ["text": "The paint for the boat is called Atlantic Blue."])
+        await bench.expect(saved == "Saved as m2.", "It saves something of its own.")
+        let hit = try await wax.recall("colour of the paint", limit: 1).hits.first?.memory
+        await bench.expect(
+            hit?.text?.contains("Atlantic Blue") == true && hit?.who == .agent && hit?.space == "boat",
+            "This program finds that at once, as said by an agent about the boat.")
+
+        let question = ["question": "What is the paint called?"]
+        let here = try await house.call("recall", question)
+        await bench.expect(!here.contains("Atlantic"), "An agent with another project does not get it unasked.")
+        let everywhere = try await house.call("recall", question.merging(["project": "*"]) { $1 })
+        await bench.expect(everywhere.contains("[m2] Agent: The paint"), "It does when it looks in all projects.")
+
+        _ = try await house.call("correct", ["memory": "m2", "text": "The paint for the boat is called Arctic White."])
+        let new = try await boat.call("recall", question)
+        await bench.expect(new.contains("Arctic White") && !new.contains("Atlantic"), "What one corrects, the other sees.")
+        let wrong = try? await boat.call("forget", ["memory": "m1", "words": "called Arctic White"])
+        let kept = try await wax.stats().current
+        await bench.expect(wrong == nil && kept == 2, "It cannot erase the wrong memory by a slip in the number.")
+        _ = try await boat.call("forget", ["memory": "m3", "words": "called Arctic White"])
+        let left = try await wax.stats().current
+        await bench.expect(left == 1, "It erases the right one, and what it said before.")
     }
 
     static let sameEverywhere = Check(

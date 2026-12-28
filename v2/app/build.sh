@@ -4,16 +4,18 @@ set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=15.0
 
-cargo build --release --quiet --manifest-path ../Cargo.toml -p wax-ffi
+cargo build --release --quiet --manifest-path ../Cargo.toml -p wax-ffi -p wax-cli
 # Swift does not notice when only the Rust part has changed.
 rm -f .build/release/WaxApp .build/release/wax-check
 swift build -c release
 
 app=build/Wax.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
 cp .build/release/WaxApp "$app/Contents/MacOS/Wax"
 cp .build/release/wax-check "$app/Contents/MacOS/wax-check"
+# In a folder of its own, because for most Macs "wax" and "Wax" are the same name.
+cp ../target/release/wax "$app/Contents/Helpers/wax"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,5 +33,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --deep --sign - "$app"
+codesign --force --sign - "$app/Contents/Helpers/wax" "$app/Contents/MacOS/wax-check"
+codesign --force --sign - "$app"
 echo "$PWD/$app"

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Section: String, CaseIterable, Identifiable {
-    case ask, recall, memories, checks
+    case ask, recall, memories, connect, checks
 
     var id: Self { self }
     var title: String {
@@ -9,6 +9,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .ask: "Ask"
         case .recall: "Recall"
         case .memories: "Memories"
+        case .connect: "Connect"
         case .checks: "Checks"
         }
     }
@@ -17,6 +18,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .ask: "bubble.left.and.text.bubble.right"
         case .recall: "magnifyingglass"
         case .memories: "tray.full"
+        case .connect: "point.3.connected.trianglepath.dotted"
         case .checks: "checkmark.shield"
         }
     }
@@ -39,6 +41,7 @@ struct ContentView: View {
             case .ask: AskView()
             case .recall: RecallView()
             case .memories: MemoriesView()
+            case .connect: ConnectView()
             case .checks: ChecksView()
             }
         }

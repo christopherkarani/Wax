@@ -4,9 +4,13 @@ import Checks
 import Foundation
 import Wax
 
-/// Prints a line at once, also into a file.
+/// Prints a line at once, also into a file. Nobody may be reading any more, as with `| head`.
 func say(_ line: String) {
-    FileHandle.standardOutput.write(Data("\(line)\n".utf8))
+    do {
+        try FileHandle.standardOutput.write(contentsOf: Data("\(line)\n".utf8))
+    } catch {
+        exit(1)
+    }
 }
 
 let arguments = CommandLine.arguments.dropFirst()

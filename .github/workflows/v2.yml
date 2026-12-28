@@ -64,6 +64,7 @@ jobs:
           picture recall -section recall -question "when do I have to pay for the flat?"
           picture ask -section ask -asked "when do I have to pay for the flat?" -tokens 500
           picture memories -section memories
+          picture connect -section connect -tried "when do I have to pay for the flat?"
           picture checks -section checks
       - name: Print small pictures, for whoever cannot download them
         if: always()
