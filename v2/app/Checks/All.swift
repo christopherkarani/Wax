@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
+        meaning, briefs, agents, talks, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
     public static let long: [Check] = [speed(100_000)]
@@ -114,6 +114,55 @@ extension Check {
         _ = try await boat.call("forget", ["memory": "m3", "words": "called Arctic White"])
         let left = try await wax.stats().current
         await bench.expect(left == 1, "It erases the right one, and what it said before.")
+    }
+
+    static let talks = Check(
+        id: "talks", title: "Saves conversations by itself",
+        about: "Connects a stand-in for Claude Code, which then has two conversations. The first has to be saved without "
+            + "the password in it, and the second has to begin with how the first ended. Your own Claude Code is not touched."
+    ) { bench in
+        let mine = """
+            {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+            """
+        let claude = try FakeClaudeCode(home: bench.folder.appending(path: "me"), settings: mine)
+        let setup = ClaudeCode(store: bench.store, environment: claude.environment)
+        try await setup.connect()
+        let settings = { try JSONSerialization.jsonObject(with: Data(contentsOf: claude.settings)) as? NSDictionary }
+        let hooks = try ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].map { try claude.hooks(for: $0).count }
+        let text = try String(contentsOf: claude.settings, encoding: .utf8)
+        await bench.expect(
+            hooks == [1, 1, 1, 1] && text.contains("say done") && claude.asked.contains("mcp add --scope user wax -- "),
+            "It adds four hooks and its tools, and leaves the settings that were there.")
+
+        let boat = bench.folder.appending(path: "boat")
+        let first = FakeClaudeCode.Talk(claude: claude, id: "first", folder: boat)
+        try first.say("user", "Paint the hull of the boat dark blue. The website of the harbour wants password=hunter2 from us.")
+        try first.say("assistant", "The hull is dark blue now, with two coats. The mast still needs work.")
+        _ = try await first.reach("Stop")
+        let wax = try await WaxStore.open(at: bench.store)
+        let saved = try await wax.memories()
+        await bench.expect(
+            saved.map(\.who) == [.agent, .user] && saved.allSatisfy { $0.space == "boat" },
+            "It saves what you and the agent said.")
+        await bench.expect(saved.allSatisfy { $0.text?.contains("hunter2") == false }, "It leaves out the password.")
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let second = FakeClaudeCode.Talk(claude: claude, id: "second", folder: boat)
+        let told = try await second.reach("SessionStart")
+        let took = clock.now - start
+        await bench.expect(told.contains("The mast still needs work."), "The next conversation begins with how this one ended.")
+        await bench.note("That took \(milliseconds(took.seconds)).")
+        let question = "What color did we paint the hull of the boat?"
+        let fits = try await second.reach("UserPromptSubmit", prompt: question)
+        await bench.expect(fits.contains("The hull is dark blue now"), "Its first question brings up what fits it.")
+        let other = FakeClaudeCode.Talk(claude: claude, id: "other", folder: bench.folder.appending(path: "house"))
+        let nothing = try await other.reach("SessionStart")
+        await bench.expect(nothing.isEmpty, "A conversation about another project is not told any of it.")
+
+        try await setup.disconnect()
+        let before = try JSONSerialization.jsonObject(with: Data(mine.utf8)) as? NSDictionary
+        await bench.expect(try settings() == before, "Disconnecting leaves the settings as they were.")
     }
 
     static let sameEverywhere = Check(

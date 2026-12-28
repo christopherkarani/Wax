@@ -96,8 +96,9 @@ enum Request {
         explain: bool,
     },
     /// Packs what fits a question into about so many `tokens` for a language model. Replies with
-    /// the `text` and its `sources`.
+    /// the `text` and its `sources`. Without a question, it says how the latest conversations ended.
     Brief {
+        #[serde(default)]
         question: String,
         #[serde(default)]
         spaces: Vec<String>,

@@ -13,6 +13,7 @@ default = ["bundled-model"]
 bundled-model = []
 
 [dependencies]
+fancy-regex = "0.22.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wax-core = { path = "../wax-core" }

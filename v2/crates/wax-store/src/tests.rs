@@ -2,6 +2,7 @@ use crate::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader},
+    ops::Range,
     process::{Command, Stdio},
     time::Instant,
 };
@@ -437,6 +438,50 @@ fn listing() {
 }
 
 /// Several threads, each with its own handle, do everything at once, while one deletes files.
+#[test]
+fn the_latest_conversations() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let in_thread = |text: &str, space: &str, thread: &str, who: Who, at: i64| New {
+        space: space.into(),
+        thread: thread.into(),
+        who,
+        at: Some(at),
+        key: Some(text.into()),
+        ..said(text)
+    };
+    let saved = s.save(&[
+        in_thread("a1", "wax", "a", Who::User, 10),
+        in_thread("a2", "wax", "a", Who::Agent, 11),
+        in_thread("b1", "wax", "b", Who::User, 20),
+        in_thread("other", "boat", "c", Who::User, 25),
+        in_thread("a3", "wax", "a", Who::User, 30),
+        in_thread("note", "wax", "", Who::Agent, 35),
+        in_thread("b2", "wax", "b", Who::Agent, 40),
+        in_thread("b3", "wax", "b", Who::User, 50),
+    ]);
+    let ids = saved.unwrap().ids;
+    let look = |shelves: &Shelves, time: Range<i64>, most: (usize, usize)| -> Vec<Vec<String>> {
+        let all = s.latest(shelves, time, most).unwrap();
+        all.into_iter().map(|c| c.into_iter().map(|e| e.text.unwrap()).collect()).collect()
+    };
+    let wax = Shelves { spaces: vec!["wax".into()], ..Shelves::default() };
+    let ever = i64::MIN..i64::MAX;
+    assert_eq!(
+        look(&wax, ever.clone(), (9, 9)),
+        [vec!["b3", "b2", "b1"], vec!["note"], vec!["a3", "a2", "a1"]]
+    );
+    assert_eq!(look(&wax, ever.clone(), (2, 2)), [vec!["b3", "b2"], vec!["note"]]);
+    assert_eq!(look(&wax, 11..40, (9, 9)), [vec!["note"], vec!["a3", "a2"], vec!["b1"]]);
+    let not_b = Shelves { not_thread: Some("b".into()), who: vec![Who::User], ..Shelves::default() };
+    assert_eq!(look(&not_b, ever.clone(), (9, 9)), [vec!["a3", "a1"], vec!["other"]]);
+    // What is no longer there does not count, but its key does.
+    s.forget(&[ids[7]]).unwrap();
+    s.correct(ids[6], "b2 again", Who::User).unwrap();
+    assert_eq!(look(&wax, ever, (1, 9)), [["b2 again", "b1"]]);
+    assert!(s.knows("b3").unwrap() && !s.knows("b4").unwrap());
+}
+
 #[test]
 fn everything_at_once() {
     let dir = tempfile::tempdir().unwrap();

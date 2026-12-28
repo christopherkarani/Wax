@@ -17,13 +17,19 @@ mod brief;
 mod engine;
 mod import;
 pub mod json;
+mod lately;
 #[doc(hidden)]
 pub mod reader;
 mod recall;
+mod secrets;
 
 pub use brief::{Brief, Room, Source, unseen};
 pub use engine::Wax;
 pub use import::{Imported, project};
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
+/// The files in which Claude Code keeps its conversations.
+pub mod claude_code {
+    pub use crate::import::{asked, transcripts};
+}
 pub use wax_store::{Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Shelves, Stats, Who};

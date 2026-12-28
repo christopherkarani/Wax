@@ -1,11 +1,12 @@
 //! Bringing in what is already there: the conversations that Claude Code keeps on this computer.
 
-use crate::{New, Result, Wax, Who};
+use crate::{New, Result, Wax, Who, secrets::without_secrets};
 use serde::Deserialize;
 use std::{
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use wax_store::LONGEST;
 
@@ -19,6 +20,11 @@ pub struct Imported {
     pub new: usize,
     /// How many were left out because they are longer than a memory can be.
     pub too_long: usize,
+}
+
+/// What the user said in one line of a transcript of Claude Code, if that is what the line is.
+pub fn asked(line: &[u8]) -> Option<String> {
+    said(line, &mut None).filter(|n| n.who == Who::User).map(|n| n.text)
 }
 
 /// One line of a transcript. Everything else in it is left out: commands, files that were read,
@@ -37,6 +43,8 @@ struct Line {
     is_sidechain: bool,
     is_compact_summary: bool,
     is_api_error_message: bool,
+    /// What Claude Code was started as.
+    entrypoint: String,
     message: Option<Message>,
     attachment: Option<Attachment>,
 }
@@ -71,9 +79,12 @@ impl Wax {
     /// Saves what was said in every conversation with Claude Code under `folder`, which is usually
     /// `~/.claude/projects`. Each project becomes a space and each conversation a thread. Doing it
     /// again adds only what is new.
+    ///
+    /// What looks like a password or a key is left out, and so is what the user put between
+    /// `<private>` and `</private>`.
     pub fn import_claude_code(&self, folder: &Path) -> Result<Imported> {
         let mut done = Imported::default();
-        for file in transcripts(folder)? {
+        for file in transcripts(folder, None)? {
             // One file that cannot be read must not keep out the others.
             let Ok(file) = File::open(file) else { continue };
             let mut lines = BufReader::with_capacity(1 << 16, file);
@@ -103,10 +114,59 @@ impl Wax {
         }
         Ok(done)
     }
+
+    /// Saves what was added to a transcript of Claude Code since the last time, and says how many
+    /// messages that was. Reads it from the end up to a message that is in the store already, so
+    /// this is quick however long the conversation is.
+    pub fn follow_claude_code(&self, transcript: &Path) -> Result<usize> {
+        let mut file = File::open(transcript)?;
+        let mut folder = began(&file)?;
+        let mut new = Vec::new();
+        // Where the part that was looked at begins, and what is before its first whole line.
+        let (mut at, mut rest) = (file.metadata()?.len(), Vec::new());
+        'all: while at > 0 {
+            let block = at.min((rest.len() as u64).max(1 << 20));
+            at -= block;
+            file.seek(SeekFrom::Start(at))?;
+            let mut part = vec![0; block as usize];
+            file.read_exact(&mut part)?;
+            part.append(&mut rest);
+            let first = if at == 0 { 0 } else { part.iter().position(|b| *b == b'\n').unwrap_or(part.len()) };
+            for line in part[first..].rsplit(|b| *b == b'\n') {
+                let Some(said) = said(line, &mut folder) else { continue };
+                if self.shared.store.knows(said.key.as_deref().unwrap_or(""))? {
+                    break 'all;
+                }
+                if said.text.len() <= LONGEST {
+                    new.push(said);
+                }
+            }
+            part.truncate(first);
+            rest = part;
+        }
+        new.reverse();
+        // In order, so that whatever is saved, all before it is as well.
+        for batch in new.chunks(512) {
+            self.remember_all(batch)?;
+        }
+        Ok(new.len())
+    }
+}
+
+/// The folder that a conversation began in.
+fn began(file: &File) -> Result<Option<Folder>> {
+    let mut lines = BufReader::new(file);
+    let (mut line, mut folder) = (Vec::new(), None);
+    while folder.is_none() && lines.read_until(b'\n', &mut line)? > 0 {
+        said(&line, &mut folder);
+        line.clear();
+    }
+    Ok(folder)
 }
 
 /// The transcripts in `folder` and the folders in it, but not those of the agent's helpers.
-fn transcripts(folder: &Path) -> Result<Vec<PathBuf>> {
+/// If there is a time, only those that something was added to since.
+pub fn transcripts(folder: &Path, since: Option<SystemTime>) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for e in std::fs::read_dir(folder)? {
         let e = e?;
@@ -119,6 +179,9 @@ fn transcripts(folder: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     found.retain(|f| f.extension().is_some_and(|x| x == "jsonl"));
+    if let Some(since) = since {
+        found.retain(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since));
+    }
     found.sort();
     Ok(found)
 }
@@ -183,6 +246,10 @@ fn said(line: &[u8], folder: &mut Option<Folder>) -> Option<New> {
     if l.uuid.is_empty() || l.is_meta || l.is_sidechain || l.is_compact_summary || l.is_api_error_message {
         return None;
     }
+    // With `claude -p` it is usually a program that asks, perhaps thousands of times.
+    if l.entrypoint == "sdk-cli" {
+        return None;
+    }
     let (who, content) = match (l.kind.as_str(), l.message, l.attachment) {
         ("user", Some(m), _) => (Who::User, m.content),
         ("assistant", Some(m), _) if m.model.as_deref() != Some("<synthetic>") => (Who::Agent, m.content),
@@ -198,12 +265,13 @@ fn said(line: &[u8], folder: &mut Option<Folder>) -> Option<New> {
         Content::Blocks(b) => b.into_iter().filter(|b| b.kind == "text").filter_map(|b| b.text).collect(),
     };
     let texts: Vec<_> = texts.iter().filter_map(|t| words(t, who)).collect();
-    if texts.is_empty() {
+    let text = without_secrets(texts.join("\n\n"));
+    if text.trim().is_empty() {
         return None;
     }
     let (path, project) = folder.as_ref().map_or(("", &None), |f| (&f.path, &f.project));
     Some(New {
-        text: texts.join("\n\n"),
+        text,
         who,
         space: project.clone().unwrap_or_default(),
         thread: l.session_id,
@@ -375,6 +443,8 @@ mod tests {
         assert_eq!(said(later, &mut folder).unwrap().space, "wax");
         assert!(line("user", r#""hello""#, r#","isMeta":true"#).is_none());
         assert!(line("user", r#""hello""#, r#","isSidechain":true"#).is_none());
+        assert!(line("user", r#""hello""#, r#","entrypoint":"cli""#).is_some());
+        assert!(line("user", r#""hello""#, r#","entrypoint":"sdk-cli""#).is_none());
         assert!(line("system", r#""hello""#, "").is_none());
         assert!(said(b"{\"type\":\"summary\",\"summary\":\"x\"}", &mut None).is_none());
         assert!(said(b"{\"type\":\"us", &mut None).is_none());

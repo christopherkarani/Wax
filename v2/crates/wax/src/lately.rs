@@ -1,0 +1,108 @@
+//! What was said last, for when there is no question yet.
+
+use crate::{
+    Ask, Brief, Room, Source, Wax, Who,
+    brief::{LABEL, Told, write},
+};
+use std::{cmp::Reverse, ops::Range};
+use wax_core::brief::tokens;
+use wax_store::{Entry, Result};
+
+/// The most conversations to look at, and the last messages of each.
+const MOST: (usize, usize) = (12, 400);
+/// Something shorter that the user said, such as "yes, go on", says nothing without the rest.
+const SHORT: usize = 16;
+/// The least of a long message that is worth having, in tokens.
+const FEW: usize = 16;
+
+impl Wax {
+    /// How the latest conversations ended, the way [`brief`](Self::brief) writes it. Each message
+    /// is only there up to some length. What was saved outside of a conversation comes first, but
+    /// gets no more than a third of the room. Of `ask`, only where and when to look counts.
+    pub(crate) fn lately(&self, ask: &Ask, Room { tokens: room, ahead, lasting }: Room) -> Result<Brief> {
+        let s = &self.shared;
+        let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
+        let all = s.store.latest(&ask.shelves, time, MOST)?;
+        let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
+
+        let mut chosen: Vec<(&Entry, Range<usize>)> = Vec::new();
+        // How much of a memory fits into `most` and what is left, if that is worth having.
+        let fit = |e: &Entry, most: usize, left: &mut usize| -> Option<Range<usize>> {
+            let text = e.text.as_deref().unwrap_or("");
+            let most = most.min(left.saturating_sub(LABEL));
+            let (end, long) = self.beginning(text, most);
+            // The first few words of something long only take up space.
+            let fits = end == text.len() || most >= FEW;
+            fits.then(|| {
+                *left -= long + LABEL;
+                0..end
+            })
+        };
+        let mut left = room.saturating_sub(4 * LABEL);
+        let mut notes: Vec<&Entry> = notes.into_iter().flatten().collect();
+        notes.sort_unstable_by_key(|e| Reverse(e.seq));
+        let mut share = left / 3;
+        left -= share;
+        for e in notes {
+            let Some(part) = fit(e, room / 8, &mut share) else { break };
+            chosen.push((e, part));
+        }
+        left += share;
+        for (i, talk) in talks.iter().enumerate() {
+            let mut share = if i + 1 == talks.len() { left } else { left / 2 };
+            left -= share;
+            let long = |e: &&Entry| e.text.as_deref().is_some_and(|t| t.len() >= SHORT);
+            let mut asked = talk.iter().filter(|e| e.who == Who::User).filter(long);
+            let answer = talk.iter().find(|e| e.who == Who::Agent);
+            // The answer may be long, but should leave some of the room to what it was about.
+            let first = asked.next().map(|e| (e, room / 8));
+            let then = answer.map(|e| (e, (share / 2).min(room / 4)));
+            for (e, most) in first.into_iter().chain(then).chain(asked.map(|e| (e, room / 8))) {
+                let Some(part) = fit(e, most, &mut share) else { break };
+                chosen.push((e, part));
+            }
+            left += share;
+        }
+
+        let mut brief = Brief { complete: true, ..Brief::default() };
+        // Headings are not counted above, so perhaps the last ones do not fit.
+        while !chosen.is_empty() {
+            let told =
+                chosen.iter().map(|(entry, part)| Told { entry, score: 0.0, parts: vec![part.clone()] });
+            let times: Vec<i64> = chosen.iter().map(|c| c.0.at).collect();
+            let (text, told) = write(told.collect(), s.store.calendar(&times, ahead)?, lasting);
+            let long = tokens(s.reader.pieces(&text).len(), text.len());
+            if long <= room {
+                let own = |(i, t): (usize, Told)| Source {
+                    number: t.number(i, lasting),
+                    entry: t.entry.clone(),
+                    score: t.score,
+                    parts: t.parts,
+                };
+                brief.sources = told.into_iter().enumerate().map(own).collect();
+                (brief.text, brief.tokens) = (text, long);
+                break;
+            }
+            chosen.pop();
+        }
+        Ok(brief)
+    }
+
+    /// Where to end a text so that it takes no more than so many tokens, between two words if there
+    /// are any, and how many it takes then.
+    fn beginning(&self, text: &str, most: usize) -> (usize, usize) {
+        // Hardly any text has more letters to a token.
+        let mut end = text.floor_char_boundary(most.saturating_mul(12));
+        loop {
+            let long = tokens(self.shared.reader.pieces(&text[..end]).len(), end);
+            if long <= most || end == 0 {
+                return (end, long);
+            }
+            let less = text.floor_char_boundary((end * most / long).min(end - 1));
+            end = match text[..less].rfind(char::is_whitespace) {
+                Some(space) if space * 2 > less => space,
+                _ => less,
+            };
+        }
+    }
+}

@@ -41,14 +41,16 @@ struct Server {
     store: Mutex<Option<Arc<Wax>>>,
 }
 
+/// The project that an agent works on, if any.
+pub fn here() -> Option<String> {
+    // Claude Code says where it was started, as this may be started somewhere else.
+    let said = std::env::var("CLAUDE_PROJECT_DIR").ok().filter(|p| !p.is_empty());
+    let folder = said.or_else(|| Some(std::env::current_dir().ok()?.to_str()?.to_owned()))?;
+    wax::project(&folder)
+}
+
 /// Answers what comes in until the other side closes.
 pub fn serve(folder: PathBuf, project: Option<String>) -> io::Result<()> {
-    let here = || {
-        // Claude Code says where it was started, as a server may be started somewhere else.
-        let said = std::env::var("CLAUDE_PROJECT_DIR").ok().filter(|p| !p.is_empty());
-        let folder = said.or_else(|| Some(std::env::current_dir().ok()?.to_str()?.to_owned()))?;
-        wax::project(&folder)
-    };
     let project = project.or_else(here).filter(|p| !p.is_empty() && p != EVERY);
     let server = Arc::new(Server { folder, project, store: Mutex::new(None) });
 
@@ -431,6 +433,7 @@ fn whole<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recall {
+    #[serde(default)]
     question: String,
     project: Option<String>,
     since: Option<String>,
@@ -493,13 +496,12 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "question": text("A full question or sentence about one thing, not single words."),
+                    "question": text("A full question or sentence about one thing, not single words. Without it, you get how the latest conversations ended."),
                     "project": text("The name of another project's folder, or * for all projects. Without it, the present project."),
                     "since": text("Only what was said on this day or later, such as 2026-12-01."),
                     "until": text("Only what was said on this day or earlier."),
                     "tokens": {"type": "integer", "description": "How much to give back at most. 3000 without it. Ask for more when a list has to be complete."},
                 },
-                "required": ["question"],
                 "additionalProperties": false,
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false},

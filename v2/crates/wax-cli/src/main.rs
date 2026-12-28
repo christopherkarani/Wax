@@ -1,9 +1,12 @@
 //! The `wax` command.
 
+mod connect;
+mod hook;
 mod mcp;
 mod name;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use connect::{ClaudeCode, Hooks, Tools};
 use std::{
     fmt,
     io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
@@ -39,7 +42,9 @@ enum What {
     },
     /// Print what was said about a question, ready for an AI to read
     Recall {
-        /// A full question or sentence finds more than single words
+        /// A full question or sentence finds more than single words. Without one, you get how the
+        /// latest conversations ended
+        #[arg(default_value = "", hide_default_value = true)]
         question: String,
         #[command(flatten)]
         filter: Filter,
@@ -94,6 +99,24 @@ enum What {
         /// Where they are [default: ~/.claude/projects]
         folder: Option<PathBuf>,
     },
+    /// Have Claude Code save every conversation, and give its agent what was said before
+    ///
+    /// This adds hooks to the settings of Claude Code, and tools for its agent. It takes effect in
+    /// conversations that begin after it. Without a name, it says what is set up.
+    Connect {
+        agent: Option<Agent>,
+        /// Also if something else goes by the name of wax there, such as Wax 1
+        #[arg(long)]
+        replace: bool,
+        /// Say it in JSON, for programs
+        #[arg(long, hide = true)]
+        json: bool,
+    },
+    /// Take away what connect has set up. The memories stay
+    Disconnect { agent: Agent },
+    /// What Claude Code runs by itself once it is connected
+    #[command(hide = true)]
+    Hook { agent: Agent },
     /// Give an AI agent tools to use the store, over the Model Context Protocol
     Mcp {
         /// The project the agent works on [default: the one of the folder it starts in]
@@ -120,6 +143,11 @@ struct Filter {
     /// Only what was said on this day or earlier
     #[arg(long, value_name = "YYYY-MM-DD")]
     until: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Agent {
+    ClaudeCode,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -202,12 +230,57 @@ fn usual_store() -> Option<PathBuf> {
     }
 }
 
+/// Says what is set up.
+fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
+    let state = claude.state()?;
+    if json {
+        let other = match &state.tools {
+            Tools::Other(o) => Some(o),
+            _ => None,
+        };
+        let (tools, hooks) = (state.tools == Tools::Ours, state.hooks == Hooks::Ours);
+        let state = serde_json::json!({"there": state.there, "tools": tools, "saves": hooks, "other": other});
+        return Ok(writeln!(out, "{state}")?);
+    }
+    if !state.there {
+        return Ok(writeln!(out, "Claude Code is not on this computer.")?);
+    }
+    let hooks = match state.hooks {
+        Hooks::Ours => "saves every conversation in this store, and begins each with what was said before",
+        Hooks::Old => "saves conversations, but with another copy of Wax or in another store",
+        Hooks::None => "does not save conversations",
+    };
+    let tools = match state.tools {
+        Tools::Ours => "has the tools of Wax".to_owned(),
+        Tools::Other(o) => format!("has other tools called wax: {o}"),
+        Tools::None => "does not have the tools of Wax for this store".to_owned(),
+    };
+    writeln!(out, "Claude Code {hooks}.\nIts agent {tools}.")?;
+    Ok(())
+}
+
 fn run(mut command: Command, out: &mut impl Write) -> Outcome {
     let none = "it is not clear where your files are; say where the store is with --store";
-    let folder =
-        command.store.filter(|s| !s.as_os_str().is_empty()).or_else(usual_store).ok_or(none.to_owned())?;
+    let store = command.store.filter(|s| !s.as_os_str().is_empty());
+    let folder = store.clone().or_else(usual_store).ok_or(none.to_owned())?;
     if let What::Mcp { project } = command.what {
         return Ok(mcp::serve(folder, project)?);
+    }
+    match &command.what {
+        What::Hook { agent: Agent::ClaudeCode } => return Ok(hook::run(&folder, out)?),
+        What::Connect { agent, replace, json } => {
+            let claude = ClaudeCode::new(store.as_deref())?;
+            if agent.is_some() {
+                claude.connect(*replace)?;
+            }
+            return connected(&claude, *json, out);
+        }
+        What::Disconnect { agent: Agent::ClaudeCode } => {
+            let claude = ClaudeCode::new(store.as_deref())?;
+            claude.disconnect()?;
+            return connected(&claude, false, out);
+        }
+        _ => {}
     }
     if let What::Import { folder } = &mut command.what {
         let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
@@ -361,7 +434,9 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
                 }
             }
         }
-        What::Mcp { .. } => unreachable!(),
+        What::Mcp { .. } | What::Hook { .. } | What::Connect { .. } | What::Disconnect { .. } => {
+            unreachable!()
+        }
     }
     Ok(())
 }

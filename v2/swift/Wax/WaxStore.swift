@@ -101,7 +101,7 @@ public final class WaxStore: Sendable {
 
     /// Packs what fits a question into about so many tokens, for a language model to read. If
     /// nothing fits well, what fits best is in there anyway. The question's `limit` and `explain` do
-    /// not count here.
+    /// not count here. Without a question, it says how the latest conversations ended.
     ///
     /// Dates are those of this device, or of a clock so many minutes ahead of UTC.
     public func brief(

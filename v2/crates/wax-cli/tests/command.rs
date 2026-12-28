@@ -215,6 +215,9 @@ fn for_agents() {
     assert_eq!(a.call("remember", everywhere).0, "Saved as m2 for every project.");
     let r = a.call("recall", ask(json!({}))).0;
     assert!(r.contains("\n[m1] Agent: The boat is called Seabird."), "{r}");
+    // Without a question, what came last.
+    let r = a.call("recall", json!({})).0;
+    assert!(r.contains("\n[m1] Agent: ") && r.contains("\n[m2] Agent: The user wants short answers."), "{r}");
     let r = a.call("recall", json!({"question": "What does the user want?"})).0;
     assert!(r.contains("[m2] Agent: The user wants short answers."), "{r}");
 
@@ -257,7 +260,7 @@ fn for_agents() {
 
     // Mistakes of an agent are told to it, and those of a program are errors.
     for (tool, arguments, why) in [
-        ("recall", json!({}), "missing field `question`"),
+        ("remember", json!({}), "missing field `text`"),
         ("recall", json!({"question": "x", "since": "last week"}), "a day has to be written like 2026-12-28"),
         ("recall", json!({"question": "x", "tokens": -1}), "tokens has to be a whole number, such as 3000"),
         ("remember", json!({"text": "x", "who": "user"}), "unknown field `who`"),
@@ -354,4 +357,138 @@ fn says_why_the_store_cannot_be_used() {
     let mut a = Agent::new(dir.path(), dir.path());
     let (said, worked) = a.call("recall", json!({"question": "Is it there?"}));
     assert!(!worked && said.contains("is not a Wax store"), "{said}");
+}
+
+/// Claude Code, as far as it matters for its hooks: it writes a conversation down, and runs the
+/// command that is in its settings when something happens.
+struct Conversation<'a> {
+    home: &'a Path,
+    project: &'a Path,
+    id: &'a str,
+}
+impl Conversation<'_> {
+    fn file(&self) -> std::path::PathBuf {
+        let folder = self.home.join(".claude/projects/x");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{}.jsonl", self.id))
+    }
+    fn writes(&self, who: &str, text: &str) {
+        let n = std::fs::read(self.file()).unwrap_or_default().len();
+        let line = json!({
+            "type": who, "uuid": format!("{}-{n}", self.id), "sessionId": self.id, "cwd": self.project,
+            "timestamp": "2026-12-28T03:35:46.007Z", "entrypoint": "cli",
+            "message": {"role": who, "content": [{"type": "text", "text": text}]},
+        });
+        let mut f = std::fs::File::options().create(true).append(true).open(self.file()).unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+    /// What the agent is told because of it.
+    fn happens(&self, what: &str, prompt: &str) -> String {
+        let (told, trouble) = self.happens_with(what, prompt, "cli");
+        assert_eq!(trouble, "");
+        told
+    }
+    fn happens_with(&self, what: &str, prompt: &str, entrypoint: &str) -> (String, String) {
+        let about = json!({
+            "hook_event_name": what, "session_id": self.id, "transcript_path": self.file(),
+            "cwd": self.project, "prompt": prompt, "something_new": [1],
+        });
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(["hook", "claude-code"]).envs(home(self.home));
+        c.env("CLAUDE_PROJECT_DIR", self.project).env("CLAUDE_CODE_ENTRYPOINT", entrypoint);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        write!(c.stdin.take().unwrap(), "{about}").unwrap();
+        let done = c.wait_with_output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        if done.stdout.is_empty() {
+            return (String::new(), text(&done.stderr));
+        }
+        let said: Value = serde_json::from_slice(&done.stdout).unwrap();
+        assert_eq!(said["hookSpecificOutput"]["hookEventName"], what);
+        (said["hookSpecificOutput"]["additionalContext"].as_str().unwrap().into(), text(&done.stderr))
+    }
+}
+/// What makes a program take a folder for the home of the user.
+fn home(folder: &Path) -> [(&str, std::path::PathBuf); 5] {
+    let of = |f: &str| folder.join(f);
+    [
+        ("HOME", of("")),
+        ("USERPROFILE", of("")),
+        ("LOCALAPPDATA", of("AppData")),
+        ("XDG_DATA_HOME", of("data")),
+        ("CLAUDE_CONFIG_DIR", of(".claude")),
+    ]
+}
+
+#[test]
+fn conversations_are_saved_and_begin_with_what_was_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let (user, boat, car) = (dir.path().join("me"), dir.path().join("boat"), dir.path().join("car"));
+    [&user, &boat, &car].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    let talk = |id, project| Conversation { home: &user, project, id };
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(args).envs(home(&user)).stdin(Stdio::null());
+        run(c)
+    };
+
+    // Before there is a store, there is nothing to say.
+    let a = talk("a", &boat);
+    assert_eq!(a.happens("SessionStart", ""), "");
+    a.writes("user", "Paint the hull of the boat dark blue. The harbour wants password=hunter2 from us.");
+    assert_eq!(a.happens("UserPromptSubmit", "Paint the hull of the boat dark blue."), "");
+    a.writes("assistant", "The hull is dark blue now, with two coats.");
+    a.happens("Stop", "");
+    let list = run(&["list"]).unwrap();
+    assert_eq!(list.lines().count(), 2, "{list}");
+    assert!(run(&["show", "m1"]).unwrap().contains("password=[redacted] from us."));
+    // Only what is new is added, also by the end of the conversation.
+    a.happens("Stop", "");
+    a.writes("user", "Thanks. Now find a harbour that is open in the winter.");
+    a.happens("SessionEnd", "");
+    assert_eq!(run(&["list"]).unwrap().lines().count(), 3);
+
+    // One that ended without a chance to save, one of a program, and one about something else.
+    let lost = talk("lost", &boat);
+    lost.writes("user", "The mast has to be replaced before the summer, says the surveyor.");
+    let c = talk("c", &car);
+    c.writes("user", "The car needs new brake pads before the winter.");
+    c.happens("Stop", "");
+    let list = run(&["list"]).unwrap();
+    assert!(list.contains("boat: The mast has to be") && list.contains("car: The car needs"), "{list}");
+    let program = talk("program", &boat);
+    program.writes("user", "Does this text say that the boat is blue? Answer with yes or no.");
+    assert_eq!(program.happens_with("SessionStart", "", "sdk-cli"), Default::default());
+    assert_eq!(program.happens_with("Stop", "", "sdk-cli"), Default::default());
+    assert_eq!(run(&["list"]).unwrap().lines().count(), 5);
+    std::fs::remove_file(program.file()).unwrap();
+
+    // The next one begins with how these ended.
+    let b = talk("b", &boat);
+    let told = b.happens("SessionStart", "");
+    assert!(
+        told.starts_with("This is how the latest conversations about boat on this computer ended"),
+        "{told}"
+    );
+    assert!(
+        told.contains("] Agent: The hull is dark blue now") && told.contains("] User: The mast has to be")
+    );
+    assert!(!told.contains("brake pads") && !told.contains("hunter2"), "{told}");
+    // And with what fits its first question, if anything does. A short word is no question yet.
+    assert_eq!(b.happens("UserPromptSubmit", "hello"), "");
+    b.writes("user", "hello");
+    let question = "What color did we paint the hull of the boat?";
+    b.writes("user", question);
+    let told = b.happens("UserPromptSubmit", question);
+    assert!(told.contains("] Agent: The hull is dark blue now, with two coats."), "{told}");
+    b.writes("assistant", "Dark blue.");
+    assert_eq!(b.happens("UserPromptSubmit", "What color did we paint the hull of the boat again?"), "");
+
+    // Nothing that goes wrong may look like an objection to Claude Code.
+    let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+    let mut c = c.args(["hook", "claude-code"]).envs(home(&user));
+    c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let done = c.output().unwrap();
+    assert!(done.stdout.is_empty() && done.status.code() == Some(1));
 }

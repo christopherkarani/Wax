@@ -9,6 +9,7 @@ use rusqlite::{
 };
 use std::{
     cmp::Reverse,
+    collections::HashMap,
     fmt,
     ops::Range,
     path::Path,
@@ -260,6 +261,14 @@ pub struct Shelves {
     pub thread: Option<String>,
     /// A conversation to leave out, such as the present one, which the agent has in front of it.
     pub not_thread: Option<String>,
+}
+impl Shelves {
+    fn fits(&self, space: &str, thread: &str, who: Who) -> bool {
+        (self.spaces.is_empty() || self.spaces.iter().any(|s| s == space))
+            && (self.who.is_empty() || self.who.contains(&who))
+            && self.thread.as_deref().is_none_or(|t| t == thread)
+            && self.not_thread.as_deref().is_none_or(|t| t != thread)
+    }
 }
 
 /// A time as people write it.
@@ -587,6 +596,58 @@ impl Store {
         Ok(all)
     }
 
+    /// Whether something was saved with this [`key`](New::key), even if it was forgotten since.
+    pub fn knows(&self, key: &str) -> Result<bool> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT 1 FROM log WHERE key = ?")?;
+        Ok(q.exists([key])?)
+    }
+
+    /// The conversations that something was said in last, the newest first: `most.0` of them, and
+    /// the last `most.1` entries of each, the newest first as well. What was saved in a space
+    /// without a thread counts as one conversation.
+    pub fn latest(&self, look: &Shelves, time: Range<i64>, most: (usize, usize)) -> Result<Vec<Vec<Entry>>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT shelf, space, thread, who FROM shelf WHERE current > 0")?;
+        let mut rows = q.query([])?;
+        let mut last = r.db.prepare_cached(
+            "SELECT max(seq) FROM log WHERE shelf = ?1 AND kind < 2 AND ended IS NULL AND at >= ?2 AND at < ?3",
+        )?;
+        let mut found: HashMap<(String, String), (i64, Vec<i64>)> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let (space, thread): (String, String) = (row.get(1)?, row.get(2)?);
+            if look.fits(&space, &thread, Who::from_number(row.get(3)?)) {
+                let shelf: i64 = row.get(0)?;
+                let seq: Option<i64> = last.query_row(params![shelf, time.start, time.end], |r| r.get(0))?;
+                if let Some(seq) = seq {
+                    let c = found.entry((space, thread)).or_default();
+                    c.0 = c.0.max(seq);
+                    c.1.push(shelf);
+                }
+            }
+        }
+        let mut found: Vec<(i64, Vec<i64>)> = found.into_values().collect();
+        found.sort_unstable_by_key(|c| Reverse(c.0));
+        found.truncate(most.0);
+        let mut get = r.db.prepare_cached(&format!(
+            "{ENTRY} WHERE log.shelf = ?1 AND kind < 2 AND ended IS NULL AND at >= ?2 AND at < ?3
+             ORDER BY log.seq DESC LIMIT ?4"
+        ))?;
+        let limit = i64::try_from(most.1).unwrap_or(i64::MAX);
+        let one = |(_, shelves): (i64, Vec<i64>)| {
+            let mut all = Vec::new();
+            for shelf in shelves {
+                for e in get.query_map(params![shelf, time.start, time.end, limit], entry)? {
+                    all.push(e?);
+                }
+            }
+            all.sort_unstable_by_key(|e| Reverse(e.seq));
+            all.truncate(most.1);
+            Ok(all)
+        };
+        found.into_iter().map(one).collect()
+    }
+
     /// The shelves that fit, one bit each, as a search wants them. `None` means all.
     pub fn shelves(&self, want: &Shelves) -> Result<Option<Vec<u64>>> {
         if *want == Shelves::default() {
@@ -599,11 +660,7 @@ impl Store {
         while let Some(r) = rows.next()? {
             let shelf: usize = r.get(0)?;
             let (space, thread): (String, String) = (r.get(1)?, r.get(2)?);
-            if (want.spaces.is_empty() || want.spaces.contains(&space))
-                && (want.who.is_empty() || want.who.contains(&Who::from_number(r.get(3)?)))
-                && want.thread.as_deref().is_none_or(|t| t == thread)
-                && want.not_thread.as_deref().is_none_or(|t| t != thread)
-            {
+            if want.fits(&space, &thread, Who::from_number(r.get(3)?)) {
                 if bits.len() <= shelf / 64 {
                     bits.resize(shelf / 64 + 1, 0);
                 }

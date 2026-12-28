@@ -10,9 +10,12 @@ struct ConnectView: View {
     @State private var project = everything
     @State private var seen: Seen?
     @State private var isAsking = false
+    @State private var claude: ClaudeCode.State?
+    @State private var problem: String?
+    @State private var isChanging = false
+    @State private var isReplacing = false
 
     private static let everything = "*"
-    private let remove = "claude mcp remove --scope user wax"
 
     /// What came back when an agent asked.
     private struct Seen {
@@ -24,25 +27,22 @@ struct ConnectView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                if let command = Agent.command?.path(percentEncoded: false) {
+                if let command = Command.url?.path(percentEncoded: false) {
                     part("Claude Code") {
-                        Text("Run this once in Terminal. Every session you start after that can look things up in this store, and save to it.")
                         if command.contains("/AppTranslocation/") {
                             Text("First move Wax to your Applications folder and open it there. Where it is now, it is gone after you quit it.")
                                 .foregroundStyle(.orange)
+                        } else {
+                            claudeCode(command)
                         }
-                        // Claude Code does not replace a server that it knows already.
-                        Copyable("\(remove) 2>/dev/null; claude mcp add --scope user wax -- \(server(command).map(quoted).joined(separator: " "))")
-                        Text("If you move the app, run it again. This takes it away: `\(remove)`")
-                            .font(.callout).foregroundStyle(.secondary)
                     }
                     part("What an agent sees") {
-                        Text("This starts the same server and asks it as an agent would. Below is every word that the agent gets.")
+                        Text("This starts the same server and asks it as an agent would. Below is every word that the agent gets. Without a question, it gets how your latest conversations ended.")
                         trial
                     }
                     part("Other apps") {
                         Text("Claude Desktop, Cursor and many others take a list of servers like this one in their settings.")
-                        Copyable(settings(server(command)))
+                        Copyable(settings([command] + store + ["mcp"]))
                     }
                 } else {
                     Text("The wax command is missing from this app. Build it again with app/build.sh.")
@@ -54,6 +54,76 @@ struct ConnectView: View {
         }
         .navigationTitle("Connect")
         .task { if !question.isEmpty { await ask() } }
+        .task(id: model.folder) { await look() }
+        // Something else may have changed it in the meantime.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await look() }
+        }
+    }
+
+    @ViewBuilder private func claudeCode(_ command: String) -> some View {
+        if claude?.isConnected == true {
+            Label("Connected. Conversations that begin from now on are saved in this store.", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        }
+        Text("Once connected, Claude Code saves every conversation here by itself, and begins each new one with how the last ones about the same project ended. Its agent can look up more, save, correct and erase. Passwords and keys are left out, and so is anything you write between <private> and </private>.")
+        if let other = claude?.other {
+            Text("Claude Code already has something else called wax. Connecting puts this in its place:")
+            Text(other).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        HStack(spacing: 12) {
+            if claude?.isConnected == true {
+                Button("Disconnect") { change { try await $0.disconnect() } }
+            } else {
+                Button("Connect") {
+                    if claude?.other == nil { change { try await $0.connect() } } else { isReplacing = true }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(claude?.there != true)
+            }
+            if isChanging { ProgressView().controlSize(.small) }
+            if claude?.there == false { Text("Claude Code is not on this Mac.").foregroundStyle(.secondary) }
+        }
+        .disabled(isChanging)
+        .confirmationDialog("Replace the other Wax in Claude Code?", isPresented: $isReplacing) {
+            Button("Replace") { change { try await $0.connect(replacing: true) } }
+        } message: {
+            Text("Its memories stay where they are, but Claude Code no longer uses them.")
+        }
+        if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+        DisclosureGroup("The same in Terminal") {
+            VStack(alignment: .leading, spacing: 10) {
+                Copyable((([command] + store).map(quoted) + ["connect claude-code"]).joined(separator: " "))
+                Text("This adds four hooks to the settings of Claude Code, and a server called wax. With disconnect instead of connect, it takes them away again. If you move the app, connect again.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func look() async {
+        do {
+            claude = try await setup.state()
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func change(_ change: @escaping (ClaudeCode) async throws -> Void) {
+        isChanging = true
+        problem = nil
+        Task {
+            do { try await change(setup) } catch { problem = error.localizedDescription }
+            await look()
+            isChanging = false
+        }
+    }
+
+    private var setup: ClaudeCode { ClaudeCode(store: model.folder == Model.usualFolder ? nil : model.folder) }
+
+    /// How to tell the command which store this is, if it would not know.
+    private var store: [String] {
+        model.folder == Model.usualFolder ? [] : ["--store", model.folder.path(percentEncoded: false)]
     }
 
     private func part(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
@@ -75,7 +145,7 @@ struct ConnectView: View {
             .labelsHidden()
             .frame(maxWidth: 180)
             Button("Ask") { Task { await ask() } }
-                .disabled(isAsking || question.isEmpty)
+                .disabled(isAsking)
         }
         if let seen {
             Text(seen.text)
@@ -91,7 +161,7 @@ struct ConnectView: View {
     }
 
     private func ask() async {
-        guard !isAsking, !question.isEmpty else { return }
+        guard !isAsking else { return }
         isAsking = true
         defer { isAsking = false }
         let clock = ContinuousClock()
@@ -104,12 +174,6 @@ struct ConnectView: View {
         } catch {
             seen = Seen(text: error.localizedDescription, isProblem: true, took: (clock.now - start) / .milliseconds(1))
         }
-    }
-
-    /// How to start the server for this store.
-    private func server(_ command: String) -> [String] {
-        let store = model.folder == Model.usualFolder ? [] : ["--store", model.folder.path(percentEncoded: false)]
-        return [command] + store + ["mcp"]
     }
 
     /// A word the way a shell wants it.

@@ -10,21 +10,6 @@ import Glibc
 ///
 /// One question at a time.
 public actor Agent {
-    /// The `wax` command that belongs to this program: in the app, or in the folder it was built in.
-    public static let command: URL? = {
-        let program = (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0])).resolvingSymlinksInPath()
-        let isThere = { (url: URL) in FileManager.default.isExecutableFile(atPath: url.path(percentEncoded: false)) }
-        var folder = program.deletingLastPathComponent()
-        let inApp = folder.deletingLastPathComponent().appending(path: "Helpers/wax")
-        if isThere(inApp) { return inApp }
-        while folder.pathComponents.count > 1 {
-            let built = folder.appending(path: "target/release/wax")
-            if isThere(built) { return built }
-            folder.deleteLastPathComponent()
-        }
-        return nil
-    }()
-
     private let process = Process()
     private let input = Pipe()
     private let replies: AsyncStream<Data>
@@ -32,7 +17,7 @@ public actor Agent {
 
     /// Starts the server for a store, as if the agent worked in `folder`.
     public init(store: URL, in folder: URL) throws {
-        guard let command = Self.command else { throw Problem("The wax command is not where it should be.") }
+        let command = try Command.program()
         let output = Pipe()
         process.executableURL = command
         process.arguments = ["--store", store.path(percentEncoded: false), "mcp"]
@@ -79,7 +64,7 @@ public actor Agent {
         let result = try await ask("tools/call", ["name": tool, "arguments": arguments])
         let content = result["content"] as? [[String: Any]] ?? []
         let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
-        if result["isError"] as? Bool == true { throw Problem(text) }
+        if result["isError"] as? Bool == true { throw Command.Problem(text) }
         return text
     }
 
@@ -88,10 +73,10 @@ public actor Agent {
         let request: [String: Any] = ["jsonrpc": "2.0", "id": asked, "method": method, "params": params]
         let line = try JSONSerialization.data(withJSONObject: request) + Data("\n".utf8)
         try input.fileHandleForWriting.write(contentsOf: line)
-        guard let data = await next() else { throw Problem("The wax command stopped by itself.") }
+        guard let data = await next() else { throw Command.Problem("The wax command stopped by itself.") }
         let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         guard reply["id"] as? Int == asked, let result = reply["result"] as? [String: Any] else {
-            throw Problem("An odd answer: \(String(decoding: data, as: UTF8.self))")
+            throw Command.Problem("An odd answer: \(String(decoding: data, as: UTF8.self))")
         }
         return result
     }
@@ -99,10 +84,5 @@ public actor Agent {
     private func next() async -> Data? {
         for await line in replies { return line }
         return nil
-    }
-
-    public struct Problem: LocalizedError {
-        public let errorDescription: String?
-        init(_ text: String) { errorDescription = text }
     }
 }

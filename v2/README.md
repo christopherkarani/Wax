@@ -31,7 +31,16 @@ target/release/wax recall "where is the key for deploying?"
 To give Claude Code the same memory:
 
 ```sh
-claude mcp add --scope user wax -- "$PWD/target/release/wax" mcp
+target/release/wax connect claude-code
 ```
+
+From then on, Claude Code saves every conversation by itself and begins each new one with how the
+last ones about the same project ended. Its agent gets four tools: recall, remember, correct and
+forget. This adds hooks to `~/.claude/settings.json` and a server called `wax`, and
+`wax disconnect claude-code` takes them away again. What looks like a password or a key is left out,
+and so is anything between `<private>` and `</private>`. Runs of `claude -p` are not saved.
+
+For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and
+output.
 
 The model is made from the copy that Wax 1 ships, and becomes part of the program.

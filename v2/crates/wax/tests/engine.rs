@@ -295,7 +295,6 @@ fn packs_what_fits_into_a_brief() {
     assert!(!small.sources.is_empty() && small.tokens <= 60, "{small:?}");
     let none = wax.brief(&ask, room(5, None)).unwrap();
     assert_eq!((none.text.as_str(), none.tokens, none.sources.len()), ("", 0, 0));
-    assert!(wax.brief(&Ask::new("  "), room(500, None)).unwrap().text.is_empty());
     let all = wax.brief(&ask, room(usize::MAX, None)).unwrap();
     assert!(all.sources.len() >= b.sources.len());
 }
@@ -343,4 +342,98 @@ fn a_brief_keeps_its_size_and_repeats_nothing() {
         let b = brief("what were the meetings about?", room);
         assert!(b.tokens <= room && b.tokens * 100 > room * 85, "{} of {room}", b.tokens);
     }
+}
+
+#[test]
+fn without_a_question_a_brief_says_how_the_latest_conversations_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let last = |room| wax.brief(&Ask::new(" "), room).unwrap();
+    assert_eq!((last(room(500, None)).text.as_str(), last(room(500, None)).sources.len()), ("", 0));
+    // One conversation a day, and a note.
+    let mut all = Vec::new();
+    for day in 0..20 {
+        for n in 0..30 {
+            let (who, text) = match n % 2 {
+                0 => (Who::User, format!("On day {day} I asked for part {n} of the work, please.")),
+                _ => (Who::Agent, format!("Part {n} of day {day} is done. {}", "It went well. ".repeat(200))),
+            };
+            let at = Some(day * 86_400_000 + n);
+            all.push(New { who, at, thread: format!("{day}"), space: "work".into(), ..said(&text) });
+        }
+        all.push(New { who: Who::User, thread: format!("{day}"), space: "work".into(), ..said("Thanks!") });
+    }
+    all.push(New { who: Who::Agent, space: "work".into(), ..said("The user likes short answers.") });
+    all.push(New {
+        space: "home".into(),
+        thread: "h".into(),
+        ..said("Is the oven still on, by any chance?")
+    });
+    wax.remember_all(&all).unwrap();
+
+    for tokens in [300, 1000, 5000] {
+        let b = last(room(tokens, Some(0)));
+        assert!(b.tokens <= tokens && b.tokens * 5 > tokens && b.complete, "{} of {tokens}", b.tokens);
+        assert!(b.text.contains("Is the oven still on"), "{}", b.text);
+    }
+    let work = Shelves { spaces: vec!["work".into()], ..Shelves::default() };
+    let b = wax.brief(&Ask { shelves: work.clone(), ..Ask::new("") }, room(1000, Some(0))).unwrap();
+    assert!(b.text.contains("] Agent: The user likes short answers.\n"), "{}", b.text);
+    assert!(b.text.contains("] User: On day 19 I asked for part 28 of the work, please.\n"));
+    assert!(b.text.contains("] Agent: Part 29 of day 19 is done. It went well."));
+    assert!(b.text.contains("] Agent: Part 29 of day 18 is done.") && !b.text.contains("Part 27"));
+    assert!(!b.text.contains("Thanks") && !b.text.contains("oven"));
+    // More of the last one than of the one before.
+    let asked = |day: i64| b.text.matches(&format!("On day {day} I asked")).count();
+    assert!(asked(19) > asked(18) && asked(18) > 0, "{}", b.text);
+    // Only where and when it should look.
+    let before = Ask { until: Some(3 * 86_400_000), ..Ask::new("") };
+    let b = wax.brief(&before, room(1000, Some(0))).unwrap();
+    assert!(b.text.contains("On day 2 ") && !b.text.contains("On day 3 "), "{}", b.text);
+    let other = Shelves { not_thread: Some("19".into()), ..work };
+    let b = wax.brief(&Ask { shelves: other, ..Ask::new("") }, room(1000, Some(0))).unwrap();
+    assert!(b.text.contains("On day 18 ") && !b.text.contains("On day 19 "));
+}
+
+#[test]
+fn follows_a_conversation_with_claude_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let file = dir.path().join("talk.jsonl");
+    let mut text = String::from("{\"type\":\"system\",\"cwd\":\"/code/boat\"}\n");
+    let line = |n: usize, said: &str| {
+        format!(
+            r#"{{"type":"user","uuid":"u{n}","sessionId":"s","cwd":"/elsewhere","message":{{"content":"{said}"}}}}"#
+        ) + "\n"
+    };
+    let picture = format!(r#"{{"type":"user","uuid":"p","data":"{}"}}"#, "x".repeat(3 << 20)) + "\n";
+    let follow = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        wax.follow_claude_code(&file).unwrap()
+    };
+    let count = || wax.stats().unwrap().current;
+    text += &line(0, "Is the boat dry?");
+    text += &picture;
+    for n in 1..1200 {
+        text += &line(n, &format!("Message {n} é {}", "word ".repeat(n % 700)));
+    }
+    assert_eq!((follow(&text), count()), (1200, 1200));
+    let all = wax.list(Page { most: 2000, ..Page::default() }).unwrap();
+    assert!(all.iter().all(|e| e.space == "boat" && e.thread == "s"));
+    let start: Vec<_> =
+        all.iter().rev().take(3).map(|e| e.text.as_deref().unwrap()[..9].to_owned()).collect();
+    assert_eq!(start, ["Is the bo", "Message 1", "Message 2"]);
+
+    assert_eq!(follow(&text), 0);
+    // A line that is only written in part comes in once it is whole.
+    let next = line(1200, "The last one.");
+    assert_eq!(follow(&(text.clone() + &picture + &next[..next.len() - 9])), 0);
+    text += &(picture + &next);
+    assert_eq!((follow(&text), count()), (1, 1201));
+    // What was forgotten does not come back.
+    wax.forget(&[wax.list(Page { most: 1, ..Page::default() }).unwrap()[0].id]).unwrap();
+    assert_eq!((follow(&text), count()), (0, 1200));
+    assert_eq!(wax.import_claude_code(dir.path()).unwrap().new, 0);
+    assert_eq!(follow(""), 0);
+    assert!(wax.follow_claude_code(&dir.path().join("none.jsonl")).is_err());
 }

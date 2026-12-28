@@ -19,7 +19,7 @@ const MOST: usize = 1 << 14;
 const NAME: usize = 60;
 /// Tokens for the number of a source and for who said it, and for a heading with a date, and then
 /// for the time of day.
-const LABEL: usize = 10;
+pub(crate) const LABEL: usize = 10;
 const DATE: usize = 9;
 const TIME: usize = 8;
 
@@ -72,7 +72,14 @@ impl Wax {
     /// Finds what fits a question, like [`recall`](Self::recall), and packs as much of it as is
     /// useful into the room there is. If nothing fits well, what fits best is in there anyway.
     /// The question's own limit and `explain` do not count here.
-    pub fn brief(&self, ask: &Ask, Room { tokens: room, ahead, lasting }: Room) -> Result<Brief> {
+    ///
+    /// Without a question, it says how the latest conversations ended: of each the last answer of
+    /// the agent and what the user asked for, and more of a conversation the newer it is.
+    pub fn brief(&self, ask: &Ask, room: Room) -> Result<Brief> {
+        if ask.question.trim().is_empty() {
+            return self.lately(ask, room);
+        }
+        let Room { tokens: room, ahead, lasting } = room;
         let s = &self.shared;
         let mut laps = Laps::start();
         let mut took = Took::default();
@@ -235,20 +242,24 @@ impl Wax {
 }
 
 /// A source that is being written down.
-struct Told<'a> {
-    entry: &'a Entry,
-    score: f32,
-    parts: Vec<Range<usize>>,
+pub(crate) struct Told<'a> {
+    pub entry: &'a Entry,
+    pub score: f32,
+    pub parts: Vec<Range<usize>>,
 }
 impl Told<'_> {
     /// The number of the source that comes after `i` others.
-    fn number(&self, i: usize, lasting: bool) -> u64 {
+    pub fn number(&self, i: usize, lasting: bool) -> u64 {
         if lasting { self.entry.seq } else { i as u64 + 1 }
     }
 }
 
 /// Writes the sources down in the order in which they were said, and gives them back in that order.
-fn write<'a>(sources: Vec<Told<'a>>, moments: Vec<Option<Moment>>, lasting: bool) -> (String, Vec<Told<'a>>) {
+pub(crate) fn write<'a>(
+    sources: Vec<Told<'a>>,
+    moments: Vec<Option<Moment>>,
+    lasting: bool,
+) -> (String, Vec<Told<'a>>) {
     let mut all: Vec<(Told, Option<Moment>)> = sources.into_iter().zip(moments).collect();
     let several = all.iter().any(|x| x.0.entry.space != all[0].0.entry.space);
     // A conversation stays in one piece, even if others were going on at the same time.
