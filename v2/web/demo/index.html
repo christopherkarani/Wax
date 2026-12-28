@@ -13,7 +13,7 @@
     <h1>Wax in your browser</h1>
     <p id="state" role="status">Starting…</p>
     <progress id="progress" max="1" value="0" hidden></progress>
-    <form id="ask">
+    <form id="ask" inert>
       <label for="question">Ask in your own words</label>
       <div class="row">
         <input id="question" autocomplete="off" placeholder="when do I have to pay for the flat?" required>
@@ -24,7 +24,7 @@
   </div>
 </header>
 
-<main class="wide">
+<main class="wide" inert>
   <section id="answers">
     <h2>What it finds</h2>
     <p id="took" class="quiet">Ask something, or start with 40 made-up memories.</p>
@@ -57,7 +57,7 @@
   </section>
 </main>
 
-<section id="checks">
+<section id="checks" inert>
   <div class="wide">
     <h2>Checks</h2>
     <p>They use stores of their own and leave your memories alone. All of them take about a minute.</p>

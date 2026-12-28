@@ -290,6 +290,9 @@ fn connect(file: &Path, patience: Duration) -> Result<Connection> {
     // Text that is forgotten is overwritten, not just marked as free.
     c.pragma_update(None, "secure_delete", true)?;
     c.pragma_update(None, "foreign_keys", true)?;
+    // Android has no folder for the files that SQLite sometimes needs for a moment.
+    #[cfg(target_os = "android")]
+    c.pragma_update(None, "temp_store", "MEMORY")?;
     // The other journal, which `log::prepare` asks for, needs memory that connections share, and in a
     // browser there is none. This one keeps readers out while something is written, but there is only
     // one thread anyway.

@@ -125,16 +125,17 @@ async function start() {
   };
   let place = "Your memories stay in this browser, on this device.";
   try {
-    wax = await Wax.open("demo", { progress });
+    wax = await Wax.open("notes", { progress });
   } catch (error) {
     if (error.kind !== "unsupported") throw error;
-    wax = await Wax.open("demo", { memory: true, progress });
+    wax = await Wax.open("notes", { memory: true, progress });
     place = "This browser keeps no files for this page, so everything is gone when you close it.";
   }
   bar.hidden = true;
   $("state").textContent = place;
   listen();
   await show();
+  for (const part of document.querySelectorAll("[inert]")) part.inert = false;
 }
 
 start().catch((error) => {

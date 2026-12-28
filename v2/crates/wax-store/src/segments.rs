@@ -11,6 +11,8 @@ use crate::{
     view::{Loaded, open_segment},
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, ToSql, Transaction, params};
+#[cfg(target_os = "android")]
+use rustix::fs::FlockOperation;
 use std::{
     fs::{self, File},
     io::Write,
@@ -126,7 +128,7 @@ impl Lock {
         Ok(Self(File::options().read(true).write(true).create(true).truncate(false).open(file)?))
     }
 }
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 impl Lock {
     /// Waits for whoever has it.
     pub fn take(&self) -> Result<()> {
@@ -141,6 +143,25 @@ impl Lock {
     }
     pub fn give_back(&self) -> Result<()> {
         Ok(self.0.unlock()?)
+    }
+}
+/// Rust does the same everywhere else, but says that Android has no locks.
+#[cfg(target_os = "android")]
+impl Lock {
+    fn flock(&self, how: FlockOperation) -> rustix::io::Result<()> {
+        rustix::io::retry_on_intr(|| rustix::fs::flock(&self.0, how))
+    }
+    pub fn take(&self) -> Result<()> {
+        Ok(self.flock(FlockOperation::LockExclusive).map_err(std::io::Error::from)?)
+    }
+    pub fn try_take(&self) -> Result<bool> {
+        match self.flock(FlockOperation::NonBlockingLockExclusive) {
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+            locked => Ok(locked.map(|()| true).map_err(std::io::Error::from)?),
+        }
+    }
+    pub fn give_back(&self) -> Result<()> {
+        Ok(self.flock(FlockOperation::Unlock).map_err(std::io::Error::from)?)
     }
 }
 /// In a browser nothing can lock a file. Whoever opens the store there sees to it that nobody else does.

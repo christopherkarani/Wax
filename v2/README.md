@@ -14,11 +14,13 @@ stays the released version until Wax 2 replaces it.
 | `wax` | Puts them together: remember, recall, correct, forget |
 | `wax-ffi` | The same as a C library, with JSON in and JSON out |
 | `wax-cli` | The `wax` command, for people, scripts and AI agents |
+| `wax-jni` | The same for Kotlin and Java |
 | `wax-web` | The same for a page in a web browser, as WebAssembly |
 
-[`swift`](swift), [`python`](python) and [`node`](node) are the libraries for those languages, and
-[`app`](app) is an app for the Mac to try it all with. For iPhone and iPad, begin with
-[`swift/build-framework.sh`](swift/build-framework.sh). [`web`](web) runs all of it inside a web browser.
+[`swift`](swift), [`python`](python), [`node`](node) and [`kotlin`](kotlin) are the libraries for those
+languages, and [`app`](app) is an app for the Mac to try it all with. For iPhone and iPad, begin with
+[`swift/build-framework.sh`](swift/build-framework.sh), and for Android with
+[`kotlin/android.sh`](kotlin/android.sh). [`web`](web) runs all of it inside a web browser.
 
 ## Build
 

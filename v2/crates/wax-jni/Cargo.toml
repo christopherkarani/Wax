@@ -1,0 +1,18 @@
+[package]
+name = "wax-jni"
+description = "Wax for Kotlin and Java"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.22"
+wax = { path = "../wax" }
+
+[lints]
+workspace = true

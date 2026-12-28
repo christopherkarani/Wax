@@ -18,6 +18,9 @@ wax-seal = { path = "../wax-seal" }
 # database that several connections write to at once (fixed in SQLite 3.51.3).
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [lints]
 workspace = true
 

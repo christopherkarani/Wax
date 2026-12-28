@@ -13,6 +13,8 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
+/* Until the store is open. */
+[inert] { opacity: 0.45; }
 body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.55 system-ui, sans-serif; overflow-x: clip; }
 .wide { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
 header { background: var(--wax); color: var(--on-wax); padding: 40px 0 32px; }

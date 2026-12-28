@@ -9,3 +9,6 @@
 __pycache__/
 /web/dist/
 /web/node_modules/
+/kotlin/**/.gradle/
+/kotlin/**/.kotlin/
+/kotlin/**/build/
