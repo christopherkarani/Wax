@@ -19,7 +19,7 @@ thread. Any number of threads may use a store at once.
 ## Good to know
 
 - It works from Android 8 on, on 64-bit devices with ARM or Intel processors, also on those with pages of
-  16 kB. It needs nothing but the Kotlin library.
+  16 kB. It needs nothing but the Kotlin library, and Kotlin 2.2 or newer.
 - The model that reads the texts is part of the library, which makes an app about 40 MB larger for each kind
   of processor. An app bundle gives every device only its own.
 - New texts can be found by their words and meaning at once: `recall` waits a moment for the model to read

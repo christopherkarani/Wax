@@ -5,6 +5,7 @@ set -euo pipefail
 image=$1
 shift
 tools=$ANDROID_HOME/cmdline-tools/latest/bin
+PATH=$ANDROID_HOME/platform-tools:$PATH
 
 (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
 echo no | "$tools/avdmanager" create avd --force --name wax --package "$image" > /dev/null
@@ -16,4 +17,6 @@ trap 'adb emu kill > /dev/null || true; wait $emulator || true' EXIT
 timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' ||
   { cat "${TMPDIR:-/tmp}/emulator.txt"; exit 1; }
 adb shell settings put global window_animation_scale 0
-for command in "$@"; do "$command"; done
+for command in "$@"; do
+  "$command" || { adb logcat -d -t 200 '*:W'; exit 1; }
+done

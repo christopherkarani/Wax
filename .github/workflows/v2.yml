@@ -69,13 +69,15 @@ jobs:
       - run: rustup target add aarch64-linux-android x86_64-linux-android && kotlin/android.sh
       - run: cd kotlin/demo && gradle assembleRelease
       - name: Let the emulator use the processor
+        if: ${{ !cancelled() }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       # The oldest version that is supported, and a newer one with pages of 16 kB.
       - run: kotlin/emulator.sh "system-images;android-26;default;x86_64" kotlin/test-android.sh kotlin/demo/test.sh
+        if: ${{ !cancelled() }}
       - run: kotlin/emulator.sh "system-images;android-35;google_apis_ps16k;x86_64" kotlin/test-android.sh kotlin/demo/test.sh
-        if: always()
+        if: ${{ !cancelled() }}
       - name: Print a small picture, for whoever cannot download it
         if: always()
         run: base64 kotlin/demo/build/found.png

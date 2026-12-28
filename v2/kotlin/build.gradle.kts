@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     kotlin("jvm") version "2.5.0"
@@ -24,6 +25,9 @@ java {
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_11
+        // Whoever uses the library needs a compiler of the version before this one, or a newer one.
+        languageVersion = KotlinVersion.KOTLIN_2_3
+        apiVersion = KotlinVersion.KOTLIN_2_3
         allWarningsAsErrors = true
         freeCompilerArgs.add("-Xjdk-release=11")
     }
