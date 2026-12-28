@@ -4,51 +4,47 @@ import java.io.Closeable
 import java.io.File
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 
 /**
  * A store of memories, in a folder on this device.
  *
  * ```kotlin
- * val wax = Wax.open(File(context.filesDir, "memory.wax"))
+ * val wax = Wax.open(File(context.noBackupFilesDir, "memory.wax"))
  * wax.remember("The rent is due on the first.")
  * val answer = wax.recall("when do I have to pay for the flat?")
  * println(answer.hits.first().text)
  * ```
  *
- * Any number of threads may use it at once, and several programs may have the same store open. Every
- * function waits until it is done, so do not call them on the main thread of an app. In a coroutine, use
- * `withContext(Dispatchers.IO) { ... }`.
+ * Any number of threads may use it at once, and several programs may have the same store open. An app needs
+ * only one of these, which it can keep for as long as it runs. Every function waits until it is done, so do not
+ * call them on the main thread of an app. In a coroutine, use `withContext(Dispatchers.IO) { ... }`.
  */
-class Wax private constructor(val folder: File, private var store: Long) : Closeable {
-    /** Held for reading by whoever uses the store, and for writing to close it. */
-    private val lock = ReentrantReadWriteLock()
+class Wax private constructor(val folder: File, private val store: Store) : Closeable {
+    @Volatile
+    private var isUsed = false
+
+    init {
+        Left.watch(this, store)
+    }
 
     companion object {
         /** Opens the store in a folder, or makes one if there is none. */
         @JvmStatic
         fun open(folder: File): Wax {
-            val store = LongArray(1)
             // The program may go to another folder later.
             val place = folder.absoluteFile
-            result(Native.open(place.path.toByteArray(), store))
-            return Wax(place, store[0])
+            return Wax(place, Store.open(place.path))
         }
     }
 
     /** Waits for what other threads are doing with the store, and closes it. What is saved is on disk anyway. */
-    override fun close() = lock.write {
-        if (store != 0L) Native.close(store)
-        store = 0
-    }
+    override fun close() = store.close()
 
     private fun call(what: String, vararg more: Pair<String, Any?>): Map<String, Any?> {
         val request = Json.write(mapOf("do" to what) + more.filter { it.second != null })
-        return lock.read {
-            if (store == 0L) throw WaxException("invalid", "the store is closed")
-            result(Native.call(store, request))
+        return result(store.call(request)).also {
+            // So that nobody can think before this that the store is left behind.
+            isUsed = true
         }
     }
 
@@ -76,10 +72,10 @@ class Wax private constructor(val folder: File, private var store: Long) : Close
                 "who" to it.who.word,
                 "space" to it.space,
                 "thread" to it.thread,
-                "at" to it.at?.toEpochMilli(),
+                "at" to it.at?.ms(),
                 "key" to it.key,
                 "meta" to it.meta,
-                "until" to it.until?.toEpochMilli(),
+                "until" to it.until?.ms(),
                 "rule" to it.isRule,
             ).filterValues { value -> value != null }
         }
@@ -275,7 +271,5 @@ class Wax private constructor(val folder: File, private var store: Long) : Close
 }
 
 private val MINUTE = Duration.ofMinutes(1)
-
-private fun Duration.ms() = coerceIn(Duration.ZERO, Duration.ofDays(10_000)).toMillis()
 
 private fun home(inside: String) = File(System.getProperty("user.home") ?: "", inside)

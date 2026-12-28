@@ -7,7 +7,7 @@ import { Disk, inMemory } from "./disk.js";
 import { called } from "./name.js";
 import { Program } from "./program.js";
 
-/** How long the program may go on by itself before it looks whether somebody asked for something. */
+/** How long the program may go on before it looks whether somebody asked for something. */
 const MOMENT = 40;
 /** How long nobody must have asked for anything before it goes on by itself. */
 const PAUSE = 30;
@@ -39,6 +39,8 @@ class Store {
   #program;
   /** What was asked is done one after the other. */
   #turn = Promise.resolve();
+  /** When messages were last let in. */
+  #heard = 0;
   #timer;
   #isClosed = false;
   #wasOpen = false;
@@ -86,7 +88,14 @@ class Store {
   }
 
   #next(what) {
-    const done = this.#turn.then(what);
+    const done = this.#turn.then(async () => {
+      // Without a pause like this, no message comes in as long as there is something to do.
+      if (performance.now() - this.#heard > MOMENT) {
+        await wait(0);
+        this.#heard = performance.now();
+      }
+      return what();
+    });
     this.#turn = done.catch(() => {});
     return done;
   }
@@ -368,8 +377,8 @@ function hear({ here, wants, unseen, from, to, id, request, begun, reply }) {
     const answer = (more) => line.postMessage({ to: from, id, ...more });
     store.call(request, () => answer({ begun: true })).then(
       (reply) => answer({ reply }),
-      // Whoever asked does so again when another page has the store.
-      (error) => error instanceof Closed || answer({ reply: refusal(error) }),
+      // Whoever asked does so again when another page has the store, or this one has it once more.
+      (error) => (error instanceof Closed ? heard.delete(id) : answer({ reply: refusal(error) })),
     );
   }
 }

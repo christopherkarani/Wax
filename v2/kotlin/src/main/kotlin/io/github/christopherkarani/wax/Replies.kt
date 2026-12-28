@@ -1,6 +1,7 @@
 package io.github.christopherkarani.wax
 
 import java.io.File
+import java.time.Duration
 import java.time.Instant
 
 // What replies are made of, and how to read them.
@@ -21,10 +22,19 @@ internal fun Where.asked(): Array<Pair<String, Any?>> = arrayOf(
     "who" to who.map { it.word },
     "thread" to thread,
     "not_thread" to notThread,
-    "since" to since?.toEpochMilli(),
-    "until" to until?.toEpochMilli(),
-    "patience" to patience?.toMillis()?.coerceAtLeast(0),
+    "since" to since?.ms(),
+    "until" to until?.ms(),
+    "patience" to patience?.ms(),
 )
+
+internal fun Duration.ms() = coerceIn(Duration.ZERO, Duration.ofDays(10_000)).toMillis()
+
+/** `Instant.MAX` is farther away than anyone can count in milliseconds. */
+internal fun Instant.ms() = try {
+    toEpochMilli()
+} catch (_: ArithmeticException) {
+    if (epochSecond < 0) Long.MIN_VALUE else Long.MAX_VALUE
+}
 
 internal fun Reply.text(name: String) = get(name) as String
 internal fun Reply.textOrNull(name: String) = get(name) as String?

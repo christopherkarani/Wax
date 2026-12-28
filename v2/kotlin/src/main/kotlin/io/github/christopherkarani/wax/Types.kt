@@ -5,7 +5,7 @@ import java.time.Duration
 import java.time.Instant
 
 /** What went wrong. [kind] is one word for programs, such as `invalid`. */
-class WaxException(val kind: String, message: String) : Exception(message)
+class WaxException(val kind: String, message: String) : RuntimeException(message)
 
 /** Who said something. */
 enum class Who { USER, AGENT, TOOL, DOCUMENT }

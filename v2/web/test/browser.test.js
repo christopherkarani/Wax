@@ -216,7 +216,8 @@ test("goes on without a network", async (t) => {
   assert.deepEqual(found.sort(), ["The cat is called Miso.", "The dog is called Bruno."]);
 });
 
-test("on a phone, the tab that is seen has the store", async (t) => {
+/** Tabs on a phone, which `see` shows and hides. */
+async function phone(t) {
   const c = await context(t);
   await c.addInitScript(() => {
     globalThis.matchMedia = () => ({ matches: true });
@@ -227,16 +228,28 @@ test("on a phone, the tab that is seen has the store", async (t) => {
       document.dispatchEvent(new Event("visibilitychange"));
     };
   });
-  const who = (page) =>
-    page.evaluate(async () => (await navigator.locks.query()).held.find((lock) => lock.name === "wax:test")?.clientId);
-  const change = async (page, before) => {
-    for (let i = 0; i < 200; i++) {
-      const now = await who(page);
-      if (now && now !== before) return now;
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    return assert.fail("the store stays where it is");
-  };
+  return c;
+}
+
+/** Which tab has the store. */
+function who(page) {
+  return page.evaluate(
+    async () => (await navigator.locks.query()).held.find((lock) => lock.name === "wax:test")?.clientId,
+  );
+}
+
+/** Waits until another one has it than `before`. */
+async function change(page, before) {
+  for (let i = 0; i < 200; i++) {
+    const now = await who(page);
+    if (now && now !== before) return now;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return assert.fail("the store stays where it is");
+}
+
+test("on a phone, the tab that is seen has the store", async (t) => {
+  const c = await phone(t);
   const first = await tab(c);
   const one = await who(first);
   const second = await tab(c);
@@ -256,6 +269,46 @@ test("on a phone, the tab that is seen has the store", async (t) => {
   for (const page of [first, second]) assert.equal(await page.evaluate(async () => (await wax.stats()).ever), 41);
   await second.evaluate(() => wax.close());
   await first.evaluate(() => wax.close());
+});
+
+/** Saves more than can be read in the time of a test. */
+const save = (page) =>
+  page.evaluate(async () => {
+    const words = "boat rent peanut kitchen letter garden Tuesday invoice bicycle window concert lemon".split(" ");
+    const text = (i) => Array.from({ length: 200 }, (_, n) => words[(i * 7 + n * (i + 5)) % words.length]).join(" ");
+    await wax.rememberAll(Array.from({ length: 1000 }, (_, i) => `${i} ${text(i)}`));
+  });
+
+test("nobody waits for others who wait for longer", async (t) => {
+  const page = await tab(await context(t));
+  await save(page);
+  const [time, settled] = await page.evaluate(async () => {
+    const long = wax.settle(4000);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const begun = performance.now();
+    await wax.stats();
+    return [performance.now() - begun, await long];
+  });
+  assert.equal(settled, false, "that was too quick to tell anything");
+  assert.ok(time < 1500, `it took ${time} ms`);
+});
+
+test("on a phone, the store can go back while somebody waits for it", async (t) => {
+  const c = await phone(t);
+  const first = await tab(c);
+  const one = await who(first);
+  const second = await tab(c);
+  await save(first);
+  const settled = second.evaluate(() => wax.settle(6000));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await first.evaluate(() => see(false));
+  const two = await change(first, one);
+  await first.evaluate(() => see(true));
+  await second.evaluate(() => see(false));
+  await change(first, two);
+  assert.equal(typeof (await settled), "boolean");
+  assert.equal(await second.evaluate(async () => (await wax.stats()).ever), 1000);
+  await second.evaluate(() => wax.close());
 });
 
 test("nothing that was confirmed is lost when a tab is closed", async (t) => {

@@ -12,6 +12,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class WaxTest {
@@ -207,6 +208,34 @@ class WaxTest {
         assertEquals(5, texts.count { it!!.endsWith("here") })
         assertEquals(0, wax.check())
         wax.close()
+    }
+
+    @Test
+    fun timesMayBeFarAway() {
+        val always = wax.remember("The cat is called Miso.", at = Instant.MIN, until = Instant.MAX, meta = 123456789.12345679)
+        val patient = Where(since = Instant.MIN, until = Instant.MAX, patience = Duration.ofSeconds(Long.MAX_VALUE))
+        assertEquals(always, wax.recall("what is the cat called?", where = patient).hits.single().memory.id)
+        assertTrue("Miso" in wax.brief("what is the cat called?", where = patient).text)
+        val memory = wax.get(always)!!
+        assertEquals(listOf(Long.MIN_VALUE, Long.MAX_VALUE), listOf(memory.at, memory.until!!).map { it.toEpochMilli() })
+        assertEquals(123456789.12345679, memory.meta)
+    }
+
+    @Test
+    fun whatIsLeftBehindIsClosed() {
+        val open = File("/proc/self/fd")
+        assumeTrue(open.exists())
+        val before = open.list()!!.size
+        repeat(20) { Wax.open(File(top, "store $it")).remember("Note $it") }
+        assertTrue(open.list()!!.size > before)
+        for (i in 1..500) {
+            System.gc()
+            if (open.list()!!.size <= before + 5) break
+            Thread.sleep(20)
+        }
+        assertTrue("${open.list()!!.size} files are open, and $before were", open.list()!!.size <= before + 5)
+        assertEquals("Note 7", Wax.open(File(top, "store 7")).use { it.memories().single().text })
+        assertEquals(0L, wax.stats().current)
     }
 
     @Test

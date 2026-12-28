@@ -1,6 +1,6 @@
 [package]
 name = "wax"
-description = "Memory for AI agents: one file, on your device, that finds what was said"
+description = "Memory for AI agents, on your device, that finds what was said"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,8 +15,8 @@ bundled-model = []
 [dependencies]
 regex = "1.13.2"
 serde = { version = "1", features = ["derive"] }
-# What a user saves with a memory comes back in the same order.
-serde_json = { version = "1", features = ["preserve_order"] }
+# What a user saves with a memory comes back as it was: in the same order, and with the same numbers.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 wax-core = { path = "../wax-core" }
 wax-model = { path = "../wax-model" }
 wax-store = { path = "../wax-store" }

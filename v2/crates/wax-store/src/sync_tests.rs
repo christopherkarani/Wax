@@ -687,6 +687,24 @@ fn nothing_is_said_to_be_gone_that_may_be_in_a_file_nobody_can_read() {
     assert!(b.sync().clean && !b.store().has_news().unwrap());
 }
 
+#[test]
+fn what_is_tried_again_counts_once() {
+    let (phones, _) = shared(1);
+    let store = phones[0].store();
+    phones[0].sync();
+    store.synced_since();
+    for i in 0..60 {
+        save(&phones[0], &format!("note {i} {}", "and so on ".repeat(700)));
+    }
+    let stopped = |most| {
+        let asked = std::cell::Cell::new(0);
+        store.sync(&|| asked.replace(asked.get() + 1) < most)
+    };
+    let tries = (1..).take_while(|&most| matches!(stopped(most), Err(Error::Paused))).count();
+    assert!(tries > 1, "that was not stopped often enough");
+    assert_eq!(store.synced_since(), [0, 60, 0]);
+}
+
 /// A file that the service brings only once somebody reads it. In tests, that is one with a certain mode.
 #[cfg(unix)]
 #[test]

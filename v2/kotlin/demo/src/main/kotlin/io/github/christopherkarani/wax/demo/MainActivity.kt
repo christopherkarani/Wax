@@ -62,7 +62,7 @@ class MainActivity : Activity() {
             insets
         }
         work {
-            wax = Wax.open(File(filesDir, "memory.wax"))
+            wax = Wax.open(File(noBackupFilesDir, "memory.wax"))
             count()
         }
     }

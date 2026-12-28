@@ -3,7 +3,7 @@
 Memory for AI agents, on Android and wherever else Java runs. Everything stays on the device.
 
 ```kotlin
-val wax = Wax.open(File(context.filesDir, "memory.wax"))
+val wax = Wax.open(File(context.noBackupFilesDir, "memory.wax"))
 wax.remember("The rent is due on the first.")
 
 val answer = wax.recall("when do I have to pay for the flat?")
@@ -25,7 +25,9 @@ thread. Any number of threads may use a store at once.
 - New texts can be found by their words and meaning at once: `recall` waits a moment for the model to read
   them. Reading many at once goes on in the background while the store is open.
 - Closing a store is not needed to keep what is in it. A save is on the disk when `remember` returns, even if
-  the system ends the app right after.
+  the system ends the app right after. Open the store once, and keep it for the whole app.
+- Android copies what is in `filesDir` to the user's Google account, unless the app says otherwise, and may bring
+  back an old copy, with what was forgotten since. It leaves `noBackupFilesDir` alone.
 
 ## Build
 

@@ -866,19 +866,25 @@ impl Sync<'_> {
                     !others.contains(&l.origin) && self.unread.is_none_or(|u| l.id.time() > u.time())
                 });
                 size += lines.iter().map(Line::bytes).sum::<usize>();
-                self.done.sent += lines.iter().filter(|l| l.text.is_some()).count();
                 part.extend(lines);
                 if size >= FULL {
-                    self.go()?;
-                    self.put(std::mem::take(&mut part))?;
+                    self.send(std::mem::take(&mut part))?;
                     size = 0;
                 }
             }
         }
-        if !part.is_empty() {
-            self.go()?;
-            self.put(part)?;
+        self.send(part)
+    }
+
+    fn send(&mut self, lines: Vec<Line>) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
         }
+        self.go()?;
+        let memories = lines.iter().filter(|l| l.text.is_some()).count();
+        self.put(lines)?;
+        // Not before, or what fails and is tried again would count twice.
+        self.done.sent += memories;
         Ok(())
     }
 
