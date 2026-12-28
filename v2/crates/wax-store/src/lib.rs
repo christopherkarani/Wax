@@ -117,6 +117,8 @@ impl Store {
     /// The same, for someone who would rather go without than wait long: whatever is done with the
     /// store fails if another program is writing all through `patience`.
     pub fn open_for(folder: &Path, codes: Codes, patience: Duration) -> Result<Self> {
+        // The program may go to another folder while the store is open.
+        let folder = &std::path::absolute(folder)?;
         let not_a_store = || Error::NotAStore(folder.into());
         let file = folder.join("log.db");
         if !file.exists() {

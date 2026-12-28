@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { resolve as absolute } from "node:path";
 import { command } from "./command.js";
 
 export class WaxError extends Error {
@@ -27,10 +27,11 @@ class Command {
     this.#child ??= this.#start();
     const child = this.#child;
     const id = ++this.#last;
+    const line = `${JSON.stringify({ ...request, call: id })}\n`;
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { resolve, reject, child });
       this.#hold(child, true);
-      child.stdin.write(`${JSON.stringify({ ...request, call: id })}\n`);
+      child.stdin.write(line);
     });
   }
 
@@ -47,25 +48,42 @@ class Command {
   }
 
   #start() {
-    const child = spawn(command(), ["--store", this.#store, "call"], { windowsHide: true });
+    const child = spawn(command(), [`--store=${this.#store}`, "call"], { windowsHide: true });
     let complaint = "";
+    let trouble;
     child.stderr.setEncoding("utf8").on("data", (text) => {
       complaint = (complaint + text).slice(-4000);
     });
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+    const answer = (line) => {
       const { call: id, ok, error } = JSON.parse(line);
+      if (id === undefined) {
+        // The store cannot be opened.
+        trouble = error;
+        return;
+      }
       const waiting = this.#waiting.get(id);
       this.#waiting.delete(id);
       if (this.#waiting.size === 0 && !this.#isClosing) this.#hold(child, false);
       if (error) waiting?.reject(new WaxError(error.kind, error.message));
       else waiting?.resolve(ok);
+    };
+    // Not with `node:readline`, for which a line also ends at other characters that a text may have.
+    let begun = [];
+    child.stdout.setEncoding("utf8").on("data", (text) => {
+      const [end, ...lines] = text.split("\n");
+      begun.push(end);
+      for (const line of lines) {
+        answer(begun.join(""));
+        begun = [line];
+      }
     });
     const ended = (why) => {
       if (this.#child === child) this.#child = undefined;
       for (const [id, waiting] of this.#waiting) {
         if (waiting.child !== child) continue;
         this.#waiting.delete(id);
-        waiting.reject(new WaxError("ended", complaint.trim() || why));
+        const { kind, message } = trouble ?? { kind: "ended", message: complaint.trim() || why };
+        waiting.reject(new WaxError(kind, message));
       }
     };
     // Writing to one that has ended fails here as well, and `close` comes after it.
@@ -90,8 +108,9 @@ export class Wax {
 
   /** Use `Wax.open`, which says if the store cannot be opened. */
   constructor(folder) {
-    this.folder = folder;
-    this.#command = new Command(folder);
+    // The program may go to another folder before the command is started again.
+    this.folder = absolute(folder);
+    this.#command = new Command(this.folder);
   }
 
   static async open(folder) {

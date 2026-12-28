@@ -34,6 +34,9 @@ test("remembers and finds", async (t) => {
   // Someone cut a text in the middle of a character.
   const cut = await wax.remember("Look 🏠".slice(0, -1));
   assert.equal((await wax.get(cut)).text, "Look \ufffd");
+  // These end a line in JavaScript.
+  const lines = "One\u2028two\u2029three\r\nfour\rfive";
+  assert.equal((await wax.get(await wax.remember(lines))).text, lines);
 });
 
 test("knows when it was", async (t) => {
@@ -103,7 +106,7 @@ test("brings in conversations", async (t) => {
 test("says what is wrong", async (t) => {
   const { wax } = await store(t);
   await assert.rejects(wax.correct("nonsense", "x"), (e) => e instanceof WaxError && e.kind === "invalid");
-  await assert.rejects(Wax.open(fileURLToPath(import.meta.url)), WaxError);
+  await assert.rejects(Wax.open(fileURLToPath(import.meta.url)), { name: "WaxError", kind: "not_a_store" });
   await wax.close();
   await assert.rejects(wax.stats(), /closed/);
 });
@@ -118,10 +121,16 @@ test("answers many at once, and all of them before it closes", async (t) => {
 });
 
 test("goes on after the command was stopped", { skip: process.platform === "win32" }, async (t) => {
-  const { wax } = await store(t);
+  const { folder } = await store(t);
+  const here = process.cwd();
+  t.after(() => process.chdir(here));
+  process.chdir(folder);
+  const wax = await Wax.open("-its own");
+  t.after(() => wax.close());
   await wax.remember("Still there.");
+  process.chdir(here);
   const slow = wax.settle(60_000);
-  spawnSync("pkill", ["-9", "-f", `--store ${wax.folder}`]);
+  spawnSync("pkill", ["-9", "-f", `store=${wax.folder}`]);
   await slow.catch((e) => assert.equal(e.kind, "ended"));
   while (!(await wax.stats().catch(() => null)));
   assert.equal((await wax.memories())[0].text, "Still there.");
@@ -133,6 +142,7 @@ test("does not keep a program from ending", async (t) => {
   const program = `import { Wax } from ${JSON.stringify(index)};
     const wax = await Wax.open(process.argv[1]);
     await wax.remember("Hello.");
+    await wax.remember("Hello.", { meta: { big: 1n } }).catch(() => {});
     console.log((await wax.stats()).current);`;
   const args = ["--input-type=module", "-e", program, join(folder, "other.wax")];
   const said = await new Promise((resolve, reject) =>

@@ -35,6 +35,9 @@ jobs:
         run: PYTHONPATH=python/src python -m unittest discover -s python/tests
       - name: Test the Node package
         run: cd node && node --test
+      - name: Test the Node package with other versions of Node
+        if: matrix.os == 'ubuntu-latest'
+        run: cd node && for node in "$RUNNER_TOOL_CACHE"/node/*/*/bin/node; do "$node" --version; "$node" --test; done
       - name: Check that it finds as much as before
         if: matrix.os == 'ubuntu-latest'
         run: python3 bench/run.py locomo
@@ -51,6 +54,9 @@ jobs:
           xcode-version: "26.3"
       - run: swift --version
       - run: cargo test --release --no-fail-fast
+      - run: cargo build --release
+      - run: PYTHONPATH=python/src python3 -m unittest discover -s python/tests
+      - run: cd node && node --test
       - run: app/build.sh
       - run: swift test
       - run: app/build/Wax.app/Contents/MacOS/wax-check

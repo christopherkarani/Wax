@@ -308,7 +308,7 @@ extension Check {
         try await wax.remember(Examples.memories.map { NewMemory($0) })
         try await wax.settle()
         let score = try await wax.recall(Examples.questions[1].0).hits.first?.score
-        await bench.expect(score == 0.3266238570213318, "The score is \(score ?? 0).")
+        await bench.expect(score == 0.34522515535354614, "The score is \(score ?? 0).")
     }
 
     static let killed = Check(

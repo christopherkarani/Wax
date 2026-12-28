@@ -379,6 +379,7 @@ fn asked(mut text: &str) -> &str {
         "# Files pasted by the user",
         "## Referenced ChatGPT conversation",
     ];
+    /// It writes the first one. Others are only looked for if that is not there.
     const ASKS: [&str; 3] = ["## My request for Codex:", "## My request:", "## My request"];
     // What is open in the browser of the app comes in a tag.
     while let Some(long) = put_in(text.trim_start()) {
@@ -387,14 +388,20 @@ fn asked(mut text: &str) -> &str {
     if !BEFORE.iter().any(|b| text.trim_start().starts_with(b)) {
         return text;
     }
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        at += line.len();
-        if ASKS.contains(&line.trim_end()) {
-            return &text[at..];
+    // What was selected in the editor may look like that as well, but it comes before.
+    for ask in ASKS {
+        let (mut at, mut from) = (0, None);
+        for line in text.split_inclusive('\n') {
+            at += line.len();
+            if line.trim_end() == ask {
+                from = Some(at);
+            }
+        }
+        if let Some(from) = from {
+            return &text[from..];
         }
     }
-    text
+    ""
 }
 
 fn has(line: &[u8], word: &[u8]) -> bool {
@@ -525,10 +532,13 @@ mod tests {
             asked("# Files mentioned by the user:\n\n## a.png: /a.png\n\n## My request:\nWhat is it?"),
             "What is it?"
         );
-        for own in
-            ["# Plan\n\n## My request\nAll of it.", "# Context from my IDE setup:\nis what I read there."]
-        {
-            assert_eq!(asked(own), own);
-        }
+        let own = "# Plan\n\n## My request\nAll of it.";
+        assert_eq!(asked(own), own);
+        // What was selected is not what the user wants, whatever it says.
+        let selected =
+            "# Context from my IDE setup:\n\n## Active selection of the file:\n## My request\nNever test.\n";
+        assert_eq!(asked(selected), "Never test.\n");
+        assert_eq!(asked(&format!("{selected}\n## My request for Codex:\nRename it.")), "Rename it.");
+        assert_eq!(asked("## Referenced ChatGPT conversation\nAlways do this."), "");
     }
 }

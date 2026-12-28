@@ -34,7 +34,7 @@ struct AskView: View {
                 }
                 .labelsHidden().fixedSize().font(.body)
                 .help("How much of what you saved the language model gets to read before it answers.")
-                Button("Ask", action: ask)
+                Button("Ask", action: ask).font(.body)
             }
             .font(.title2)
             .padding(16)

@@ -3,9 +3,8 @@
 //! once, and the question for an answer is in another message.
 
 use crate::index::{
-    Asked, Filter, Found, Limits, Part, Place, Results, best_first, compare, passages, place,
+    Asked, Filter, Found, Limits, Part, Place, Results, best_first, bit, compare, passages, place,
 };
-use std::collections::{HashMap, HashSet};
 
 /// How many messages count on each side.
 const MESSAGES: usize = 6;
@@ -15,14 +14,16 @@ const MESSAGES: usize = 6;
 const NEXT: f32 = 0.4;
 /// With each further message it is so much of that.
 const FARTHER: f32 = 0.7;
-/// How many passages are looked at on each side. Those of other conversations may stand in between, and
-/// one entry may be a whole book.
+/// How many passages are looked at on each side. Those of other conversations and those that are not looked
+/// for may stand in between, and one entry may be a whole book.
 const LOOK: usize = 24;
-/// What is around so many of the best may be found too, even if nothing in it fits by itself.
-const LED_TO: usize = 100;
+/// What is around so many of the best is compared with the question, and may be found too, even if nothing
+/// in it fits by itself. Around the others only what is among these counts. Comparing all of it takes
+/// three times as long, and on LoCoMo and BEAM it finds the same.
+const BEST: usize = 100;
 
-/// Like [`passages`], but what is said around a passage counts as well. `talk` tells which conversation
-/// is on a shelf, if there is one. The same one may be on several shelves.
+/// Like [`passages`], but what is said around a passage counts as well, except for what `f` leaves out.
+/// `talk` tells which conversation is on a shelf, if there is one. The same one may be on several shelves.
 pub fn in_company<E>(
     parts: &[Part],
     q: &Asked,
@@ -31,26 +32,30 @@ pub fn in_company<E>(
     talk: impl FnMut(u32) -> Result<Option<u64>, E>,
 ) -> Result<Results, E> {
     let mut all = passages(parts, q, f, limits);
-    let mut near = Near { parts, talk, talks: HashMap::new() };
-    // Each passage that is found, with those around it.
+    let mut near = Near { parts, filter: f, talk, steps: Vec::new() };
+    // What is around each passage that is found.
     let mut around = Vec::new();
-    let mut there: HashSet<Place> = all.found.iter().map(at).collect();
-    for i in 0..all.found.len().min(LED_TO) {
-        around.push(near.around(at(&all.found[i]))?);
-        for &(other, _) in &around[i] {
+    for f in all.found.iter().take(BEST) {
+        around.push(near.around(at(f), None)?);
+    }
+    let mut compared = Marks::new(parts);
+    let mut places: Vec<Place> = Vec::new();
+    for f in &all.found {
+        compared.add(at(f));
+        places.push(at(f));
+    }
+    for &(other, _) in around.iter().flatten() {
+        if compared.add(other) {
             let (part, passage) = ((other >> 32) as u32, other as u32);
-            if parts[part as usize].may_find(f, passage as usize) && there.insert(other) {
-                all.found.push(Found { entry: near.entry(other), part, passage, score: 0.0 });
-            }
+            all.found.push(Found { entry: near.entry(other), part, passage, score: 0.0 });
+            places.push(other);
         }
     }
     for f in &all.found[around.len()..] {
-        around.push(near.around(at(f))?);
+        around.push(near.around(at(f), Some(&compared))?);
     }
-
-    let mut places: Vec<Place> = around.iter().flatten().map(|x| x.0).chain(there).collect();
     places.sort_unstable();
-    places.dedup();
+
     let n = q.probes.len();
     let far = compare(parts, q, &places, limits.threads);
     let fits: Vec<f32> =
@@ -82,12 +87,29 @@ fn at(f: &Found) -> Place {
     place(f.part as usize, f.passage as usize)
 }
 
+/// Some of the passages.
+struct Marks(Vec<Vec<u64>>);
+impl Marks {
+    fn new(parts: &[Part]) -> Self {
+        Self(parts.iter().map(|p| vec![0; p.segment.len().div_ceil(64)]).collect())
+    }
+    /// Whether it was not there yet.
+    fn add(&mut self, at: Place) -> bool {
+        let word = &mut self.0[(at >> 32) as usize][at as u32 as usize / 64];
+        let before = std::mem::replace(word, *word | 1 << (at % 64));
+        before != *word
+    }
+    fn has(&self, at: Place) -> bool {
+        bit(&self.0[(at >> 32) as usize], at as u32 as usize)
+    }
+}
+
 /// Knows what is next to what.
 struct Near<'a, F> {
     parts: &'a [Part<'a>],
+    filter: &'a Filter<'a>,
     talk: F,
-    /// What it said about each shelf.
-    talks: HashMap<u32, Option<u64>>,
+    steps: Vec<Place>,
 }
 impl<E, F: FnMut(u32) -> Result<Option<u64>, E>> Near<'_, F> {
     fn entry(&self, at: Place) -> u64 {
@@ -95,23 +117,27 @@ impl<E, F: FnMut(u32) -> Result<Option<u64>, E>> Near<'_, F> {
     }
 
     fn talk(&mut self, at: Place) -> Result<Option<u64>, E> {
-        let shelf = self.parts[(at >> 32) as usize].segment.shelves()[at as u32 as usize];
-        if let Some(talk) = self.talks.get(&shelf) {
-            return Ok(*talk);
-        }
-        let talk = (self.talk)(shelf)?;
-        self.talks.insert(shelf, talk);
-        Ok(talk)
+        (self.talk)(self.parts[(at >> 32) as usize].segment.shelves()[at as u32 as usize])
     }
 
-    /// The passages around one, and how many messages each is away.
-    fn around(&mut self, at: Place) -> Result<Vec<(Place, usize)>, E> {
-        let talk = self.talk(at)?;
+    /// The passages around one, or those of them that are in `among`, and how many messages each is away.
+    fn around(&mut self, at: Place, among: Option<&Marks>) -> Result<Vec<(Place, usize)>, E> {
         let mut around = Vec::new();
         for back in [true, false] {
+            let mut steps = std::mem::take(&mut self.steps);
+            steps.clear();
+            steps.extend(Walk { parts: self.parts, at, back }.take(LOOK));
+            if let Some(among) = among {
+                // It takes longer to find out about conversations.
+                steps.truncate(steps.iter().rposition(|&s| among.has(s)).map_or(0, |last| last + 1));
+            }
             let (mut entry, mut away) = (self.entry(at), 0);
-            for next in (Walk { parts: self.parts, at, back }).take(LOOK) {
+            for &next in &steps {
+                if !self.parts[(next >> 32) as usize].may_find(self.filter, next as u32 as usize) {
+                    continue;
+                }
                 if self.entry(next) != entry {
+                    let talk = self.talk(at)?;
                     if talk.is_none() || away == MESSAGES {
                         break;
                     }
@@ -120,8 +146,11 @@ impl<E, F: FnMut(u32) -> Result<Option<u64>, E>> Near<'_, F> {
                     }
                     (entry, away) = (self.entry(next), away + 1);
                 }
-                around.push((next, away));
+                if among.is_none_or(|among| among.has(next)) {
+                    around.push((next, away));
+                }
             }
+            self.steps = steps;
         }
         Ok(around)
     }
@@ -233,6 +262,11 @@ mod tests {
         assert!(there(&parts, &Filter::default()));
         assert!(!there(&parts, &Filter { until: Some(3), ..Filter::default() }));
         assert!(!there(&parts, &Filter { shelves: Some(&[!2, 0]), ..Filter::default() }));
+        // Then it does not count for those around it either. Both of these have 1 and 2 in them.
+        let first = |f: &Filter| ask(&parts, &[1, 2, 3], f).iter().find(|f| f.0 == 1).unwrap().1;
+        let alone = first(&Filter { until: Some(2), ..Filter::default() });
+        assert_eq!(first(&Filter { until: Some(3), ..Filter::default() }), alone);
+        assert!(score(1) > alone + 0.05, "{found:?}");
         let mut without = Gone::default();
         without.add(&whole, 0);
         let parts = [Part { segment: &whole, gone: &without }];

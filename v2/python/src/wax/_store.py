@@ -61,6 +61,10 @@ class Wax:
 
     def close(self) -> None:
         """Waits for what other threads are doing with the store, and closes it."""
+        if self._process != os.getpid():
+            # Another thread may have been at work when this process began, and is not here.
+            self._store = None
+            return
         with self._lock:
             self._lock.wait_for(lambda: self._calls == 0)
             self._store = None
@@ -78,11 +82,11 @@ class Wax:
     def _call(self, do: str, **request: Any) -> dict[str, Any]:
         asked = {k: v for k, v in request.items() if v is not None}
         text = json.dumps({"do": do, **asked}, allow_nan=False).encode()
+        if self._process != os.getpid():
+            raise WaxError("invalid", "open the store again in a new process")
         with self._lock:
             if self._store is None:
                 raise WaxError("invalid", "the store is closed")
-            if self._process != os.getpid():
-                raise WaxError("invalid", "open the store again in a new process")
             store = self._store
             self._calls += 1
         try:

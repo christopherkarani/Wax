@@ -54,9 +54,11 @@ it works on and those for every project. Where two disagree, it is told that the
 
 What looks like a password or a key is left out, and so is anything between `<private>` and
 `</private>`. Conversations that a program had with them, as with `claude -p` and `codex exec`, are not
-saved, and of what an agent says while it works, only longer reports and its last words are. Neither is what was said before you
-connected them, which `wax import claude-code` and `wax import codex` bring in. If you have a hook of
-your own that keeps some questions from being sent to Codex, those are saved all the same.
+saved. Of what an agent says while it works for you, longer reports and its last words are, and of what
+it answers to other agents and to messages that come by themselves, only longer reports. What was said
+before you connected them is not saved either, but `wax import claude-code` and `wax import codex` bring
+it in. If you have a hook of your own that keeps some questions from being sent to Codex, those are saved
+all the same.
 
 If you used Wax 1, `wax import wax-1` brings in what it remembers, from any of its versions. What you
 had it forget or correct stays behind, and its stores are not changed. You can do it again at any time:

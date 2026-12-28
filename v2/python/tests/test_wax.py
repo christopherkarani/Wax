@@ -1,5 +1,6 @@
 import gc
 import multiprocessing
+import os
 import pickle
 import tempfile
 import threading
@@ -14,6 +15,7 @@ def _in_a_copy(wax, out):
     try:
         wax.stats()
     except WaxError as e:
+        wax.close()
         out.put(e.message)
 
 
@@ -40,6 +42,9 @@ class WaxTests(unittest.TestCase):
         self.assertEqual(len(wax.recall("rent", spaces=["home"]).hits), 1)
         self.assertEqual(len(wax.recall("rent", spaces="home").hits), 1)
         self.assertGreater(answer.took.total, 0)
+        # Someone cut the question in the middle of a character.
+        cut = wax.recall("\ud83c rent", explain=True).hits[0]
+        self.assertIn(("rent", "rent"), [(w.asked, w.found) for w in cut.why])
 
     def test_times(self):
         wax, day = self.wax, timedelta(days=1)
@@ -123,6 +128,15 @@ class WaxTests(unittest.TestCase):
         with self.assertRaisesRegex(WaxError, "closed"):
             self.wax.stats()
 
+    def test_the_program_goes_to_another_folder(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.folder.parent)
+        with Wax("other.wax") as wax:
+            wax.remember("Still there.")
+            os.chdir(here)
+            self.assertEqual(wax.recall("there").hits[0].text, "Still there.")
+
     def test_many_threads(self):
         wax, wrong = self.wax, []
 
@@ -159,6 +173,10 @@ class WaxTests(unittest.TestCase):
     def test_a_copy_of_the_process_opens_it_again(self):
         fork = multiprocessing.get_context("fork")
         out = fork.Queue()
+        self.wax.remember_all(f"Note {i} " * 50 for i in range(300))
+        busy = threading.Thread(target=self.wax.settle, args=(2,))
+        busy.start()
+        self.addCleanup(busy.join)
         p = fork.Process(target=_in_a_copy, args=(self.wax, out))
         p.start()
         self.assertIn("new process", out.get(timeout=20))

@@ -29,7 +29,9 @@ def from_ms(at: int | None) -> datetime | None:
 
 def _part(text: str | None, place: Sequence[int]) -> str:
     """Places are counted in bytes."""
-    return (text or "").encode()[place[0] : place[1]].decode(errors="replace")
+    # Half an emoji may be in it, and Wax takes that for a character of three bytes.
+    whole = (text or "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return whole.encode()[place[0] : place[1]].decode(errors="replace")
 
 
 class WaxError(Exception):

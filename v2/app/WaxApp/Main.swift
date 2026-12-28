@@ -1,7 +1,21 @@
 import SwiftUI
 
 @main
-struct Main: App {
+enum Start {
+    @MainActor static func main() {
+        // For most Macs "wax" and "Wax" are the same name, but who starts `MacOS/wax` wants the command.
+        if let name = CommandLine.arguments.first, URL(filePath: name).lastPathComponent == "wax" {
+            let command = Bundle.main.bundleURL.appending(path: "Contents/Helpers/wax").path
+            var arguments = CommandLine.arguments.map { strdup($0) } + [nil]
+            execv(command, &arguments)
+            perror(command)
+            exit(1)
+        }
+        TheApp.main()
+    }
+}
+
+struct TheApp: App {
     @State private var model = Model()
 
     var body: some Scene {

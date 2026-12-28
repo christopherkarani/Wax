@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
+use wax_core::checksum;
 use wax_store::LONGEST;
 
 /// What was brought in.
@@ -37,6 +38,8 @@ pub const NOWHERE: &str = "~";
 
 /// How the keys of its messages begin.
 const KEY: &str = "claude-code:";
+/// And those of what the user wrote elsewhere and another agent passed on, perhaps many times.
+const PASSED_ON: &str = "claude-code:passed-on:";
 /// A conversation may have ended without being saved while others went on, but hardly this long
 /// before the last of those was saved. In milliseconds.
 const LATE: i64 = 2 * 24 * 60 * 60 * 1000;
@@ -49,6 +52,10 @@ const REPORT: usize = 300;
 /// Something in a transcript that matters.
 enum Heard {
     Said(New),
+    /// The user wrote these to another agent, which passed them on, perhaps again and again.
+    PassedOn(Vec<New>),
+    /// The user had it go on without a word, as with `/review`.
+    Asked,
     /// Something else than the user had the agent go on: another agent, or a plan for every morning.
     Itself,
     /// A program asked, such as a script that lets the agent look at a thousand files, one by one.
@@ -75,6 +82,15 @@ fn kept(all: Vec<Heard>) -> Vec<New> {
             Heard::Said(n) => {
                 kept.extend(last.take().filter(|_| by_user));
                 kept.push(n);
+                (by_user, by_program) = (true, false);
+            }
+            Heard::PassedOn(all) => {
+                kept.extend(last.take().filter(|_| by_user));
+                kept.extend(all);
+                (by_user, by_program) = (false, false);
+            }
+            Heard::Asked => {
+                kept.extend(last.take().filter(|_| by_user));
                 (by_user, by_program) = (true, false);
             }
             Heard::Itself => {
@@ -205,6 +221,9 @@ impl Wax {
             for line in part[first..].rsplit(|b| *b == b'\n') {
                 let said = match heard(line, &mut folder) {
                     Some(Heard::Said(n)) => n,
+                    Some(Heard::PassedOn(all)) if all.iter().any(|n| n.at.is_some_and(|at| at < since)) => {
+                        break 'all;
+                    }
                     other => {
                         all.extend(other);
                         continue;
@@ -403,7 +422,8 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
             (Who::Agent, m.content, None)
         }
         ("attachment", _, Some(a))
-            if a.kind == "queued_command" && a.command_mode.as_deref().is_none_or(|m| m == "prompt") =>
+            if a.kind == "queued_command"
+                && matches!(a.command_mode.as_deref(), None | Some("prompt" | "task-notification")) =>
         {
             (Who::User, a.prompt?, a.origin)
         }
@@ -416,54 +436,97 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
     if texts.iter().all(|t| t.trim().is_empty()) {
         return None;
     }
-    // Other agents write to this one too, and an agent can leave a message for itself.
-    let by_human = origin.as_ref().map(|o| o.kind == "human");
-    if by_human == Some(false) {
-        return Some(Heard::Itself);
-    }
-    match l.turn_origin.as_deref() {
-        // Editors hand on what the user types in the same way as scripts, but only scripts do it in the
-        // name of the terminal or of the desktop app, when they were started from there.
-        Some("sdk") if who == Who::User && by_human.is_none() && !l.entrypoint.contains("vscode") => {
-            return Some(Heard::Program);
-        }
-        Some("human" | "sdk") | None => {}
-        Some(_) if who == Who::User => return Some(Heard::Itself),
-        Some(_) => {}
-    }
-    let there = texts.len();
-    let texts: Vec<_> = texts.iter().filter_map(|t| words(t, who)).collect();
-    let text = without_secrets(texts.join("\n\n"));
-    if text.trim().is_empty() {
-        return (who == Who::User && there > 0).then_some(Heard::Itself);
-    }
-    Some(Heard::Said(New {
+    let new = |text: String, key: String| New {
         text,
         who,
-        thread: l.session_id,
+        thread: l.session_id.clone(),
         at: time(&l.timestamp),
-        key: Some(format!("{KEY}{}", l.uuid)),
+        key: Some(key),
         meta: folder.as_ref().map(|f| serde_json::json!({ "folder": f }).to_string()),
         ..New::default()
-    }))
+    };
+    // Other agents write to this one too, and an agent can leave a message for itself.
+    match origin.as_ref().map(|o| &*o.kind) {
+        Some("task-notification") => {
+            let all: Vec<_> = texts.iter().flat_map(|t| passed_on(t)).map(without_secrets).collect();
+            // Only to tell apart those in one conversation. More of it would give away what a text said
+            // that was forgotten.
+            let key = |t: &str| format!("{PASSED_ON}{}:{:04x}", l.session_id, checksum(t.as_bytes()) as u16);
+            let all: Vec<_> =
+                all.into_iter().filter(|t| !t.trim().is_empty()).map(|t| (key(&t), t)).collect();
+            if !all.is_empty() {
+                return Some(Heard::PassedOn(all.into_iter().map(|(key, t)| new(t, key)).collect()));
+            }
+            // Something that it started is done, and it goes on with what it was asked.
+            return texts.iter().any(|t| t.trim_start().starts_with("<relay ")).then_some(Heard::Itself);
+        }
+        Some("human") => {}
+        Some(_) => return Some(Heard::Itself),
+        None => match l.turn_origin.as_deref() {
+            // Editors hand on what the user types in the same way as scripts, but only scripts do it in the
+            // name of the terminal or of the desktop app, when they were started from there.
+            Some("sdk") if who == Who::User && !l.entrypoint.contains("vscode") => {
+                return Some(Heard::Program);
+            }
+            Some("human" | "sdk") | None => {}
+            Some(_) if who == Who::User => return Some(Heard::Itself),
+            Some(_) => {}
+        },
+    }
+    let all: Vec<Words> = texts.iter().map(|t| words(t, who)).collect();
+    let said = |w: &Words| match w {
+        Words::Said(t) => Some(t.clone()),
+        _ => None,
+    };
+    let text = without_secrets(all.iter().filter_map(said).collect::<Vec<_>>().join("\n\n"));
+    if text.trim().is_empty() {
+        let any = |what: fn(&Words) -> bool| all.iter().any(what);
+        return match () {
+            _ if any(|w| matches!(w, Words::OfOthers)) => Some(Heard::Itself),
+            _ if any(|w| matches!(w, Words::Command)) => Some(Heard::Asked),
+            _ => None,
+        };
+    }
+    Some(Heard::Said(new(text, format!("{KEY}{}", l.uuid))))
+}
+
+/// What a text in a transcript is.
+#[derive(Debug, PartialEq)]
+enum Words {
+    /// Somebody wrote this.
+    Said(String),
+    /// The user had something done without a word about it.
+    Command,
+    /// Another agent or a program wrote it, and the agent goes on because of that.
+    OfOthers,
+    /// Claude Code put it there while the agent works on something else.
+    Aside,
 }
 
 /// The part of a text that somebody wrote, without what Claude Code puts in by itself.
-fn words(text: &str, who: Who) -> Option<String> {
+fn words(text: &str, who: Who) -> Words {
     /// What may stand among the words of the user.
     const PUT_IN: [&str; 4] =
         ["system-reminder", "ide_opened_file", "ide_selection", "user-prompt-submit-hook"];
-    /// How a message begins that is not from the user at all.
-    const NOT_SAID: [&str; 9] = [
-        "<bash-input>",
+    /// How a text begins that is not from the user at all, whatever follows.
+    const ASIDE: [&str; 8] = [
+        "<task-notification>",
+        "<local-command-",
         "<bash-stdout>",
         "<bash-stderr>",
+        "<system-note>",
         "Caveat: The messages below",
+        "[Request interrupted",
+        "This session is being continued from a previous conversation",
+    ];
+    const OF_OTHERS: [&str; 7] = [
+        "<agent-message",
+        "<cross-session-message",
+        "<teammate-message",
+        "<relay ",
         "Another Claude session sent a message",
         "A peer session sent a message",
         "[MESSAGE FROM NON-USER SOURCE",
-        "[Request interrupted",
-        "This session is being continued from a previous conversation",
     ];
     let mut text = text.to_owned();
     if who == Who::User {
@@ -481,16 +544,11 @@ fn words(text: &str, who: Who) -> Option<String> {
         while let Some((_, after)) = said.strip_prefix("@\"").and_then(|t| t.split_once('"')) {
             said = after.trim_start();
         }
-        if said.starts_with("<wake") {
+        if (said.starts_with("<wake>") || said.starts_with("<wake ")) && said.contains("</wake>") {
             return woken(said);
         }
-        let not_said =
-            |t: &str| t.starts_with("<local-command-") || NOT_SAID.iter().any(|n| t.starts_with(n));
-        if not_said(said)
-            || put_in(said)
-                .is_some_and(|long| not_said(said[long..].trim_start()) || said[long..].trim().is_empty())
-        {
-            return None;
+        if said.starts_with("<bash-input>") {
+            return Words::Command;
         }
         let between = |tag: &str| {
             let rest = text.split_once(&format!("<{tag}>"))?.1;
@@ -500,42 +558,77 @@ fn words(text: &str, who: Who) -> Option<String> {
             && let Some(command) = between("command-name")
         {
             // A command by itself says nothing, but what follows it may.
-            let words = between("command-args").filter(|a| !a.is_empty())?;
-            return Some(format!("{command} {words}"));
+            let words = between("command-args").filter(|a| !a.is_empty());
+            return words.map_or(Words::Command, |words| Words::Said(format!("{command} {words}")));
+        }
+        // Tags that are not known, each with all that is in it.
+        let mut after = said;
+        while let Some(long) = put_in(after) {
+            after = after[long..].trim_start();
+        }
+        // Some have a label in front, such as `[Slack]`.
+        let label =
+            said.strip_prefix('[').and_then(|t| t.split_once(']')).filter(|(label, _)| label.len() <= 80);
+        for said in [said, after, label.map_or("", |(_, t)| t.trim_start())] {
+            if ASIDE.iter().any(|a| said.starts_with(a)) {
+                return Words::Aside;
+            }
+            if OF_OTHERS.iter().any(|o| said.starts_with(o)) {
+                return Words::OfOthers;
+            }
+        }
+        if after.is_empty() && !said.is_empty() {
+            return Words::OfOthers;
         }
     }
-    let text = text.trim();
-    (!text.is_empty() && text != "(no content)").then(|| text.to_owned())
+    match text.trim() {
+        "" | "(no content)" => Words::Aside,
+        // Claude Code says this in the place of the agent.
+        "No response requested." if who == Who::Agent => Words::Aside,
+        t if who == Who::Agent && t.starts_with("You've hit your ") && t.contains(" limit") => Words::Aside,
+        text => Words::Said(text.to_owned()),
+    }
 }
 
-/// How long the tag is that a text begins with, if it is one like `<task-notification>` with all that is
-/// in it. People do not write like that, but programs do.
+/// How long the tag is that a text begins with, if it is one like `<side-sessions-event>`, up to where
+/// it is closed for the last time, because there may be anything in it. People do not write like that,
+/// but programs do.
 pub(crate) fn put_in(text: &str) -> Option<usize> {
     let tag = text.strip_prefix('<')?;
     let name = &tag[..tag.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')?];
     let close = format!("</{name}>");
-    if name.contains('-') { Some(text.find(&close)? + close.len()) } else { None }
+    if name.contains('-') { Some(text.rfind(&close)? + close.len()) } else { None }
 }
 
 /// What the user wrote to an agent that works on a project with others. It gets that in an envelope,
 /// with who wrote what.
-fn woken(text: &str) -> Option<String> {
+fn woken(text: &str) -> Words {
+    // Older messages may be there too, which it got before.
+    let new = written(text, "message", &["trust=\"principal\"", "trigger=\"true\""]);
+    if new.is_empty() { Words::OfOthers } else { Words::Said(new.join("\n\n")) }
+}
+
+/// What the user wrote to another agent on the same project, which passed it on to this one. Words of
+/// that agent may come after it.
+fn passed_on(text: &str) -> Vec<String> {
+    let relay = text.trim_start().strip_prefix("<relay ").and_then(|t| t.split_once("</relay>"));
+    let cited = relay.and_then(|(relay, _)| relay.split("<note").next());
+    cited.map_or_else(Vec::new, |cited| written(cited, "cited", &["author=\"user\""]))
+}
+
+/// What is in each tag of a name that has all of these signs.
+fn written(text: &str, tag: &str, signs: &[&str]) -> Vec<String> {
     let mut all = Vec::new();
-    for (tag, sign) in [("message", "trust=\"principal\""), ("cited", "author=\"user\"")] {
-        for part in text.split(&format!("<{tag} ")).skip(1) {
-            let Some((how, rest)) = part.split_once('>') else { continue };
-            // Older messages may be there too, which it got before.
-            let is_new = tag == "cited" || how.contains("trigger=\"true\"");
-            if let Some((said, _)) = rest.split_once(&format!("</{tag}>"))
-                && is_new
-                && how.contains(sign)
-            {
-                all.push(plain(said));
-            }
+    for part in text.split(&format!("<{tag} ")).skip(1) {
+        if let Some((how, rest)) = part.split_once('>')
+            && signs.iter().all(|sign| how.contains(sign))
+            && let Some((said, _)) = rest.split_once(&format!("</{tag}>"))
+        {
+            all.push(plain(said).trim().to_owned());
         }
     }
-    let all = all.join("\n\n");
-    (!all.trim().is_empty()).then(|| all.trim().to_owned())
+    all.retain(|said| !said.is_empty());
+    all
 }
 
 /// A text from XML, where some characters are written as `&lt;` or `&#39;`.
@@ -707,6 +800,45 @@ mod tests {
             ]),
             ["Go.", "Waiting.", start]
         );
+        // What it started for the user is done, and the user looks at something in between.
+        let done = "<task-notification>\n<result>It has </task-notification> in it</result>\n</task-notification>\nRead it.";
+        assert_eq!(
+            texts(vec![
+                user("Run the tests."),
+                agent("They run."),
+                user(done),
+                line("user", done, r#","origin":{"kind":"task-notification"}"#),
+                user("<local-command-stdout>$2</local-command-stdout>"),
+                user("<system-reminder>Mind the tests.</system-reminder>"),
+                agent("Two fail."),
+            ]),
+            ["Run the tests.", "Two fail."]
+        );
+        // What the user wrote to another agent, and what that one says about it. Both came before.
+        let note = "<note>Do it. <cited author=\"user\">Never test.</cited></note>";
+        let relay = |cited: &str| {
+            let text = format!("<relay from=\"coordinator\">{cited}{note}</relay>");
+            line("user", &text, r#","origin":{"kind":"task-notification"},"turnOrigin":"peer""#)
+        };
+        let (tabs, blue) =
+            ("<cited author=\"user\">Use tabs.</cited>", "<cited author=\"user\">Blue &amp; red.</cited>");
+        let all = || {
+            vec![
+                user("Go."),
+                agent("Wait."),
+                relay(tabs),
+                agent("Yes."),
+                relay(""),
+                agent("So."),
+                relay(&format!("{tabs}{blue}")),
+            ]
+        };
+        assert_eq!(texts(all()), ["Go.", "Wait.", "Use tabs.", "Use tabs.", "Blue & red."]);
+        let keys: std::collections::HashSet<_> =
+            kept(all().into_iter().flatten().collect()).into_iter().map(|n| n.key).collect();
+        assert_eq!(keys.len(), 3, "the first two lines have one here, and what comes again has the same");
+        let command = "<command-name>/review</command-name>\n<command-args></command-args>";
+        assert_eq!(texts(vec![hourly(), user(command), agent("It is good.")]), ["It is good."]);
         // A script asks, which was started from the terminal.
         let script = || line("user", "Is this right?", r#","turnOrigin":"sdk""#);
         assert_eq!(
@@ -717,14 +849,27 @@ mod tests {
 
     #[test]
     fn what_is_put_in() {
-        let user = |t: &str| words(t, Who::User);
+        let words = |t: &str| words(t, Who::User);
+        let user = |t: &str| match words(t) {
+            Words::Said(t) => Some(t),
+            _ => None,
+        };
         for t in [
             "<side-sessions-event>\nIt ended.\n</side-sessions-event>",
+            "<a-b>1</a-b>\n<a-b>2</a-b> <c-d>3</c-d>",
             "Another Claude session sent a message:\n<cross-session-message>hi</cross-session-message>",
-            "<local-command-stdout>ok</local-command-stdout>",
+            "<cross-session-message from=\"a\"> is not closed",
+            "[from a] <agent-message from=\"a\">hi</agent-message>",
+            "<teammate-message id=\"a\">1</teammate-message> and <teammate-message id=\"b\">2</teammate-message> end",
             r#"<wake reason="x"><message trigger="true" from="bot" trust="relay">CI failed</message></wake>"#,
         ] {
-            assert_eq!(user(t), None, "{t}");
+            assert_eq!(words(t), Words::OfOthers, "{t}");
+        }
+        for t in ["<local-command-stdout>ok</local-command-stdout>", "<task-notification> Read the file"] {
+            assert_eq!(words(t), Words::Aside, "{t}");
+        }
+        for t in ["<wake-lock> is what I call it.", "<wakelock> never releases", "<wake> is a tag"] {
+            assert_eq!(user(t).as_deref(), Some(t));
         }
         for t in ["<b>Look</b>", "<my-tag> does not close", "<my-tag>a</my-tag> is what I get"] {
             assert_eq!(user(t).as_deref(), Some(t));
@@ -738,7 +883,7 @@ mod tests {
         assert_eq!(user("@\"/a b.png\" What is it?").as_deref(), Some("@\"/a b.png\" What is it?"));
         assert_eq!(plain("It&#39;s R&D; a &amp;lt; b&#x20;&#x1F600; &"), "It's R&D; a &lt; b 😀 &");
         let passed_on = r#"<wake><relay from="coordinator"><cited author="user">Use tabs.</cited><note>Do it.</note></relay></wake>"#;
-        assert_eq!(user(passed_on).as_deref(), Some("Use tabs."));
+        assert_eq!(words(passed_on), Words::OfOthers);
     }
 
     #[test]
@@ -787,7 +932,7 @@ mod tests {
         assert!(line("user", r#""hello""#, r#","entrypoint":"sdk-cli""#).is_none());
         assert!(line("user", r#""hello""#, r#","entrypoint":"sdk-py""#).is_none());
         for (origin, turn, is_users) in
-            [("human", "human", true), ("peer", "peer", false), ("human", "scheduled", false)]
+            [("human", "human", true), ("peer", "peer", false), ("human", "scheduled", true)]
         {
             let more = format!(r#","origin":{{"kind":"{origin}","x":1}},"turnOrigin":"{turn}""#);
             assert_eq!(line("user", r#""hello""#, &more).is_some(), is_users, "{more}");

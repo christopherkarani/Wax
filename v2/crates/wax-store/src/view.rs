@@ -6,7 +6,7 @@ use crate::{
 };
 use rusqlite::{Connection, Transaction};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     path::Path,
     sync::Arc,
@@ -55,6 +55,8 @@ impl View {
 pub(crate) struct Reader {
     pub db: Connection,
     known: Known,
+    /// Which conversation is on a shelf. That never changes.
+    pub talks: HashMap<u32, Option<u64>>,
 }
 
 /// What is known of the store. Asking again only costs something when something changed.
@@ -73,7 +75,7 @@ struct Known {
 
 impl Reader {
     pub fn new(db: Connection) -> Self {
-        Self { db, known: Known::default() }
+        Self { db, known: Known::default(), talks: HashMap::new() }
     }
 }
 

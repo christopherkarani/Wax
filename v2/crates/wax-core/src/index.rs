@@ -88,7 +88,7 @@ pub struct Filter<'a> {
     pub until: Option<i64>,
 }
 
-fn bit(words: &[u64], i: usize) -> bool {
+pub(crate) fn bit(words: &[u64], i: usize) -> bool {
     words.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
 }
 
@@ -109,9 +109,13 @@ impl Part<'_> {
     }
     /// Whether a passage may be found.
     pub(crate) fn may_find(&self, f: &Filter, i: usize) -> bool {
-        bit(&[self.open(f, i / BLOCK)], i % BLOCK)
+        let at = self.segment.times()[i];
+        !self.gone.contains(i)
+            && f.shelves.is_none_or(|s| bit(s, self.segment.shelves()[i] as usize))
+            && f.since.is_none_or(|a| at >= a)
+            && f.until.is_none_or(|b| at < b)
     }
-    /// Which passages of a block may be found, one bit each.
+    /// The same for a whole block, one bit each.
     fn open(&self, f: &Filter, block: usize) -> u64 {
         let first = block * BLOCK;
         let n = (self.segment.len() - first).min(BLOCK);
@@ -293,6 +297,21 @@ pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results 
 
 /// Like [`search`], but with every passage that fits, so that one entry can be there many times.
 pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results {
+    let (places, more) = worth_comparing(parts, q, f, limits);
+    let near = compare(parts, q, &places, limits.threads);
+    let one = |(&at, near): (&Place, &[u16])| {
+        let (part, passage) = ((at >> 32) as u32, at as u32);
+        let score = q.score(near.iter().map(|&d| d as u32));
+        let entry = parts[part as usize].segment.entries()[passage as usize];
+        Found { entry, part, passage, score }
+    };
+    let mut found: Vec<Found> = places.iter().zip(near.chunks_exact(q.probes.len())).map(one).collect();
+    found.sort_unstable_by(best_first);
+    Results { found, more }
+}
+
+/// The passages that fit best at a first look, in the order of the log, and whether there may be more.
+fn worth_comparing(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> (Vec<Place>, bool) {
     let total: usize = parts.iter().map(|p| p.segment.len()).sum();
     // "Everything" is a fair thing to ask for, but not a size to set memory aside for.
     let (by_words_most, by_meaning_most) = (limits.by_words.min(total), limits.by_meaning.min(total));
@@ -311,17 +330,7 @@ pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Result
     places.extend(words);
     places.sort_unstable();
     places.dedup();
-
-    let near = compare(parts, q, &places, limits.threads);
-    let one = |(&at, near): (&Place, &[u16])| {
-        let (part, passage) = ((at >> 32) as u32, at as u32);
-        let score = q.score(near.iter().map(|&d| d as u32));
-        let entry = parts[part as usize].segment.entries()[passage as usize];
-        Found { entry, part, passage, score }
-    };
-    let mut found: Vec<Found> = places.iter().zip(near.chunks_exact(q.probes.len())).map(one).collect();
-    found.sort_unstable_by(best_first);
-    Results { found, more }
+    (places, more)
 }
 
 /// For each of these passages, how far each probe is from the word nearest to it.

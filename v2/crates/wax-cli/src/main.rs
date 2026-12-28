@@ -415,7 +415,12 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
     if !saves && !folder.exists() {
         return Err(format!("there is no store in {} yet", folder.display()).into());
     }
-    let wax = Wax::open(&folder, Reader::bundled())?;
+    let wax = Wax::open(&folder, Reader::bundled()).inspect_err(|e| {
+        // A program reads the output.
+        if let What::Call { .. } = command.what {
+            let _ = writeln!(out, "{}", wax::json::failure(e));
+        }
+    })?;
     match command.what {
         What::Remember { text, space, who } => {
             let text = match text {
