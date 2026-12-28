@@ -6,6 +6,9 @@ image=$1
 shift
 tools=$ANDROID_HOME/cmdline-tools/latest/bin
 PATH=$ANDROID_HOME/platform-tools:$PATH
+# Otherwise the two tools below may look for it in different places.
+export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
+mkdir -p "$ANDROID_AVD_HOME"
 
 (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
 echo no | "$tools/avdmanager" create avd --force --name wax --package "$image" > /dev/null
@@ -14,8 +17,14 @@ echo no | "$tools/avdmanager" create avd --force --name wax --package "$image" >
 emulator=$!
 trap 'adb emu kill > /dev/null || true; wait $emulator || true' EXIT
 
-timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' ||
-  { cat "${TMPDIR:-/tmp}/emulator.txt"; exit 1; }
+for i in $(seq 300); do
+  if [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; then break; fi
+  if [ "$i" = 300 ] || ! kill -0 $emulator; then
+    cat "${TMPDIR:-/tmp}/emulator.txt"
+    exit 1
+  fi
+  sleep 1
+done
 adb shell settings put global window_animation_scale 0
 for command in "$@"; do
   "$command" || { adb logcat -d -t 200 '*:W'; exit 1; }
