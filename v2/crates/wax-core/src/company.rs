@@ -3,7 +3,8 @@
 //! once, and the question for an answer is in another message.
 
 use crate::index::{
-    Asked, Filter, Found, Limits, Part, Place, Results, best_first, bit, compare, passages, place,
+    Asked, Filter, Found, Limits, Part, Place, Results, best_first, bit, compare, place, ranked,
+    worth_comparing,
 };
 
 /// How many messages count on each side.
@@ -31,7 +32,9 @@ pub fn in_company<E>(
     limits: Limits,
     talk: impl FnMut(u32) -> Result<Option<u64>, E>,
 ) -> Result<Results, E> {
-    let mut all = passages(parts, q, f, limits);
+    let (first, more) = worth_comparing(parts, q, f, limits);
+    let first_far = compare(parts, q, &first, limits.threads);
+    let mut all = Results { found: ranked(parts, q, &first, &first_far), more };
     let mut near = Near { parts, filter: f, talk, steps: Vec::new() };
     // What is around each passage that is found.
     let mut around = Vec::new();
@@ -39,31 +42,33 @@ pub fn in_company<E>(
         around.push(near.around(at(f), None)?);
     }
     let mut compared = Marks::new(parts);
-    let mut places: Vec<Place> = Vec::new();
-    for f in &all.found {
-        compared.add(at(f));
-        places.push(at(f));
-    }
+    first.iter().for_each(|&at| _ = compared.add(at));
+    let mut others: Vec<Place> = Vec::new();
     for &(other, _) in around.iter().flatten() {
         if compared.add(other) {
             let (part, passage) = ((other >> 32) as u32, other as u32);
             all.found.push(Found { entry: near.entry(other), part, passage, score: 0.0 });
-            places.push(other);
+            others.push(other);
         }
     }
     for f in &all.found[around.len()..] {
         around.push(near.around(at(f), Some(&compared))?);
     }
-    places.sort_unstable();
+    others.sort_unstable();
 
     let n = q.probes.len();
-    let far = compare(parts, q, &places, limits.threads);
-    let fits: Vec<f32> =
-        far.iter().zip(q.probes.iter().cycle()).map(|(&d, p)| p.similarity(d as u32)).collect();
+    let similar = |far: Vec<u16>| -> Vec<f32> {
+        far.iter().zip(q.probes.iter().cycle()).map(|(&d, p)| p.similarity(d as u32)).collect()
+    };
+    let others_fit = similar(compare(parts, q, &others, limits.threads));
+    let first_fit = similar(first_far);
     // How close a passage comes to each piece of the question.
-    let fits = |at: Place| {
-        let i = places.binary_search(&at).expect("all of them were compared");
-        &fits[i * n..][..n]
+    let fits = |at: Place| match first.binary_search(&at) {
+        Ok(i) => &first_fit[i * n..][..n],
+        Err(_) => {
+            let i = others.binary_search(&at).expect("all of them were compared");
+            &others_fit[i * n..][..n]
+        }
     };
     let weights: f32 = q.weights.iter().sum();
     let mut more = vec![0f32; n];

@@ -12,8 +12,8 @@ use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
     sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
 };
 
@@ -301,6 +301,11 @@ pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results 
 pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results {
     let (places, more) = worth_comparing(parts, q, f, limits);
     let near = compare(parts, q, &places, limits.threads);
+    Results { found: ranked(parts, q, &places, &near), more }
+}
+
+/// The best first, given how far each probe is from each of these passages.
+pub(crate) fn ranked(parts: &[Part], q: &Asked, places: &[Place], near: &[u16]) -> Vec<Found> {
     let one = |(&at, near): (&Place, &[u16])| {
         let (part, passage) = ((at >> 32) as u32, at as u32);
         let score = q.score(near.iter().map(|&d| d as u32));
@@ -309,27 +314,54 @@ pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Result
     };
     let mut found: Vec<Found> = places.iter().zip(near.chunks_exact(q.probes.len())).map(one).collect();
     found.sort_unstable_by(best_first);
-    Results { found, more }
+    found
 }
 
 /// The passages that fit best at a first look, in the order of the log, and whether there may be more.
-fn worth_comparing(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> (Vec<Place>, bool) {
+pub(crate) fn worth_comparing(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> (Vec<Place>, bool) {
     let total: usize = parts.iter().map(|p| p.segment.len()).sum();
     // "Everything" is a fair thing to ask for, but not a size to set memory aside for.
-    let (by_words_most, by_meaning_most) = (limits.by_words.min(total), limits.by_meaning.min(total));
-    let threads = if total < WORTH_THREADS { 1 } else { limits.threads.max(1) };
-    let (mut places, words) = std::thread::scope(|s| {
-        let words = || by_words(parts, q, f, by_words_most);
-        let meaning = |threads| by_meaning(parts, &q.whole, f, by_meaning_most, threads);
-        if threads == 1 {
-            return (meaning(1), words());
+    let (by_words, by_meaning) = (limits.by_words.min(total), limits.by_meaning.min(total));
+    let open: Vec<Open> = parts.iter().map(|&part| Open::new(part, f)).collect();
+    let (words, meaning) = (ByWords::new(q, by_words), ByMeaning::new(&q.whole, by_meaning));
+    // The newest part first, because what is asked about is often recent.
+    let mut jobs: Vec<(usize, Option<usize>)> = Vec::new();
+    if by_words > 0 {
+        jobs.extend((0..parts.len()).rev().map(|part| (part, None)));
+    }
+    if by_meaning > 0 {
+        let in_part = |part: usize| (0..parts[part].segment.len()).step_by(JOB).map(move |i| (part, Some(i)));
+        jobs.extend((0..parts.len()).flat_map(in_part));
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let (mut by_words, mut by_meaning) = (words.start(), meaning.start());
+        while let Some(&(part, job)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match job {
+                None => by_words.look(part, &open[part]),
+                Some(from) => by_meaning.look(part, &open[part], from),
+            }
         }
-        let words = s.spawn(words);
-        (meaning(threads - 1), words.join().expect("the word search does not panic"))
+        (by_words.best.heap.into_vec(), by_meaning.best)
+    };
+    let threads = if total < WORTH_THREADS { 1 } else { limits.threads.clamp(1, jobs.len().max(1)) };
+    let (mut by_words_best, mut by_meaning_best) = std::thread::scope(|s| {
+        let others: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
+        let mut all = work();
+        for other in others {
+            let (words, meaning) = other.join().expect("a search does not panic");
+            all.0.extend(words);
+            all.1.extend(meaning);
+        }
+        all
     });
+    // Those that came out on top on one thread, or on several together.
+    keep_first(&mut by_words_best, by_words);
+    keep_first(&mut by_meaning_best, by_meaning);
     // Everything that may be found has some meaning, so if there is room left, this was all.
-    let more = places.len() == by_meaning_most && by_meaning_most < total;
-    places.extend(words);
+    let more = by_meaning_best.len() == by_meaning && by_meaning < total;
+    let mut places: Vec<Place> = by_words_best.into_iter().map(|x| x.0.1).collect();
+    places.extend(by_meaning_best.into_iter().map(|x| x.1.0));
     places.sort_unstable();
     places.dedup();
     (places, more)
@@ -383,6 +415,22 @@ pub(crate) fn ln(x: f64) -> f64 {
     power as f64 * std::f64::consts::LN_2 + 2.0 * sum
 }
 
+/// Which passages of a part may be found, one bit each. Worked out only once somebody needs it.
+struct Open<'a> {
+    part: Part<'a>,
+    filter: &'a Filter<'a>,
+    bits: OnceLock<Vec<u64>>,
+}
+impl<'a> Open<'a> {
+    fn new(part: Part<'a>, filter: &'a Filter<'a>) -> Self {
+        Self { part, filter, bits: OnceLock::new() }
+    }
+    fn bits(&self) -> &[u64] {
+        let blocks = self.part.segment.len().div_ceil(BLOCK);
+        self.bits.get_or_init(|| (0..blocks).map(|b| self.part.open(self.filter, b)).collect())
+    }
+}
+
 /// Keeps the `k` largest.
 struct Best<T: Ord> {
     k: usize,
@@ -408,125 +456,196 @@ impl<T: Ord + Copy> Best<T> {
 
 /// The passages that share the most telling words with the question, by BM25. This is exact: a
 /// block is skipped only when nothing in it can be good enough.
-fn by_words(parts: &[Part], q: &Asked, f: &Filter, k: usize) -> Vec<Place> {
-    if k == 0 {
-        return Vec::new();
-    }
-    let mut terms: Vec<(u16, u32)> =
-        q.pieces.iter().zip(&q.weights).map(|(&t, w)| (t, (w * 16.0) as u32 + 1)).collect();
-    terms.sort_unstable();
-    terms.dedup_by(|a, b| {
-        a.0 == b.0 && {
-            b.1 += a.1;
-            true
-        }
-    });
+struct ByWords {
+    /// The pieces of the question, and what each counts.
+    terms: Vec<(u16, u32)>,
+    k: usize,
+    /// Some thread has found enough that are at least this good.
+    bar: AtomicU32,
+}
 
-    let mut best: Best<(u32, Place)> = Best::new(k);
-    let mut most: Vec<u32> = Vec::new();
-    let mut order: Vec<Vec<u32>> = vec![Vec::new(); 257];
-    // The newest part first, because what is asked about is often recent.
-    for (part, p) in parts.iter().enumerate().rev() {
-        let lists: Vec<_> = terms.iter().map(|&(t, w)| (p.segment.postings(t), w)).collect();
-        most.clear();
-        most.resize(p.segment.len().div_ceil(BLOCK), 0);
-        for (list, w) in &lists {
-            for (block, impact) in list.blocks() {
-                if let Some(m) = most.get_mut(block as usize) {
-                    *m = m.saturating_add(w * impact);
+impl ByWords {
+    fn new(q: &Asked, k: usize) -> Self {
+        let mut terms: Vec<(u16, u32)> =
+            q.pieces.iter().zip(&q.weights).map(|(&t, w)| (t, (w * 16.0) as u32 + 1)).collect();
+        terms.sort_unstable();
+        terms.dedup_by(|a, b| {
+            a.0 == b.0 && {
+                b.1 += a.1;
+                true
+            }
+        });
+        // The most telling ones first, because after these it is often clear that the others cannot
+        // make up for what is missing.
+        terms.sort_unstable_by_key(|t| Reverse(t.1));
+        Self { terms, k, bar: AtomicU32::new(0) }
+    }
+
+    fn start(&self) -> LookByWords<'_> {
+        LookByWords {
+            all: self,
+            best: Best::new(self.k),
+            most: Vec::new(),
+            at: Vec::new(),
+            order: vec![Vec::new(); 257],
+        }
+    }
+}
+
+struct LookByWords<'a> {
+    all: &'a ByWords,
+    best: Best<(u32, Place)>,
+    /// The most that a passage of each block can get.
+    most: Vec<u32>,
+    /// Where in the list of each term each block is, plus one. Zero if it is not in there.
+    at: Vec<u32>,
+    order: Vec<Vec<u32>>,
+}
+
+impl LookByWords<'_> {
+    fn look(&mut self, part: usize, open: &Open) {
+        let open_bits = open.bits();
+        if open_bits.iter().all(|&b| b == 0) {
+            return;
+        }
+        let blocks = open_bits.len();
+        let segment = open.part.segment;
+        let lists: Vec<_> = self.all.terms.iter().map(|&(t, w)| (segment.postings(t), w)).collect();
+        self.most.clear();
+        self.most.resize(blocks, 0);
+        self.at.clear();
+        self.at.resize(blocks * lists.len(), 0);
+        for (n, (list, w)) in lists.iter().enumerate() {
+            for (i, (block, impact)) in list.blocks().enumerate() {
+                // Anything else is damage.
+                if let Some(most) = self.most.get_mut(block as usize) {
+                    *most = most.saturating_add(w * impact);
+                    self.at[block as usize * lists.len() + n] = i as u32 + 1;
                 }
             }
         }
         // Most promising blocks first, sorted only roughly, because that is quicker.
-        let step = most.iter().max().map_or(0, |m| m / 256) + 1;
-        order.iter_mut().for_each(Vec::clear);
-        for (b, &m) in most.iter().enumerate() {
-            if m > 0 {
-                order[(m / step) as usize].push(b as u32);
+        let step = self.most.iter().max().map_or(0, |m| m / 256) + 1;
+        self.order.iter_mut().for_each(Vec::clear);
+        for (b, (&most, &open)) in self.most.iter().zip(open_bits).enumerate() {
+            if most > 0 && open != 0 {
+                self.order[(most / step) as usize].push(b as u32);
             }
         }
-        'part: for (level, blocks) in order.iter().enumerate().rev() {
+        for (level, blocks) in self.order.iter().enumerate().rev() {
             for &b in blocks {
-                if let Some((bar, _)) = best.bar() {
-                    if (level as u32 + 1).saturating_mul(step) <= bar {
-                        break 'part;
-                    }
-                    if most[b as usize] < bar {
-                        continue;
-                    }
+                // What another thread has found counts as well. A passage that is just as good may
+                // still be in the end result, because of two that are equal the newer one wins.
+                let bar = self.all.bar.load(Ordering::Relaxed);
+                if (level as u32 + 1).saturating_mul(step) <= bar {
+                    return;
+                }
+                let mut left = self.most[b as usize];
+                if left < bar {
+                    continue;
                 }
                 let mut score = [0u32; BLOCK];
-                for (list, w) in &lists {
-                    for &[i, impact] in list.in_block(b) {
+                let at = &self.at[b as usize * lists.len()..][..lists.len()];
+                let mut hopeless = false;
+                for ((list, w), &at) in lists.iter().zip(at) {
+                    let Some(at) = at.checked_sub(1) else { continue };
+                    let (most, posts) = list.at(at as usize);
+                    for &[i, impact] in posts {
                         let s = &mut score[i as usize % BLOCK];
                         *s = s.saturating_add(w * impact as u32);
                     }
+                    left -= w * most;
+                    // The best of them, if it had the most of all that is left.
+                    if left < bar && score.iter().fold(0, |a, &b| a.max(b)) + left < bar {
+                        hopeless = true;
+                        break;
+                    }
                 }
-                let mut open = p.open(f, b as usize);
+                if hopeless {
+                    continue;
+                }
+                let mut open = open_bits[b as usize];
                 while open != 0 {
                     let i = open.trailing_zeros() as usize;
                     open &= open - 1;
-                    if score[i] > 0 {
-                        best.offer((score[i], place(part, b as usize * BLOCK + i)));
+                    if score[i] > 0 && score[i] >= bar {
+                        self.best.offer((score[i], place(part, b as usize * BLOCK + i)));
                     }
+                }
+                if let Some((bar, _)) = self.best.bar() {
+                    self.all.bar.fetch_max(bar, Ordering::Relaxed);
                 }
             }
         }
     }
-    best.heap.into_iter().map(|x| x.0.1).collect()
 }
 
 /// The passages whose meaning as a whole is closest to the question's. Every one is compared.
-fn by_meaning(parts: &[Part], whole: &Probe, f: &Filter, k: usize, threads: usize) -> Vec<Place> {
-    if k == 0 {
-        return Vec::new();
+struct ByMeaning<'a> {
+    whole: &'a Probe,
+    k: usize,
+}
+
+impl<'a> ByMeaning<'a> {
+    fn new(whole: &'a Probe, k: usize) -> Self {
+        Self { whole, k }
     }
-    let jobs: Vec<(usize, usize)> = parts
-        .iter()
-        .enumerate()
-        .flat_map(|(part, p)| (0..p.segment.len()).step_by(JOB).map(move |from| (part, from)))
-        .collect();
-    let next = AtomicUsize::new(0);
-    let found: Mutex<Vec<(u16, Reverse<Place>)>> = Mutex::new(Vec::new());
-    let work = || {
-        let mut far = vec![0u16; JOB];
-        let mut mine: Vec<(u16, Reverse<Place>)> = Vec::new();
-        while let Some(&(part, from)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let p = parts[part];
-            let codes: &[Code] = p.segment.vectors();
-            let codes = &codes[from..codes.len().min(from + JOB)];
-            let far = &mut far[..codes.len()];
-            code::distances(whole, codes, far);
-            // How many are at each distance says where to cut.
-            let mut at = [0u32; 15 * BITS + 1];
-            let open: Vec<u64> =
-                (0..far.len().div_ceil(BLOCK)).map(|b| p.open(f, from / BLOCK + b)).collect();
-            for (i, &d) in far.iter().enumerate() {
-                at[d as usize] += bit(&open, i) as u32;
+    fn start(&self) -> LookByMeaning<'_> {
+        LookByMeaning { all: self, best: Vec::new(), far: vec![0; JOB], few: Vec::new() }
+    }
+}
+
+struct LookByMeaning<'a> {
+    all: &'a ByMeaning<'a>,
+    best: Vec<(u16, Reverse<Place>)>,
+    far: Vec<u16>,
+    few: Vec<(u32, Code)>,
+}
+
+impl LookByMeaning<'_> {
+    /// Looks at one job's worth of passages of a part, starting with `from`.
+    fn look(&mut self, part: usize, open: &Open, from: usize) {
+        let k = self.all.k;
+        let codes = open.part.segment.vectors();
+        let codes = &codes[from..codes.len().min(from + JOB)];
+        let open = &open.bits()[from / BLOCK..][..codes.len().div_ceil(BLOCK)];
+        let n: usize = open.iter().map(|b| b.count_ones() as usize).sum();
+        if n * 8 < codes.len() {
+            // It is quicker to look only at those.
+            self.few.clear();
+            for (b, &open) in open.iter().enumerate() {
+                let mut open = open;
+                while open != 0 {
+                    let i = b * BLOCK + open.trailing_zeros() as usize;
+                    open &= open - 1;
+                    self.few.push((i as u32, codes[i]));
+                }
             }
-            let mut n = 0;
-            let cut = at
-                .iter()
-                .position(|&c| {
-                    n += c as usize;
-                    n >= k
-                })
-                .unwrap_or(at.len()) as u16;
-            let near = far.iter().enumerate().filter(|&(i, &d)| d <= cut && bit(&open, i));
-            mine.extend(near.map(|(i, &d)| (d, Reverse(place(part, from + i)))));
-            keep_first(&mut mine, k);
+            let one = |(i, code): &(u32, Code)| {
+                (self.all.whole.distance(code) as u16, Reverse(place(part, from + *i as usize)))
+            };
+            self.best.extend(self.few.iter().map(one));
+            return keep_first(&mut self.best, k);
         }
-        found.lock().unwrap().extend(mine);
-    };
-    std::thread::scope(|s| {
-        for _ in 1..threads.min(jobs.len()) {
-            s.spawn(work);
+        let far = &mut self.far[..codes.len()];
+        code::distances(self.all.whole, codes, far);
+        // How many are at each distance says where to cut.
+        let mut at = [0u32; 15 * BITS + 1];
+        for (i, &d) in far.iter().enumerate() {
+            at[d as usize] += bit(open, i) as u32;
         }
-        work();
-    });
-    let mut found = found.into_inner().unwrap();
-    keep_first(&mut found, k);
-    found.into_iter().map(|x| x.1.0).collect()
+        let mut n = 0;
+        let cut = at
+            .iter()
+            .position(|&c| {
+                n += c as usize;
+                n >= k
+            })
+            .unwrap_or(at.len()) as u16;
+        let near = far.iter().enumerate().filter(|&(i, &d)| d <= cut && bit(open, i));
+        self.best.extend(near.map(|(i, &d)| (d, Reverse(place(part, from + i)))));
+        keep_first(&mut self.best, k);
+    }
 }
 
 fn keep_first<T: Ord>(v: &mut Vec<T>, k: usize) {
@@ -578,7 +697,7 @@ mod tests {
             })
             .collect()
     }
-    fn segment(items: &[Item]) -> Segment {
+    fn bytes(items: &[Item]) -> Vec<u8> {
         let p: Vec<Passage> = items
             .iter()
             .map(|i| Passage {
@@ -593,7 +712,10 @@ mod tests {
                 codes: &i.codes,
             })
             .collect();
-        Segment::open(Arc::new(Aligned::new(&Segment::build(&p, 2000, 1)))).unwrap()
+        Segment::build(&p, 2000, 1)
+    }
+    fn segment(items: &[Item]) -> Segment {
+        Segment::open(Arc::new(Aligned::new(&bytes(items)))).unwrap()
     }
     fn question(r: &mut Rng) -> Question {
         let n = 1 + r.below(6) as usize;
@@ -671,7 +793,9 @@ mod tests {
             let all = items(&mut r, n);
             let dead: Vec<bool> = (0..n).map(|_| r.below(5) == 0).collect();
             let q = question(&mut r);
-            let shelves = [r.next(), r.next()];
+            // Many shelves, or only one or two of them.
+            let shelves =
+                if round % 2 == 0 { [r.next(), r.next()] } else { [1 << r.below(64), 1 << r.below(6)] };
             let f = Filter {
                 shelves: (round % 3 == 1).then_some(&shelves),
                 since: (round % 4 == 2).then_some(300),
@@ -700,11 +824,8 @@ mod tests {
                 let limits = Limits { by_words: k, by_meaning: k, threads: 1 + cuts };
                 let got = search(&parts, &q, &f, limits).found;
                 assert_eq!(got.iter().map(|f| (f.entry, f.score)).collect::<Vec<_>>(), want, "round {round}");
-                let near = |threads| {
-                    let mut p = by_meaning(&parts, &q.whole, &f, k, threads);
-                    p.sort_unstable();
-                    p
-                };
+                let near =
+                    |threads| worth_comparing(&parts, &q, &f, Limits { by_words: k, by_meaning: k, threads });
                 assert_eq!(near(1), near(3));
                 for h in &got {
                     let s = parts[h.part as usize].segment;
@@ -713,6 +834,25 @@ mod tests {
                     assert!((sum - h.score).abs() < 1e-6);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn damage_does_not_crash_a_search() {
+        let mut r = Rng::new(12);
+        let good = bytes(&items(&mut r, 300));
+        for _ in 0..3000 {
+            let mut bad = good.clone();
+            for _ in 0..1 + r.below(3) {
+                let at = r.below(bad.len() as u64) as usize;
+                bad[at] = r.next() as u8;
+            }
+            let Ok(segment) = Segment::open(Arc::new(Aligned::new(&bad))) else { continue };
+            let gone = Gone::default();
+            let parts = [Part { segment: &segment, gone: &gone }];
+            let q = Asked::new(&parts, &question(&mut r)).unwrap();
+            let limits = Limits { by_words: 40, by_meaning: 40, threads: 2 };
+            passages(&parts, &q, &Filter::default(), limits);
         }
     }
 

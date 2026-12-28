@@ -7,7 +7,7 @@ use rusqlite::{
 };
 use std::{
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     ops::Range,
     path::Path,
@@ -384,6 +384,82 @@ pub struct Moment {
 const ENTRY: &str = "SELECT log.seq, id, text, who, space, thread, at, saved, key, meta, kind, target, ended,
     until, ifnull(until <= unixepoch('subsec') * 1000, false)
   FROM log JOIN shelf USING (shelf)";
+
+/// A conversation: its space and its thread.
+type Talk = (String, String);
+
+/// The conversations that something was said in last, by going back through the log. `None` if that takes
+/// longer than looking at each conversation, such as when none of them is recent.
+fn latest_by_time(
+    c: &Connection,
+    look: &Shelves,
+    time: &Range<i64>,
+    most: usize,
+) -> Result<Option<Vec<Talk>>> {
+    let all: usize = if look.spaces.is_empty() {
+        c.prepare_cached("SELECT ifnull(max(shelf), 0) FROM shelf")?.query_row([], |r| r.get(0))?
+    } else {
+        let mut q = c.prepare_cached("SELECT count(*) FROM shelf WHERE space = ?")?;
+        let counts = look.spaces.iter().map(|s| q.query_row([s], |r| r.get::<_, usize>(0)));
+        counts.sum::<rusqlite::Result<_>>()?
+    };
+    let mut q = c.prepare_cached(&format!(
+        "SELECT shelf FROM log WHERE kind < 2 AND {CURRENT} AND at >= ? AND at < ? ORDER BY at DESC, seq DESC"
+    ))?;
+    let mut shelf = c.prepare_cached("SELECT space, thread, who FROM shelf WHERE shelf = ?")?;
+    let mut seen = HashSet::new();
+    let mut found: Vec<Talk> = Vec::new();
+    let mut rows = q.query([time.start, time.end])?;
+    for _ in 0..all.saturating_mul(4) {
+        if found.len() >= most {
+            return Ok(Some(found));
+        }
+        let Some(row) = rows.next()? else { return Ok(Some(found)) };
+        let on: i64 = row.get(0)?;
+        if seen.insert(on) {
+            let of = |r: &Row| Ok(((r.get(0)?, r.get(1)?), Who::from_number(r.get(2)?)));
+            let (talk, who): (Talk, Who) = shelf.query_row([on], of)?;
+            if look.fits(&talk.0, &talk.1, who) && !found.contains(&talk) {
+                found.push(talk);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The same, by looking at what was saved last in each conversation.
+fn latest_by_shelf(c: &Connection, look: &Shelves, time: &Range<i64>, most: usize) -> Result<Vec<Talk>> {
+    let mut last = c.prepare_cached(&format!(
+        "SELECT at, seq FROM log WHERE shelf = ?1 AND kind < 2 AND {CURRENT} AND at >= ?2 AND at < ?3
+         ORDER BY seq DESC LIMIT 1"
+    ))?;
+    let mut found: HashMap<Talk, (i64, i64)> = HashMap::new();
+    let mut add = |rows: &mut rusqlite::Rows| -> Result<()> {
+        while let Some(row) = rows.next()? {
+            let talk: Talk = (row.get(1)?, row.get(2)?);
+            if look.fits(&talk.0, &talk.1, Who::from_number(row.get(3)?)) {
+                let shelf: i64 = row.get(0)?;
+                let place = |r: &Row| Ok((r.get(0)?, r.get(1)?));
+                if let Some(last) = last.query_row(params![shelf, time.start, time.end], place).optional()? {
+                    let known = found.entry(talk).or_insert(last);
+                    *known = last.max(*known);
+                }
+            }
+        }
+        Ok(())
+    };
+    const ALL: &str = "SELECT shelf, space, thread, who FROM shelf WHERE current > 0";
+    if look.spaces.is_empty() {
+        add(&mut c.prepare_cached(ALL)?.query([])?)?;
+    }
+    for space in &look.spaces {
+        add(&mut c.prepare_cached(&format!("{ALL} AND space = ?"))?.query([space])?)?;
+    }
+    let mut found: Vec<_> = found.into_iter().collect();
+    found.sort_unstable_by_key(|c| Reverse(c.1));
+    found.truncate(most);
+    Ok(found.into_iter().map(|c| c.0).collect())
+}
 
 /// Which of them can be found: those that were not replaced or forgotten, and are not over.
 const CURRENT: &str = "ended IS NULL AND ifnull(until > unixepoch('subsec') * 1000, true)";
@@ -1030,6 +1106,14 @@ impl Store {
         Ok(found?.into_iter().flatten().collect())
     }
 
+    /// Only the texts at these places in the log. `None` for those that were forgotten.
+    pub fn texts(&self, seqs: impl Iterator<Item = u64>) -> Result<Vec<Option<String>>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT text FROM log WHERE seq = ?")?;
+        let one = |seq| Ok(q.query_row([seq], |r| r.get(0)).optional()?.flatten());
+        seqs.map(one).collect()
+    }
+
     /// Every version of a memory, the oldest first.
     pub fn history(&self, id: Id) -> Result<Vec<Entry>> {
         let r = self.reader();
@@ -1105,39 +1189,26 @@ impl Store {
     /// said, but not that conversations were saved in the order in which they took place.
     pub fn latest(&self, look: &Shelves, time: Range<i64>, most: (usize, usize)) -> Result<Vec<Vec<Entry>>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached("SELECT shelf, space, thread, who FROM shelf WHERE current > 0")?;
-        let mut rows = q.query([])?;
-        let mut last = r.db.prepare_cached(&format!(
-            "SELECT at, seq FROM log WHERE shelf = ?1 AND kind < 2 AND {CURRENT} AND at >= ?2 AND at < ?3
-             ORDER BY seq DESC LIMIT 1"
-        ))?;
-        let mut found: HashMap<(String, String), (_, Vec<i64>)> = HashMap::new();
-        while let Some(row) = rows.next()? {
-            let (space, thread): (String, String) = (row.get(1)?, row.get(2)?);
-            if look.fits(&space, &thread, Who::from_number(row.get(3)?)) {
-                let shelf: i64 = row.get(0)?;
-                let place = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
-                let last = last.query_row(params![shelf, time.start, time.end], place);
-                if let Some(last) = last.optional()? {
-                    let c = found.entry((space, thread)).or_insert((last, Vec::new()));
-                    c.0 = c.0.max(last);
-                    c.1.push(shelf);
-                }
-            }
-        }
-        let mut found: Vec<(_, Vec<i64>)> = found.into_values().collect();
-        found.sort_unstable_by_key(|c| Reverse(c.0));
-        found.truncate(most.0);
+        let found = match latest_by_time(&r.db, look, &time, most.0)? {
+            Some(found) => found,
+            None => latest_by_shelf(&r.db, look, &time, most.0)?,
+        };
+        let mut shelves =
+            r.db.prepare_cached("SELECT shelf, who FROM shelf WHERE space = ? AND thread = ?")?;
         let mut get = r.db.prepare_cached(&format!(
             "{ENTRY} WHERE log.shelf = ?1 AND kind < 2 AND {CURRENT} AND at >= ?2 AND at < ?3
              ORDER BY log.seq DESC LIMIT ?4"
         ))?;
         let limit = i64::try_from(most.1).unwrap_or(i64::MAX);
-        let one = |(_, shelves): (_, Vec<i64>)| {
+        let one = |(space, thread): Talk| {
             let mut all = Vec::new();
-            for shelf in shelves {
-                for e in get.query_map(params![shelf, time.start, time.end, limit], entry)? {
-                    all.push(e?);
+            let mut rows = shelves.query([&space, &thread])?;
+            while let Some(row) = rows.next()? {
+                if look.fits(&space, &thread, Who::from_number(row.get(1)?)) {
+                    let shelf: i64 = row.get(0)?;
+                    for e in get.query_map(params![shelf, time.start, time.end, limit], entry)? {
+                        all.push(e?);
+                    }
                 }
             }
             all.sort_unstable_by_key(|e| Reverse(e.seq));
@@ -1153,18 +1224,29 @@ impl Store {
             return Ok(None);
         }
         let r = self.reader();
-        let mut q = r.db.prepare_cached("SELECT shelf, space, thread, who FROM shelf")?;
-        let mut rows = q.query([])?;
         let mut bits = Vec::new();
-        while let Some(r) = rows.next()? {
-            let shelf: usize = r.get(0)?;
-            let (space, thread): (String, String) = (r.get(1)?, r.get(2)?);
-            if want.fits(&space, &thread, Who::from_number(r.get(3)?)) {
-                if bits.len() <= shelf / 64 {
-                    bits.resize(shelf / 64 + 1, 0);
+        let mut add = |rows: &mut rusqlite::Rows| -> Result<()> {
+            while let Some(r) = rows.next()? {
+                let (shelf, who): (usize, _) = (r.get(0)?, Who::from_number(r.get(1)?));
+                if want.who.is_empty() || want.who.contains(&who) {
+                    if bits.len() <= shelf / 64 {
+                        bits.resize(shelf / 64 + 1, 0);
+                    }
+                    bits[shelf / 64] |= 1 << (shelf % 64);
                 }
-                bits[shelf / 64] |= 1 << (shelf % 64);
             }
+            Ok(())
+        };
+        const THREAD: &str = "(?1 IS NULL OR thread = ?1) AND (?2 IS NULL OR thread <> ?2)";
+        if want.spaces.is_empty() {
+            let mut q = r.db.prepare_cached(&format!("SELECT shelf, who FROM shelf WHERE {THREAD}"))?;
+            add(&mut q.query(params![want.thread, want.not_thread])?)?;
+        }
+        // There may be very many of them, but only few in one space.
+        let mut q =
+            r.db.prepare_cached(&format!("SELECT shelf, who FROM shelf WHERE space = ?3 AND {THREAD}"))?;
+        for space in &want.spaces {
+            add(&mut q.query(params![want.thread, want.not_thread, space])?)?;
         }
         Ok(Some(bits))
     }
@@ -1177,11 +1259,13 @@ impl Store {
             return Ok(*talk);
         }
         let mut q = r.db.prepare_cached(
-            "SELECT min(other.shelf) FROM shelf JOIN shelf other USING (space, thread)
-             WHERE shelf.shelf = ? AND thread <> ''",
+            "SELECT other.shelf FROM shelf JOIN shelf other USING (space, thread)
+             WHERE shelf.shelf = ? AND thread <> '' ORDER BY other.shelf",
         )?;
-        let talk = q.query_row([shelf], |r| r.get(0))?;
-        r.talks.insert(shelf, talk);
+        let same: Vec<u32> = q.query_map([shelf], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        // The others are most likely wanted next.
+        let talk = same.first().map(|&first| first as u64);
+        same.iter().chain([&shelf]).for_each(|&s| _ = r.talks.insert(s, talk));
         Ok(talk)
     }
 

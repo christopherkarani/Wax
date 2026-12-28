@@ -467,6 +467,13 @@ fn the_latest_conversations() {
     assert_eq!(look(&wax, 11..40, (9, 9)), [vec!["note"], vec!["a3", "a2"], vec!["b1"]]);
     let not_b = Shelves { not_thread: Some("b".into()), who: vec![Who::User], ..Shelves::default() };
     assert_eq!(look(&not_b, ever.clone(), (9, 9)), [vec!["a3", "a1"], vec!["other"]]);
+    // Going back in time takes too long if all the latest were said somewhere else.
+    let many: Vec<New> =
+        (0..60).map(|i| in_thread(&format!("new {i}"), "car", "x", Who::User, 60 + i)).collect();
+    s.save(&many).unwrap();
+    assert_eq!(look(&wax, ever.clone(), (2, 2)), [vec!["b3", "b2"], vec!["note"]]);
+    assert_eq!(look(&wax, ever.clone(), (9, 1)), [["b3"], ["note"], ["a3"]]);
+    assert_eq!(look(&Shelves::default(), ever.clone(), (2, 1)), [["new 59"], ["b3"]]);
     // What is no longer there does not count, but its key does.
     s.forget(&[ids[7]]).unwrap();
     s.correct(ids[6], "b2 again", Who::User).unwrap();

@@ -15,17 +15,31 @@ more than a point lower than in [expected.json](expected.json).
 
 | Evidence in a brief of | 2,000 tokens | 4,000 | 8,000 | p50 with 4,000 | Messages |
 | --- | --- | --- | --- | --- | --- |
-| LoCoMo, 1,535 questions | 86.5% | 92.1% | 96.1% | 10 ms | 5,882 |
-| LongMemEval-S, 479 questions | 95.2% | 97.9% | 99.3% | 41 ms | 246,595 |
+| LoCoMo, 1,535 questions | 86.5% | 92.1% | 96.1% | 11 ms | 5,882 |
+| LongMemEval-S, 479 questions | 95.2% | 97.9% | 99.3% | 18 ms | 246,595 |
 | BEAM 100K, 355 questions | 70.2% | 77.3% | 84.0% | 19 ms | 5,732 |
 
 A message counts if any of it is there, because a brief tells the parts that fit the question and only
 begins others. The command also says how much of the text of the evidence was told. With 4,000 tokens
 that is 91.8%, 96.7% and 69.7%.
 
-The times are from a virtual machine with four cores. A search through all 246,595 messages of LongMemEval
-at once takes 21 ms there (p95 44 ms), and its index 1.5 GB. A few questions do not say where their answer is,
-so they do not count here.
+The times are from a virtual machine with four cores. A few questions do not say where their answer is, so
+they do not count here.
+
+## A million memories
+
+`cargo run --release -p wax --example scale <new folder> 1000000 <store> <questions>` fills a store with the
+messages of another one, over and over, with a few bits of their codes changed each time after the first. With
+those of LongMemEval that is 7.6 GB, and 1.6 million passages. On the same machine:
+
+| | 246,595 messages | A million |
+| --- | --- | --- |
+| Search everywhere, p50 and p95 | 9 and 14 ms | 16 and 23 ms |
+| The same with reading the question | 17 and 27 ms | 23 and 37 ms |
+| Brief from one of 2,000 projects | | 19 and 24 ms |
+| Save | | 0.4 and 0.9 ms |
+| Open and first question, and with nothing in the file cache | | 34 and 400 ms |
+| Forget one for good | | 0.5 s |
 
 With `--answers MODEL`, Claude also answers each question from the brief alone and then judges the
 answers, with the prompts of each benchmark. This uses the `claude` command and your account, for about

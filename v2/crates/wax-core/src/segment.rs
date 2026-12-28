@@ -145,12 +145,10 @@ impl<'a> Postings<'a> {
         // An impact is at most 255. Anything else is damage, and must not overflow a sum.
         self.blocks.iter().map(|b| (b[0], b[1] & 255))
     }
-    /// The passages of `block` that hold the piece: position in the block, and impact.
-    pub fn in_block(&self, block: u32) -> &'a [[u8; 2]] {
-        match self.blocks.binary_search_by_key(&block, |b| b[0]) {
-            Ok(i) => self.posts.get(range(self.starts, i)).unwrap_or(&[]),
-            Err(_) => &[],
-        }
+    /// The best impact in the block at `i` of this list, and the passages there that hold the piece:
+    /// position in the block, and impact.
+    pub fn at(&self, i: usize) -> (u32, &'a [[u8; 2]]) {
+        (self.blocks[i][1] & 255, self.posts.get(range(self.starts, i)).unwrap_or(&[]))
     }
 }
 
@@ -477,9 +475,10 @@ mod tests {
             let got: Vec<usize> = seg
                 .postings(piece)
                 .blocks()
-                .flat_map(|(b, top)| {
-                    let p = seg.postings(piece).in_block(b);
-                    assert_eq!(p.iter().map(|p| p[1]).max().unwrap() as u32, top);
+                .enumerate()
+                .flat_map(|(i, (b, top))| {
+                    let (most, p) = seg.postings(piece).at(i);
+                    assert_eq!((p.iter().map(|p| p[1]).max().unwrap() as u32, most), (top, top));
                     p.iter().map(move |p| b as usize * BLOCK + p[0] as usize)
                 })
                 .collect();
@@ -487,7 +486,7 @@ mod tests {
         }
         assert_eq!(seg.postings(2000).blocks().count() + seg.postings(u16::MAX).blocks().count(), 0);
         let empty = Segment::open(Arc::new(Aligned::new(&Segment::build(&[], 2000, 7)))).unwrap();
-        assert!(empty.is_empty() && empty.postings(5).in_block(0).is_empty());
+        assert!(empty.is_empty() && empty.postings(5).blocks().count() == 0);
     }
 
     #[test]
@@ -524,7 +523,11 @@ mod tests {
             );
             // Reading a damaged segment may give nonsense, but must not crash.
             for i in 0..seg.len() {
-                std::hint::black_box((seg.passage(i), seg.postings(i as u16).in_block(i as u32 / 64)));
+                let list = seg.postings(i as u16);
+                std::hint::black_box((
+                    seg.passage(i),
+                    (0..list.blocks().count()).map(|b| list.at(b).1.len()).max(),
+                ));
             }
         }
     }

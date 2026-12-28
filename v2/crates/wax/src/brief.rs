@@ -253,15 +253,16 @@ impl Wax {
         let (mut found, mut same) = (Vec::new(), Vec::new());
         if let Some(asked) = Asked::new(&parts, &question) {
             // Even the shortest memories take a few tokens.
-            let mut most = Limits::default().by_words.max(room / 16).min(MOST);
+            let enough = Limits::default().by_words.max(room / 16).min(MOST);
+            let mut most = enough;
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
                 let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
                 same = self.same(&results.found, &of)?;
                 found = results.found;
                 // Copies of one text may have taken the places of others.
-                let copies = same.iter().enumerate().filter(|(i, n)| i != *n).count();
-                if !results.more || copies * 4 <= found.len() || most == MOST {
+                let different = same.iter().enumerate().filter(|(i, n)| i == *n).count();
+                if !results.more || different >= enough || most == MOST {
                     break;
                 }
                 most = (most * 4).min(MOST);
@@ -352,16 +353,12 @@ impl Wax {
         found.iter().enumerate().for_each(|(i, f)| alike.entry(of(f).pieces).or_default().push(i));
         // The model does not see every difference, such as between two emoji.
         for group in alike.into_values().filter(|g| g.len() > 1) {
-            let mut first: HashMap<String, usize> = HashMap::new();
-            let mut last: Option<Entry> = None;
-            for i in group {
-                let (f, p) = (&found[i], of(&found[i]));
-                if last.as_ref().is_none_or(|e| e.seq != f.entry) {
-                    last = self.shared.store()?.entries(&[f.entry])?.pop();
-                }
-                let text =
-                    last.as_ref().and_then(|e| e.text.as_deref()?.get(p.start as usize..p.end as usize));
-                same[i] = *first.entry(text.unwrap_or("").to_owned()).or_insert(i);
+            let texts = self.shared.store()?.texts(group.iter().map(|&i| found[i].entry))?;
+            let mut first: HashMap<&str, usize> = HashMap::new();
+            for (i, text) in group.into_iter().zip(&texts) {
+                let p = of(&found[i]);
+                let text = text.as_deref().and_then(|t| t.get(p.start as usize..p.end as usize));
+                same[i] = *first.entry(text.unwrap_or("")).or_insert(i);
             }
         }
         Ok(same)

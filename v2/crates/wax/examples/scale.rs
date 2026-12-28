@@ -1,11 +1,16 @@
-//! How quick a large store is: `scale <new folder> <memories>`.
+//! How quick a large store is: `scale <folder> <memories> [<store> <questions>]`.
 //!
 //! The model reads the first 4,000 made-up memories. All others have the codes of one of these with
-//! a few bits changed, because reading a million would take most of an hour. Everything else is what
-//! an app does.
+//! a few bits changed, because reading a million would take hours. Everything else is what an app
+//! does.
+//!
+//! With another store, such as the one that `bench/run.py` makes of LongMemEval, the memories are
+//! those in it, over and over: the first time as they are, and then with a few bits changed. The
+//! questions are lines of a file, each with a space and a tab before it. Once the folder has as many
+//! memories as asked for, it is only measured.
 
 use std::time::{Duration, Instant};
-use wax::{Ask, New, Reader, Wax};
+use wax::{Ask, New, Page, Reader, Room, Shelves, Wax};
 use wax_store::{Read, Ready, Store, Todo};
 
 const READ: usize = 4000;
@@ -68,6 +73,91 @@ fn text(r: &mut Rng, i: usize) -> String {
     format!("{who} {did} the {what} in {place} {why}, number {i}.")
 }
 
+/// Memories that the model has read already.
+enum Source {
+    MadeUp(Vec<(String, Vec<Ready>)>),
+    Real { store: Box<Store>, last: u64 },
+}
+
+impl Source {
+    fn made_up(reader: &Reader, threads: usize, r: &mut Rng) -> Self {
+        let first: Vec<String> = (0..READ).map(|i| text(r, i)).collect();
+        let texts: Vec<Todo> = first.iter().map(|t| Todo { seq: 0, text: t.clone(), from: 0 }).collect();
+        let read = reader.read(&texts, threads, || false).into_iter().map(|r| r.read.passages);
+        Self::MadeUp(first.into_iter().zip(read).collect())
+    }
+
+    /// The next `n`, of which the first is number `next`.
+    fn take(&self, next: usize, n: usize, r: &mut Rng) -> wax::Result<Vec<(New, Vec<Ready>)>> {
+        match self {
+            Self::MadeUp(all) => {
+                let one = |i| {
+                    let (text, passages) = &all[r.below(READ)];
+                    let new = New {
+                        text: format!("{text} ({i})"),
+                        space: format!("project {}", r.below(50)),
+                        thread: format!("{}", i / 40),
+                        ..New::default()
+                    };
+                    (new, changed(passages, r))
+                };
+                Ok((next..next + n).map(one).collect())
+            }
+            Self::Real { store, last } => {
+                let (round, from) = (next as u64 / last, next as u64 % last);
+                let seqs: Vec<u64> = (from + 1..=(from + n as u64).min(*last)).collect();
+                let view = store.view()?;
+                let parts = view.parts();
+                let mut all = Vec::new();
+                for e in store.entries(&seqs)?.into_iter().filter(|e| e.current) {
+                    let segment = parts.iter().map(|p| p.segment).find(|s| !s.find(e.seq).is_empty());
+                    let passages: Vec<Ready> = segment.map_or(Vec::new(), |s| {
+                        s.find(e.seq)
+                            .map(|i| s.passage(i))
+                            .map(|p| Ready {
+                                start: p.start,
+                                end: p.end,
+                                vector: p.vector,
+                                pieces: p.pieces.to_vec(),
+                                coded: p.coded.to_vec(),
+                                codes: p.codes.to_vec(),
+                            })
+                            .collect()
+                    });
+                    let again = |name: String| if round == 0 { name } else { format!("{name}/{round}") };
+                    let new = New {
+                        text: e.text.unwrap_or_default(),
+                        space: again(e.space),
+                        thread: again(e.thread),
+                        who: e.who,
+                        at: Some(e.at),
+                        ..New::default()
+                    };
+                    all.push((new, if round == 0 { passages } else { changed(&passages, r) }));
+                }
+                Ok(all)
+            }
+        }
+    }
+}
+
+/// The same passages with other codes, as if about something similar.
+fn changed(passages: &[Ready], r: &mut Rng) -> Vec<Ready> {
+    let mut passages = passages.to_vec();
+    for p in &mut passages {
+        for code in p.codes.iter_mut().chain([&mut p.vector]) {
+            (0..12).for_each(|_| code[r.below(6)] ^= 1 << r.below(64));
+        }
+    }
+    passages
+}
+
+/// Half of them are quicker than the first, and 95% than the second.
+fn typical(mut all: Vec<Duration>) -> String {
+    all.sort();
+    format!("{:.1?} (95% {:.1?})", all[all.len() / 2], all[all.len() * 95 / 100])
+}
+
 fn main() -> wax::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (folder, count): (_, usize) = (args[1].as_ref(), args[2].parse().expect("a number"));
@@ -75,35 +165,29 @@ fn main() -> wax::Result<()> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let store = Store::open(folder, reader.codes())?;
     let mut r = Rng(1);
-    let first: Vec<String> = (0..READ).map(|i| text(&mut r, i)).collect();
-    let texts: Vec<Todo> = first.iter().map(|t| Todo { seq: 0, text: t.clone(), from: 0 }).collect();
-    let ready: Vec<Vec<Ready>> =
-        reader.read(&texts, threads, || false).into_iter().map(|r| r.read.passages).collect();
+    let (source, questions) = if let [_, _, _, from, questions] = &args[..] {
+        let store = Store::open(from.as_ref(), reader.codes())?;
+        let last = store.last()?;
+        let line = |l: &str| l.split_once('\t').map(|(space, q)| (space.to_owned(), q.to_owned()));
+        let lines = std::fs::read_to_string(questions)?;
+        (Source::Real { store: Box::new(store), last }, lines.lines().filter_map(line).collect())
+    } else {
+        let source = Source::made_up(&reader, threads, &mut r);
+        let ask = |i| (format!("project {}", i % 50), text(&mut r, i).replace("number", "what about"));
+        (source, (0..200).map(ask).collect::<Vec<_>>())
+    };
 
-    let mut next = 0;
+    let mut next = store.last()? as usize;
     for step in [count / 100, count / 10, count] {
+        if step < next && step < count {
+            continue;
+        }
         let start = Instant::now();
         while next < step {
-            let n = 2000.min(step - next);
-            let which: Vec<usize> = (0..n).map(|_| r.below(READ)).collect();
-            let new = |(i, &w): (usize, &usize)| New {
-                text: format!("{} ({})", first[w], next + i),
-                space: format!("project {}", r.below(50)),
-                thread: format!("{}", (next + i) / 40),
-                ..New::default()
-            };
-            store.save(&which.iter().enumerate().map(new).collect::<Vec<_>>())?;
+            let (new, codes): (Vec<_>, Vec<_>) =
+                source.take(next, 2000.min(step - next), &mut r)?.into_iter().unzip();
+            store.save(&new)?;
             let todo = store.todo(0..=u64::MAX, usize::MAX, false, |_, _| true)?;
-            let changed = |w: usize| -> Vec<Ready> {
-                let mut passages = ready[w].clone();
-                for p in &mut passages {
-                    for code in p.codes.iter_mut().chain([&mut p.vector]) {
-                        (0..12).for_each(|_| code[r.below(6)] ^= 1 << r.below(64));
-                    }
-                }
-                passages
-            };
-            let codes = which.iter().copied().map(changed);
             let read = |(t, passages): (&Todo, Vec<Ready>)| Read {
                 seq: t.seq,
                 to: passages.len(),
@@ -112,47 +196,97 @@ fn main() -> wax::Result<()> {
             };
             store.done(&todo.iter().zip(codes).map(read).collect::<Vec<_>>(), None)?;
             while store.tidy()? {}
-            next += n;
+            next += new.len();
         }
-        let saving = start.elapsed();
-        let wax = Wax::open(folder, reader.clone())?;
-        wax.settle(Duration::from_secs(600))?;
-        let opening = Instant::now();
-        let wax2 = Wax::open(folder, reader.clone())?;
-        wax2.recall(&Ask::new("first"))?;
-        let opening = opening.elapsed();
-        let (mut all, mut search) = (Vec::new(), Vec::new());
-        for i in 0..200 {
-            let q = text(&mut r, i).replace("number", "what about");
+        let made = start.elapsed();
+        measure(folder, &reader, &questions, made)?;
+    }
+    Ok(())
+}
+
+fn measure(
+    folder: &std::path::Path,
+    reader: &std::sync::Arc<Reader>,
+    questions: &[(String, String)],
+    made: Duration,
+) -> wax::Result<()> {
+    let opening = Instant::now();
+    let wax = Wax::open(folder, reader.clone())?;
+    wax.recall(&Ask::new("first"))?;
+    let opening = opening.elapsed();
+    wax.settle(Duration::from_secs(600))?;
+    let s = wax.stats()?;
+    println!(
+        "{} memories in {} files: open and first question {opening:.0?}; {:.2} kB each; made in {made:.0?}",
+        s.current,
+        s.segments,
+        (s.log_bytes + s.index_bytes) as f64 / s.current as f64 / 1000.0,
+    );
+    for everywhere in [true, false] {
+        let (mut all, mut read, mut search, mut fetch) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (space, q) in questions {
+            let spaces = if everywhere { Vec::new() } else { vec![space.clone()] };
+            let ask = Ask { shelves: Shelves { spaces, ..Shelves::default() }, ..Ask::new(q) };
             let start = Instant::now();
-            search.push(wax.recall(&Ask::new(q))?.took.searching);
+            let took = wax.recall(&ask)?.took;
             all.push(start.elapsed());
+            read.push(took.reading);
+            search.push(took.searching);
+            fetch.push(took.fetching);
         }
-        all.sort();
-        search.sort();
-        let mut saves: Vec<_> = (0..50)
-            .map(|i| {
-                let start = Instant::now();
-                wax.remember(New { text: format!("One more, {i}."), ..New::default() })
-                    .map(|_| start.elapsed())
-            })
-            .collect::<wax::Result<_>>()?;
-        saves.sort();
-        let s = wax.stats()?;
         println!(
-            "{:>9} memories in {} files: question {:.1?} (95% {:.1?}), of which search {:.1?} (95% {:.1?}); \
-             save {:.1?}; open and first question {:.0?}; {:.2} kB each; made in {:.0?}",
-            s.current,
-            s.segments,
-            all[100],
-            all[190],
-            search[100],
-            search[190],
-            saves[25],
-            opening,
-            (s.log_bytes + s.index_bytes) as f64 / s.current as f64 / 1000.0,
-            saving,
+            "  question {}: {}; reading it {}, search {}, texts {}",
+            if everywhere { "everywhere" } else { "in one space" },
+            typical(all),
+            typical(read),
+            typical(search),
+            typical(fetch),
         );
     }
+    for everywhere in [true, false] {
+        let (mut all, mut search, mut choose) = (Vec::new(), Vec::new(), Vec::new());
+        for (space, q) in questions {
+            let spaces = if everywhere { Vec::new() } else { vec![space.clone()] };
+            let ask = Ask { shelves: Shelves { spaces, ..Shelves::default() }, ..Ask::new(q) };
+            let start = Instant::now();
+            let took = wax.brief(&ask, Room { tokens: 4000, ..Room::default() })?.took;
+            all.push(start.elapsed());
+            search.push(took.searching);
+            choose.push(took.fetching);
+        }
+        println!(
+            "  brief {}: {}; search {}, choosing {}",
+            if everywhere { "everywhere" } else { "in one space" },
+            typical(all),
+            typical(search),
+            typical(choose),
+        );
+    }
+    let save = |i| {
+        let start = Instant::now();
+        wax.remember(New { text: format!("One more, {i}."), ..New::default() }).map(|_| start.elapsed())
+    };
+    println!("  save: {}", typical((0..50).map(save).collect::<wax::Result<_>>()?));
+    let (space, from) = (&questions[0].0, s.current / 2);
+    let once = |name: &str, f: &dyn Fn() -> wax::Result<usize>| -> wax::Result<()> {
+        let start = Instant::now();
+        let n = f()?;
+        println!("  {name}: {:.1?} ({n})", start.elapsed());
+        Ok(())
+    };
+    let latest = |spaces: Vec<String>| {
+        let ask = Ask { shelves: Shelves { spaces, ..Shelves::default() }, ..Ask::new("") };
+        Ok(wax.brief(&ask, Room { tokens: 2000, ..Room::default() })?.sources.len())
+    };
+    once("the latest in one space", &|| latest(vec![space.clone()]))?;
+    once("the latest everywhere", &|| latest(Vec::new()))?;
+    once("a page of the list", &|| Ok(wax.list(Page { most: 100, ..Page::default() })?.len()))?;
+    once("all spaces", &|| Ok(wax.spaces()?.len()))?;
+    once("statistics", &|| Ok(wax.stats()?.current as usize))?;
+    let old = wax.list(Page { most: 1, before: Some(from), ..Page::default() })?;
+    let old: Vec<_> = old.iter().map(|e| e.id).collect();
+    once("forgetting one from the middle", &|| Ok(wax.forget(&old)?.complete as usize))?;
+    // Otherwise the next step would take these for its own.
+    wax.settle(Duration::from_secs(600))?;
     Ok(())
 }
