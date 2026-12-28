@@ -26,4 +26,5 @@ workspace = true
 wax-model = { path = "../wax-model" }
 
 [dev-dependencies]
+rusqlite = { version = "0.44", default-features = false }
 tempfile = "3"

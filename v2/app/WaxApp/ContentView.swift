@@ -39,12 +39,34 @@ struct ContentView: View {
             case .checks: ChecksView()
             }
         }
-        .alert(
-            "That did not work", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })
-        ) {
+        // These belong to the window and not to a memory in a list, which may go away meanwhile.
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .correct(let memory): CorrectView(memory: memory)
+            case .history(let memory): HistoryView(memory: memory)
+            }
+        }
+        .confirmationDialog(
+            "Forget this for good?", isPresented: isThere(\.toForget), presenting: model.toForget
+        ) { memory in
+            Button("Forget", role: .destructive) { Task { await model.forget(memory) } }
+        } message: { memory in
+            Text(
+                """
+                “\((memory.text ?? "").prefix(200))”
+
+                It and every older version of it are erased from the store. This cannot be undone.
+                """)
+        }
+        .alert("That did not work", isPresented: isThere(\.problem, and: model.sheet == nil)) {
         } message: {
             Text(model.problem ?? "")
         }
+    }
+
+    /// Whether something is there to be shown. Setting it to false takes it away.
+    private func isThere<T>(_ what: ReferenceWritableKeyPath<Model, T?>, and also: Bool = true) -> Binding<Bool> {
+        Binding(get: { model[keyPath: what] != nil && also }, set: { if !$0 { model[keyPath: what] = nil } })
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::{
     ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
         Arc,
@@ -14,7 +15,17 @@ use wax_core::{
     passage::{Cut, cut},
 };
 use wax_model::{DIM, Meaning, Model, ModelError, Piece, READING, Role};
-use wax_store::{Codes, Error, Ready};
+use wax_store::{Codes, Error, Read, Ready, Todo};
+
+/// How many passages of one text are read before the result is saved, unless it is very long.
+const PART: usize = 128;
+
+/// What came of reading one text.
+pub struct ReadText {
+    pub read: Read,
+    /// How many passages the model could not read, because of a mistake in it.
+    pub failed: usize,
+}
 
 /// The model and how it is used. Loading it takes a moment, so share one between stores.
 pub struct Reader {
@@ -81,29 +92,62 @@ impl Reader {
         }
     }
 
-    /// Reads several texts, on up to `threads` threads.
-    pub fn read(&self, texts: &[&str], threads: usize) -> Vec<Vec<Ready>> {
-        let cut: Vec<Vec<Vec<Piece>>> = texts.iter().map(|t| self.passages(t)).collect();
-        let all: Vec<&Vec<Piece>> = cut.iter().flatten().collect();
+    /// Reads several texts, or the next part of long ones, on up to `threads` threads. Once `stop`
+    /// says so, it gives back what it has read until then.
+    pub fn read(&self, texts: &[Todo], threads: usize, stop: impl Fn() -> bool + Sync) -> Vec<ReadText> {
+        // The model has never failed on a text. If it does one day, that must not keep the others
+        // from being found.
+        let safe = |f: &mut dyn FnMut()| catch_unwind(AssertUnwindSafe(f)).is_ok();
+        let mut cuts: Vec<(Vec<Vec<Piece>>, usize)> = Vec::with_capacity(texts.len());
+        for t in texts {
+            let mut cut = Vec::new();
+            safe(&mut || cut = self.passages(&t.text));
+            // A part of a long text, large enough that cutting it anew each time does not matter.
+            let part = PART.max(cut.len() / 32);
+            let all = cut.len();
+            let cut: Vec<_> = cut.into_iter().skip(t.from).take(part).collect();
+            cuts.push((cut, all));
+        }
+        let all: Vec<&Vec<Piece>> = cuts.iter().flat_map(|c| &c.0).collect();
         let next = AtomicUsize::new(0);
         let work = || {
             let (mut m, mut done) = (Meaning::default(), Vec::new());
-            while let i = next.fetch_add(1, Ordering::Relaxed)
+            while !stop()
+                && let i = next.fetch_add(1, Ordering::Relaxed)
                 && let Some(p) = all.get(i)
             {
-                done.push((i, self.passage(p, &mut m)));
+                let mut ready = None;
+                safe(&mut || ready = Some(self.passage(p, &mut m)));
+                done.push((i, ready));
             }
             done
         };
-        let mut done: Vec<(usize, Ready)> = std::thread::scope(|s| {
+        let mut done: Vec<(usize, Option<Ready>)> = std::thread::scope(|s| {
             let others: Vec<_> = (1..threads.min(all.len())).map(|_| s.spawn(work)).collect();
             let mut done = work();
             others.into_iter().for_each(|t| done.extend(t.join().expect("reading does not panic")));
             done
         });
         done.sort_unstable_by_key(|d| d.0);
-        let mut done = done.into_iter().map(|d| d.1);
-        cut.iter().map(|c| done.by_ref().take(c.len()).collect()).collect()
+
+        let mut done = done.into_iter().peekable();
+        let (mut result, mut first) = (Vec::with_capacity(texts.len()), 0);
+        for (t, (cut, all)) in texts.iter().zip(&cuts) {
+            let (mut to, mut passages, mut failed) = (t.from, Vec::new(), 0);
+            // After a stop some may be missing. Only those before the first gap count.
+            while let Some((_, ready)) =
+                done.next_if(|d| d.0 == first + to - t.from && d.0 < first + cut.len())
+            {
+                to += 1;
+                failed += ready.is_none() as usize;
+                passages.extend(ready);
+            }
+            while done.next_if(|d| d.0 < first + cut.len()).is_some() {}
+            first += cut.len();
+            let read = Read { seq: t.seq, from: t.from, to, passages, rest: to < *all };
+            result.push(ReadText { read, failed });
+        }
+        result
     }
 
     /// Reads a question. One longer than the model can take at once is cut short.

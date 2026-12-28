@@ -94,7 +94,7 @@ fn main() {
         for q in questions {
             let asked = reader.question(q["query"].as_str().unwrap()).1;
             let asked = Asked::new(&parts, &asked);
-            let found = asked.map(|a| search(&parts, &a, &Filter::default(), Limits::default()));
+            let found = asked.map(|a| search(&parts, &a, &Filter::default(), Limits::default()).found);
             let ranked: Vec<&Value> = found.iter().flatten().map(|f| &docs[f.entry as usize]["id"]).collect();
             out += &format!("{}\n", json!({"qid": q["qid"], "ranked": ranked}));
         }

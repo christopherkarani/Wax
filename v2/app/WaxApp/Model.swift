@@ -19,6 +19,22 @@ final class Model {
     private(set) var news: String?
     private(set) var isImporting = false
     var problem: String?
+    var sheet: Sheet? { didSet { problem = nil } }
+    var toForget: Memory?
+    /// What was corrected or forgotten here, so that lists can leave it out at once.
+    private(set) var ended: Set<Memory.ID> = []
+
+    enum Sheet: Identifiable {
+        case correct(Memory), history(Memory)
+
+        var id: String {
+            switch self {
+            case .correct(let memory): "correct \(memory.id)"
+            case .history(let memory): "history \(memory.id)"
+            }
+        }
+    }
+
     let checks = CheckRunner()
 
     /// Opens the store and follows what happens to it.
@@ -56,6 +72,24 @@ final class Model {
         }
     }
 
+    /// Returns whether it was done.
+    func correct(_ memory: Memory, to text: String) async -> Bool {
+        guard await attempt({ try await $0.correct(memory.id, to: text) }) != nil else { return false }
+        ended.insert(memory.id)
+        return true
+    }
+
+    func forget(_ memory: Memory) async {
+        guard let done = await attempt({ try await $0.forget(memory.id) }) else { return }
+        ended.formUnion(done.ids)
+        if !done.isComplete {
+            problem = """
+                It is erased from the store. Another program still has an old index file open that was made with it. \
+                Wax deletes that file as soon as it can.
+                """
+        }
+    }
+
     func importClaudeCode() {
         let folder = URL.homeDirectory.appending(path: ".claude/projects", directoryHint: .isDirectory)
         guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else {
@@ -68,7 +102,7 @@ final class Model {
         Task {
             let done = await attempt { try await $0.importClaudeCode(from: folder) }
             isImporting = false
-            news = done.map { "Added \($0.new.formatted()) messages. \($0.conversations.formatted()) conversations were looked at." }
+            news = done.map { "Added \($0.new.formatted()) messages from \($0.conversations.formatted()) conversations." }
         }
     }
 

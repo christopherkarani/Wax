@@ -102,7 +102,7 @@ impl Wax {
             let now = Instant::now();
             now - std::mem::replace(&mut clock, now)
         };
-        // Very long texts come later. Waiting for them would take minutes.
+        // Nobody waits for very long texts.
         let complete = s.catch_up(1 << 16, ask.patience)?;
         took.waiting = lap();
         let (pieces, question) = s.reader.question(&ask.question);
@@ -112,9 +112,21 @@ impl Wax {
         let parts = view.parts();
         let shelves = s.store.shelves(&ask.shelves)?;
         let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
-        let limits = Limits { threads: s.threads, ..Limits::default() };
         let asked = Asked::new(&parts, &question);
-        let mut found = asked.as_ref().map_or(Vec::new(), |a| search(&parts, a, &filter, limits));
+        let mut found = Vec::new();
+        if let Some(asked) = &asked {
+            let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
+            loop {
+                let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
+                let results = search(&parts, asked, &filter, limits);
+                found = results.found;
+                // Many passages of one long text may have taken the places of other entries.
+                if found.len() >= ask.limit || !results.more {
+                    break;
+                }
+                most *= 4;
+            }
+        }
         took.searching = lap();
 
         // A little more than asked for, in case some are forgotten at this very moment.

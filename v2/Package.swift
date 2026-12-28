@@ -6,7 +6,7 @@ let library = "\(Context.packageDirectory)/target/release/libwax_ffi.a"
 
 let package = Package(
     name: "Wax",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS(.v14)],
     products: [.library(name: "Wax", targets: ["Wax"])],
     targets: [
         .systemLibrary(name: "CWax", path: "crates/wax-ffi/include"),

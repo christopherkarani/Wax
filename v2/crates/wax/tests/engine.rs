@@ -35,7 +35,7 @@ fn finds_what_was_said_by_meaning_and_right_away() {
         assert_eq!((texts(&a)[0], a.complete), (all[want], true), "{question}");
     }
 
-    let new = wax.correct(ids[3], "The quarterly review is now on Friday at noon.", Who::User).unwrap();
+    let new = wax.correct(ids.ids[3], "The quarterly review is now on Friday at noon.", Who::User).unwrap();
     let a = wax.recall(&Ask { patience: LONG, ..Ask::new("when is the review?") }).unwrap();
     assert_eq!(a.hits[0].entry.id, new);
     assert!(!texts(&a).contains(&all[3]));
@@ -150,10 +150,12 @@ fn conversations_with_claude_code_come_in_once() {
     let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
     let first = wax.import_claude_code(&dir.path().join("projects")).unwrap();
     assert_eq!((first.conversations, first.messages, first.new), (1, 1100, 1100));
+    // One that is too long for a memory keeps nothing else out.
+    std::fs::write(project.join("r.jsonl"), line(5000, "user", &"long ".repeat(4 << 20))).unwrap();
     all += &line(1100, "assistant", "The deploy key was rotated on Tuesday.");
     std::fs::write(&file, all).unwrap();
     let again = wax.import_claude_code(&dir.path().join("projects")).unwrap();
-    assert_eq!((again.messages, again.new), (1101, 1));
+    assert_eq!((again.messages, again.new, again.too_long), (1101, 1, 1));
     assert!(wax.settle(Duration::from_secs(60)).unwrap());
     let a = wax.recall(&Ask::new("when did we change the deploy key?")).unwrap();
     assert_eq!((a.hits[0].entry.who, a.hits[0].entry.space.as_str()), (Who::Agent, "wax"));
@@ -195,4 +197,56 @@ fn a_long_text_from_another_program_is_read_when_it_is_asked_for() {
     other.save(&[New { text, ..New::default() }]).unwrap();
     let a = wax.recall(&ask).unwrap();
     assert!(a.complete && a.hits[0].text().ends_with("called Ingrid."));
+}
+
+#[test]
+fn a_very_long_text_is_in_nobodys_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a.wax");
+    let wax = Wax::open(&folder, Reader::bundled()).unwrap();
+    let long = "The parcel is in the cellar, behind the shelves. ".repeat(80_000);
+    let both = ["The violin is in the attic.".into(), long].map(|text| New { text, ..New::default() });
+    wax.remember_all(&both).unwrap();
+    let a = wax.recall(&Ask::new("where is my instrument?")).unwrap();
+    assert_eq!(a.hits[0].text(), "The violin is in the attic.");
+    assert!(!a.complete, "the long one is still being read");
+    // What was read of it so far can be found, and is not read again after closing.
+    let end = Instant::now() + Duration::from_secs(60);
+    let ask = Ask { patience: Duration::from_millis(100), ..Ask::new("what is behind the shelves?") };
+    let found = |wax: &Wax| wax.recall(&ask).unwrap().hits[0].text().contains("behind the shelves");
+    while !found(&wax) {
+        assert!(Instant::now() < end, "{:?}", wax.recall(&ask).unwrap().hits[0].score);
+    }
+    let start = Instant::now();
+    drop(wax);
+    assert!(start.elapsed() < Duration::from_secs(2), "closing took {:?}", start.elapsed());
+    assert!(found(&Wax::open(&folder, Reader::bundled()).unwrap()));
+}
+
+#[test]
+fn a_search_answers_in_time_while_another_program_is_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a.wax");
+    let wax = Wax::open(&folder, Reader::bundled()).unwrap();
+    wax.remember(New { text: "The violin is in the attic.".into(), ..New::default() }).unwrap();
+    assert!(wax.settle(Duration::from_secs(60)).unwrap());
+    let other = rusqlite::Connection::open(folder.join("log.db")).unwrap();
+    wax.remember(New { text: "The flute is in the car.".into(), ..New::default() }).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    let ask = Ask { patience: Duration::from_millis(300), ..Ask::new("where is the violin?") };
+    let a = wax.recall(&ask).unwrap();
+    assert_eq!(a.hits[0].text(), "The violin is in the attic.");
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[test]
+fn finds_as_many_as_it_is_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let many = (0..900).map(|i| New { text: format!("Box {i} is on the shelf."), ..New::default() });
+    wax.remember_all(&many.collect::<Vec<_>>()).unwrap();
+    assert!(wax.settle(Duration::from_secs(60)).unwrap());
+    let found = |limit| wax.recall(&Ask { limit, ..Ask::new("where are the boxes?") }).unwrap().hits.len();
+    assert_eq!((found(5), found(700), found(2000)), (5, 700, 900));
 }

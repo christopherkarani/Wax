@@ -15,16 +15,17 @@ mod segments;
 mod tests;
 mod view;
 
-pub use log::{Entry, Forgotten, Id, New, Page, Shelves, Stats, Who};
-pub use segments::{Ready, Todo};
+pub use log::{Entry, Forgotten, Id, LONGEST, New, Page, Saved, Shelves, Stats, Who};
+pub use segments::{Read, Ready, Todo};
 pub use view::View;
 
 use rusqlite::{Connection, ErrorCode::NotADatabase};
 use std::{
     fmt,
+    fs::File,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
-    time::Duration,
+    sync::{Mutex, MutexGuard, TryLockError},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
@@ -92,6 +93,8 @@ pub struct Store {
     writer: Mutex<Connection>,
     reader: Mutex<view::Reader>,
     keeper: Mutex<segments::Keeper>,
+    /// Locked by the one program that reads new texts in the background.
+    reading: File,
 }
 
 impl Store {
@@ -129,6 +132,7 @@ impl Store {
             writer: Mutex::new(writer),
             reader: Mutex::new(view::Reader::new(connect(&file)?)),
             keeper: Mutex::new(segments::Keeper::new(connect(&file)?, folder)?),
+            reading: segments::lock(&folder.join("lock-reading"))?,
         };
         store.adopt()?;
         Ok(store)
@@ -141,6 +145,17 @@ impl Store {
     /// A thread that panicked while holding a connection has already rolled back what it was doing.
     fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The same, but gives up at some time.
+    fn writer_until(&self, end: Instant) -> Option<MutexGuard<'_, Connection>> {
+        loop {
+            match self.writer.try_lock() {
+                Ok(c) => return Some(c),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= end => return None,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
     }
     fn keeper(&self) -> MutexGuard<'_, segments::Keeper> {
         self.keeper.lock().unwrap_or_else(|e| e.into_inner())

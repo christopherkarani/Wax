@@ -1,14 +1,18 @@
 //! Wax as JSON in and JSON out. Every language other than Rust goes through this, so that the
 //! part to write for each stays small.
 //!
-//! A request is an object whose `do` says what to do: see [`Request`]. The reply is `{"ok": ...}`
-//! or `{"error": {"kind", "message"}}`. Times are milliseconds since 1970, places in a text are
+//! A request is an object whose `do` says what to do: see [`Request`]. The reply is
+//! `{"ok": {...}}` or `{"error": {"kind", "message"}}`. More may be added to the objects in a reply
+//! later, so pass over what you do not know. Times are milliseconds since 1970, places in a text are
 //! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
 
 use crate::{Answer, Ask, Entry, Error, Hit, Id, New, Page, Shelves, Wax, Who};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::time::Duration;
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::{Map, Value, json};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Deserialize, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -59,17 +63,19 @@ struct Memory {
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    /// Replies with the ids.
+    /// Replies with the `ids`, and how many are `new`, which a key that was saved before is not.
     Remember {
+        #[serde(deserialize_with = "objects")]
         memories: Vec<Memory>,
     },
-    /// Replies with the new id.
+    /// Replies with the new `id`.
     Correct {
         id: String,
         text: String,
         #[serde(default)]
         who: Speaker,
     },
+    /// Replies with the `ids` of all versions, and whether erasing them is `complete`.
     Forget {
         ids: Vec<String>,
     },
@@ -89,12 +95,15 @@ enum Request {
         #[serde(default)]
         explain: bool,
     },
+    /// Replies with the `memory`, or null.
     Get {
         id: String,
     },
+    /// Replies with the `memories`, the oldest first.
     History {
         id: String,
     },
+    /// Replies with the `memories`, the newest first.
     List {
         space: Option<String>,
         before: Option<u64>,
@@ -102,10 +111,12 @@ enum Request {
         ended: bool,
         limit: Option<usize>,
     },
+    /// Replies with the `spaces`.
     // With braces, because without them unknown fields would be let through.
     Spaces {},
     Stats {},
-    /// Waits for the index, for at most `patience` milliseconds. Replies whether it is done.
+    /// Waits for the index, for at most `patience` milliseconds. Replies whether all is
+    /// `settled`.
     Settle {
         patience: u64,
     },
@@ -113,7 +124,7 @@ enum Request {
     ImportClaudeCode {
         folder: String,
     },
-    /// Replies how many index files were damaged and are made again.
+    /// Replies how many index files were `damaged`. They are made again.
     Check {},
 }
 
@@ -121,15 +132,17 @@ impl Wax {
     /// Does what `request` says. Never panics: a mistake in Wax itself is a reply of the kind
     /// `internal`.
     pub fn call(&self, request: &str) -> String {
-        let run = || match serde_json::from_str(request) {
-            Ok(r) => self.answer(r).unwrap_or_else(|e| failure(&e)),
-            Err(e) => error("invalid", &format!("the request cannot be read: {e}")),
+        let run = || {
+            // Not from a list, which would make the order of the fields matter.
+            let request = serde_json::from_str::<Map<String, Value>>(request);
+            match request.and_then(|r| Request::deserialize(Value::Object(r))) {
+                Ok(r) => self.answer(r).unwrap_or_else(|e| failure(&e)),
+                Err(e) => error("invalid", &format!("the request cannot be read: {e}")),
+            }
         };
         // Nothing is left half done by a panic: every change to the store is one transaction, and
         // locks are taken again even if the thread that held them panicked.
-        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
-        done.unwrap_or_else(|_| error("internal", "something is wrong in Wax itself; please report it"))
-            .to_string()
+        catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| mistake()).to_string()
     }
 
     fn answer(&self, r: Request) -> crate::Result<Value> {
@@ -145,11 +158,11 @@ impl Wax {
                     key: m.key,
                     meta: m.meta.map(|m| m.to_string()),
                 };
-                let ids = self.remember_all(&memories.into_iter().map(new).collect::<Vec<_>>())?;
-                json!(names(&ids))
+                let saved = self.remember_all(&memories.into_iter().map(new).collect::<Vec<_>>())?;
+                json!({"ids": names(&saved.ids), "new": saved.new})
             }
             Request::Correct { id, text, who } => {
-                json!(self.correct(id.parse()?, &text, who.into())?.to_string())
+                json!({"id": self.correct(id.parse()?, &text, who.into())?.to_string()})
             }
             Request::Forget { ids } => {
                 let ids: Vec<Id> = ids.iter().map(|i| i.parse()).collect::<crate::Result<_>>()?;
@@ -192,14 +205,15 @@ impl Wax {
                     },
                 })
             }
-            Request::Get { id } => self.get(id.parse()?)?.as_ref().map_or(Value::Null, entry),
-            Request::History { id } => self.history(id.parse()?)?.iter().map(entry).collect(),
+            Request::Get { id } => json!({"memory": self.get(id.parse()?)?.as_ref().map(entry)}),
+            Request::History { id } => json!({"memories": entries(&self.history(id.parse()?)?)}),
             Request::List { space, before, ended, limit } => {
                 let page = Page { space: space.as_deref(), before, ended, most: limit.unwrap_or(50) };
-                self.list(page)?.iter().map(entry).collect()
+                json!({"memories": entries(&self.list(page)?)})
             }
             Request::Spaces {} => {
-                self.spaces()?.iter().map(|(name, n)| json!({"name": name, "current": n})).collect()
+                let one = |(name, n): &(String, u64)| json!({"name": name, "current": n});
+                json!({"spaces": self.spaces()?.iter().map(one).collect::<Vec<_>>()})
             }
             Request::Stats {} => {
                 let s = self.stats()?;
@@ -214,15 +228,27 @@ impl Wax {
                     "trouble": self.trouble(),
                 })
             }
-            Request::Settle { patience } => json!(self.settle(Duration::from_millis(patience))?),
+            Request::Settle { patience } => {
+                json!({"settled": self.settle(Duration::from_millis(patience))?})
+            }
             Request::ImportClaudeCode { folder } => {
                 let i = self.import_claude_code(folder.as_ref())?;
-                json!({"conversations": i.conversations, "messages": i.messages, "new": i.new})
+                json!({"conversations": i.conversations, "messages": i.messages, "new": i.new, "too_long": i.too_long})
             }
-            Request::Check {} => json!(self.check()?),
+            Request::Check {} => json!({"damaged": self.check()?}),
         };
         Ok(json!({ "ok": ok }))
     }
+}
+
+/// Reads a list of objects, but not of lists.
+fn objects<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Memory>, D::Error> {
+    let all = Vec::<Map<String, Value>>::deserialize(d)?;
+    all.into_iter().map(|m| Memory::deserialize(Value::Object(m)).map_err(D::Error::custom)).collect()
+}
+
+fn entries(all: &[Entry]) -> Vec<Value> {
+    all.iter().map(entry).collect()
 }
 
 fn names(ids: &[Id]) -> Vec<String> {
@@ -275,6 +301,11 @@ pub fn failure(e: &Error) -> Value {
         Error::Invalid(_) => "invalid",
     };
     error(kind, &e.to_string())
+}
+
+/// The reply when Wax itself did something wrong.
+pub fn mistake() -> Value {
+    error("internal", "something is wrong in Wax itself; please report it")
 }
 
 fn error(kind: &str, message: &str) -> Value {

@@ -15,13 +15,12 @@ struct RecallView: View {
         let question: String
         let space: String?
         let who: Speaker?
-        let changes: Int
         let isOpen: Bool
     }
     private var search: Search {
         Search(
             question: text.trimmingCharacters(in: .whitespacesAndNewlines), space: space, who: who,
-            changes: model.changes, isOpen: model.wax != nil)
+            isOpen: model.wax != nil)
     }
 
     var body: some View {
@@ -64,22 +63,28 @@ struct RecallView: View {
         .task(id: search) { await run(search) }
     }
 
-    /// Searches while the question is being typed. A newer question cancels this.
+    /// Searches while the question is being typed, and again when the memories change. Another
+    /// question cancels this.
     private func run(_ search: Search) async {
         guard let wax = model.wax, !search.question.isEmpty else {
             answer = nil
             return
         }
-        try? await Task.sleep(for: .milliseconds(30))
-        if Task.isCancelled { return }
         var question = Question(search.question, limit: 30, explain: true)
         question.spaces = search.space.map { [$0] } ?? []
         question.who = search.who.map { [$0] } ?? []
         // While much is being imported, show what can be found so far.
         question.patience = .milliseconds(200)
         do {
-            let found = try await wax.recall(question)
-            if !Task.isCancelled { answer = found }
+            // Long enough to type another letter.
+            try await Task.sleep(for: .milliseconds(30))
+            while true {
+                let changes = model.changes
+                let found = try await wax.recall(question)
+                try Task.checkCancellation()
+                answer = found
+                repeat { try await Task.sleep(for: .seconds(1)) } while model.changes == changes
+            }
         } catch {
             if !Task.isCancelled { model.problem = error.localizedDescription }
         }
@@ -92,7 +97,7 @@ struct RecallView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(answer.hits) { HitView(hit: $0) }
+                        ForEach(answer.hits.filter { !model.ended.contains($0.id) }) { HitView(hit: $0) }
                     }
                     .padding(16)
                 }

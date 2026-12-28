@@ -14,7 +14,7 @@ private func temporary() -> URL {
     let ids = try await wax.remember([
         NewMemory(
             "Das Café heißt »Mokka« ☕️, and it opens at eight.", in: "berlin", thread: "t", at: said, key: "k",
-            meta: .object(["stars": .number(4), "tags": .array([.string("coffee"), .null, .bool(true)])])),
+            meta: ["stars": 4, "id": 9_007_199_254_740_993, "price": 3.5, "tags": ["coffee", nil, true]]),
         NewMemory("The train to Hamburg leaves from platform 7.", from: .agent),
     ])
     var question = Question("when does the coffee place open?", limit: 1, explain: true)
@@ -23,7 +23,7 @@ private func temporary() -> URL {
     let hit = try #require(answer.hits.first)
     #expect(answer.isComplete && answer.hits.count == 1 && answer.took.total > 0)
     #expect(hit.memory.id == ids[0] && hit.memory.at == said && hit.memory.key == "k")
-    #expect(hit.memory.meta == .object(["stars": .number(4), "tags": .array([.string("coffee"), .null, .bool(true)])]))
+    #expect(hit.memory.meta == ["stars": 4, "id": 9_007_199_254_740_993, "price": 3.5, "tags": ["coffee", nil, true]])
     #expect(hit.text == "Das Café heißt »Mokka« ☕️, and it opens at eight.")
     let asked = Array(question.question.utf8)
     let opens = try #require(hit.why.first { String(decoding: asked[$0.asked], as: UTF8.self) == "open" })
@@ -74,4 +74,22 @@ private func temporary() -> URL {
         try await group.waitForAll()
     }
     #expect(try await wax.stats().current == 100)
+}
+
+@Test func takesOddTimesAndStopsWhenCancelled() async throws {
+    let folder = temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let wax = try await WaxStore.open(at: folder)
+    try await wax.remember([
+        NewMemory("One.", at: .distantPast), NewMemory("Two.", at: Date(timeIntervalSince1970: .infinity)),
+    ])
+    #expect(try await wax.settle(patience: .seconds(Int64.max)))
+    #expect(try await wax.memories().map(\.text) == ["Two.", "One."])
+    let late = Task {
+        while !Task.isCancelled { await Task.yield() }
+        try await wax.remember("Three.")
+    }
+    late.cancel()
+    await #expect(throws: CancellationError.self) { try await late.value }
+    #expect(try await wax.stats().ever == 2)
 }

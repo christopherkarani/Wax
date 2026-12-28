@@ -1,7 +1,7 @@
 // Wax for every language that can call C.
 //
 // All text is UTF-8. Requests and replies are JSON: see v2/crates/wax/src/json.rs for what can be
-// asked. A reply is {"ok": ...} or {"error": {"kind": "...", "message": "..."}}, and has to be
+// asked. A reply is {"ok": {...}} or {"error": {"kind": "...", "message": "..."}}, and has to be
 // given back with wax_free. All functions may be called from any thread, several at once.
 
 #ifndef WAX_H
@@ -16,7 +16,7 @@ extern "C" {
 
 typedef struct wax_store wax_store;
 
-// Opens the store in a folder, or makes one. On success sets *store and returns {"ok": null}.
+// Opens the store in a folder, or makes one. On success sets *store and returns {"ok": {}}.
 // Otherwise sets it to NULL and returns the error.
 char *wax_open(const uint8_t *folder, size_t length, wax_store **store);
 

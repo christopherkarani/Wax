@@ -24,4 +24,4 @@ pub use engine::Wax;
 pub use import::Imported;
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
-pub use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Shelves, Stats, Who};
+pub use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Saved, Shelves, Stats, Who};

@@ -7,9 +7,9 @@ struct MemoriesView: View {
     @State private var memories: [Memory] = []
     @State private var hasMore = false
 
-    private struct Page: Equatable {
+    private struct Shown: Equatable {
         let space: String?
-        let changes: Int
+        let isOpen: Bool
     }
 
     var body: some View {
@@ -20,7 +20,7 @@ struct MemoriesView: View {
                 EmptyStoreView()
             } else {
                 List {
-                    ForEach(memories) { memory in
+                    ForEach(memories.filter { !model.ended.contains($0.id) }) { memory in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(memory.text ?? "").lineLimit(6).textSelection(.enabled)
                             HStack(spacing: 12) {
@@ -45,18 +45,26 @@ struct MemoriesView: View {
                 }
             }
         }
-        .task(id: Page(space: space, changes: model.changes)) { await load() }
+        .task(id: Shown(space: space, isOpen: model.wax != nil)) { await follow() }
     }
 
     private static let size = 100
 
-    /// Loads as many as there were, so that the list does not jump.
-    private func load() async {
+    /// Shows the newest, and keeps doing so while others are added. Older ones that were loaded
+    /// stay, so that the list does not jump.
+    private func follow() async {
         guard let wax = model.wax else { return }
-        let count = max(Self.size, memories.count)
-        guard let found = try? await wax.memories(in: space, limit: count), !Task.isCancelled else { return }
-        memories = found
-        hasMore = found.count == count
+        memories = []
+        while !Task.isCancelled {
+            let changes = model.changes
+            if let newest = try? await wax.memories(in: space, limit: Self.size), !Task.isCancelled {
+                let isAll = newest.count < Self.size
+                let older = isAll ? [] : memories.filter { $0.sequence < newest[newest.count - 1].sequence }
+                if older.isEmpty { hasMore = !isAll }
+                memories = newest + older
+            }
+            repeat { try? await Task.sleep(for: .seconds(1)) } while model.changes == changes && !Task.isCancelled
+        }
     }
 
     private func more() async {
@@ -118,9 +126,6 @@ struct MemoryDetails: View {
 struct MemoryMenu: View {
     @Environment(Model.self) private var model
     let memory: Memory
-    @State private var isCorrecting = false
-    @State private var showsHistory = false
-    @State private var asksToForget = false
 
     var body: some View {
         Menu("Actions", systemImage: "ellipsis.circle") {
@@ -128,21 +133,12 @@ struct MemoryMenu: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(memory.text ?? "", forType: .string)
             }
-            Button("Correct…") { isCorrecting = true }
-            if memory.replaces != nil { Button("History…") { showsHistory = true } }
+            Button("Correct…") { model.sheet = .correct(memory) }
+            if memory.replaces != nil { Button("History…") { model.sheet = .history(memory) } }
             Divider()
-            Button("Forget…", role: .destructive) { asksToForget = true }
+            Button("Forget…", role: .destructive) { model.toForget = memory }
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .sheet(isPresented: $isCorrecting) { CorrectView(memory: memory) }
-        .sheet(isPresented: $showsHistory) { HistoryView(memory: memory) }
-        .confirmationDialog("Forget this for good?", isPresented: $asksToForget) {
-            Button("Forget", role: .destructive) {
-                Task { await model.attempt { try await $0.forget(memory.id) } }
-            }
-        } message: {
-            Text("It and every older version of it are erased from the store. This cannot be undone.")
-        }
     }
 }
 
@@ -157,14 +153,12 @@ struct CorrectView: View {
             Text("Correct").font(.headline)
             TextEditor(text: $text).font(.body).frame(minHeight: 120)
             Text("The old text stays in the history, but is no longer found.").font(.caption).foregroundStyle(.secondary)
+            if let problem = model.problem { Text(problem).font(.callout).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    Task {
-                        await model.attempt { try await $0.correct(memory.id, to: text) }
-                        dismiss()
-                    }
+                    Task { if await model.correct(memory, to: text) { dismiss() } }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(text == memory.text || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

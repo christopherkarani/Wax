@@ -58,10 +58,13 @@ extension Check {
         var saved: [(UUID, String)] = []
         for round in 1...12 {
             bench.progress("Round \(round) of 12, \(saved.count) memories so far")
-            let writers = try (1...3).map { try Writer(bench, name: "round \(round) writer \($0)") }
-            try await Task.sleep(for: .milliseconds(Int.random(in: 150...700)))
-            writers.forEach { $0.kill() }
-            for writer in writers { saved += await writer.finished() }
+            let outcomes = try await Writer.run(bench, names: (1...3).map { "round \(round) writer \($0)" }) { _ in
+                try await Task.sleep(for: .milliseconds(Int.random(in: 0...500)))
+            }
+            for outcome in outcomes {
+                saved += outcome.saved
+                if !outcome.wasKilled { await bench.expect(false, "A program stopped by itself in round \(round).") }
+            }
         }
         bench.progress("Looking for all \(saved.count)")
         let wax = try await WaxStore.open(at: bench.store)
@@ -85,64 +88,68 @@ extension Check {
             + "Every search has to find what another program saved just before it."
     ) { bench in
         let wax = try await WaxStore.open(at: bench.store)
-        let writers = try (1...2).map { try Writer(bench, name: "writer \($0)", pause: 5) }
-        let clock = ContinuousClock()
-        let end = clock.now + .seconds(4)
         var searches = 0
         var late = 0
         var slowest = 0.0
-        while clock.now < end {
-            guard let (id, text) = writers[searches % 2].latest() else {
-                try await Task.sleep(for: .milliseconds(5))
-                continue
+        let outcomes = try await Writer.run(bench, names: ["writer 1", "writer 2"], pause: 5) { writers in
+            let clock = ContinuousClock()
+            let end = clock.now + .seconds(4)
+            while clock.now < end {
+                guard let (id, text) = writers[searches % 2].latest else { continue }
+                let start = clock.now
+                let answer = try await wax.recall(text, limit: 5)
+                slowest = max(slowest, (clock.now - start).seconds)
+                if !answer.hits.contains(where: { $0.memory.id == id }) {
+                    late += 1
+                    let found = answer.hits.map { "“\($0.text)”" }.joined(separator: ", ")
+                    await bench.note("Missed “\(text)”, but found: \(found). Complete: \(answer.isComplete).")
+                }
+                searches += 1
             }
-            let start = clock.now
-            let answer = try await wax.recall(text, limit: 5)
-            slowest = max(slowest, (clock.now - start).seconds)
-            if !answer.hits.contains(where: { $0.memory.id == id }) {
-                late += 1
-                await bench.note(
-                    "Missed “\(text)”, but found: \(answer.hits.map { "“\($0.text)”" }.joined(separator: ", ")). "
-                        + "Complete: \(answer.isComplete).")
-            }
-            searches += 1
         }
-        writers.forEach { $0.kill() }
-        var saved = 0
-        for writer in writers { saved += await writer.finished().count }
+        let saved = outcomes.map(\.saved.count)
+        await bench.expect(
+            outcomes.allSatisfy { $0.wasKilled && $0.saved.count > 50 }, "The others saved \(saved[0]) and \(saved[1]) memories.")
         let there = try await wax.stats().ever
-        await bench.expect(searches > 20, "\(searches) searches while the others saved \(saved) memories.")
+        await bench.expect(searches > 20, "This one searched \(searches) times meanwhile.")
         await bench.expect(late == 0, "\(late) searches missed what another program had just saved.")
-        await bench.expect(there >= saved, "The store holds \(there) memories.")
+        await bench.expect(there >= saved.reduce(0, +), "The store holds \(there) memories.")
         await bench.note("The slowest search took \(milliseconds(slowest)), waiting for the model included.")
     }
 
     static let forgets = Check(
         id: "forgets", title: "Forgetting leaves nothing behind",
-        about: "Saves a secret among other memories, corrects it once, and forgets it. Then looks for its words in "
-            + "every byte of every file of the store."
+        about: "Saves a secret among 1,500 other memories, corrects it once, and forgets it. Then looks for its words "
+            + "in every byte of every file, and whether the index file that knew them is gone."
     ) { bench in
         let wax = try await WaxStore.open(at: bench.store)
         try await wax.remember(Examples.many(300))
         let id = try await wax.remember("The code of the safe is QUARTZ-7731-HERON.", in: "secrets")
         let new = try await wax.correct(id, to: "The code of the safe is now VELVET-2208-OTTER.")
-        try await wax.remember(Examples.many(600).suffix(300))
+        try await wax.remember(Examples.many(1500).suffix(1200))
         try await wax.settle()
         let secrets = ["QUARTZ-7731", "7731-HERON", "VELVET-2208", "2208-OTTER"]
         let before = try files(in: bench.store, holding: secrets)
         await bench.expect(!before.isEmpty, "Before, its words are in: \(before.sorted().joined(separator: ", ")).")
+        // The index holds numbers instead of words, so its files are known by their names. With this
+        // few memories there is only one, with everything in it.
+        let index = bench.store.appending(path: "index").path(percentEncoded: false)
+        let indexBefore = try FileManager.default.contentsOfDirectory(atPath: index)
+        await bench.expect(indexBefore.count == 1, "The index is \(indexBefore.count) file.")
         let hit = try await wax.recall("what opens the safe?", limit: 1).hits.first
         await bench.expect(hit?.memory.id == new, "A search finds it.")
 
         let gone = try await wax.forget(new)
-        await bench.expect(Set(gone.ids) == [id, new], "Forgetting it erases both versions.")
-        try await wax.settle()
+        await bench.expect(Set(gone.ids) == [id, new] && gone.isComplete, "Forgetting it erases both versions at once.")
         let after = try files(in: bench.store, holding: secrets)
         await bench.expect(after.isEmpty, "After, its words are in \(after.isEmpty ? "no file" : after.joined(separator: ", ")).")
+        let indexAfter = try FileManager.default.contentsOfDirectory(atPath: index)
+        await bench.expect(
+            !indexAfter.isEmpty && Set(indexAfter).isDisjoint(with: indexBefore), "The index was written again without it.")
         let still = try await wax.recall("what opens the safe?", limit: 50).hits
         await bench.expect(!still.contains { [id, new].contains($0.memory.id) }, "No search finds it.")
         let left = try await wax.stats().current
-        await bench.expect(left == 600, "The other \(left) memories are still there.")
+        await bench.expect(left == 1500, "The other \(left) memories are still there.")
     }
 
     static let repairs = Check(
@@ -260,25 +267,52 @@ private func files(in folder: URL, holding words: [String]) throws -> [String] {
 
 /// Another program that saves to the store until it is killed.
 private final class Writer: @unchecked Sendable {
+    struct Outcome {
+        /// Everything it said it had saved.
+        let saved: [(UUID, String)]
+        /// False if it stopped by itself, which it never should.
+        let wasKilled: Bool
+    }
+
     private let process = Process()
     private let lock = NSLock()
     private var buffer = Data()
     private var lines: [(UUID, String)] = []
-    private let done = AsyncStream.makeStream(of: Never.self)
-    private let output: FileHandle
+    private let output = AsyncStream.makeStream(of: Never.self)
+    private let end = AsyncStream.makeStream(of: Never.self)
 
-    /// `pause` is the time between two saves, in milliseconds.
-    init(_ bench: Bench, name: String, pause: Int = 0) throws {
+    /// Starts one for each name, waits until all of them have saved something, does `work`, and
+    /// kills them, the harshest way: they get no chance to do anything more. `pause` is the time
+    /// between two saves, in milliseconds.
+    static func run(
+        _ bench: Bench, names: [String], pause: Int = 0, while work: ([Writer]) async throws -> Void
+    ) async throws -> [Outcome] {
+        var writers: [Writer] = []
+        defer { writers.forEach { $0.kill() } }
+        for name in names { try writers.append(Writer(bench, name: name, pause: pause)) }
+        let clock = ContinuousClock()
+        let late = clock.now + .seconds(30)
+        while writers.contains(where: { $0.latest == nil && $0.process.isRunning }), clock.now < late {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await work(writers)
+        writers.forEach { $0.kill() }
+        var outcomes: [Outcome] = []
+        for writer in writers { outcomes.append(await writer.outcome()) }
+        return outcomes
+    }
+
+    private init(_ bench: Bench, name: String, pause: Int) throws {
         process.executableURL = bench.helper
         process.arguments = ["writer", bench.store.path(percentEncoded: false), name, "\(pause)"]
         let pipe = Pipe()
         process.standardOutput = pipe
-        output = pipe.fileHandleForReading
+        process.terminationHandler = { [end] _ in end.continuation.finish() }
         try process.run()
         // A thread of its own, because reading waits.
         Thread.detachNewThread { [self] in
-            while case let data = output.availableData, !data.isEmpty { took(data) }
-            done.continuation.finish()
+            while case let data = pipe.fileHandleForReading.availableData, !data.isEmpty { took(data) }
+            output.continuation.finish()
         }
     }
 
@@ -296,27 +330,24 @@ private final class Writer: @unchecked Sendable {
         }
     }
 
-    func latest() -> (UUID, String)? {
+    /// The last thing it saved.
+    var latest: (UUID, String)? {
         lock.withLock { lines.last }
     }
 
-    /// The harshest way: the program gets no chance to do anything more.
-    func kill() {
-        _ = signal(process.processIdentifier, SIGKILL)
-    }
-    private func signal(_ id: Int32, _ what: Int32) -> Int32 {
+    private func kill() {
+        guard process.isRunning else { return }
         #if canImport(Darwin)
-        Darwin.kill(id, what)
+        _ = Darwin.kill(process.processIdentifier, SIGKILL)
         #else
-        Glibc.kill(id, what)
+        _ = Glibc.kill(process.processIdentifier, SIGKILL)
         #endif
     }
 
-    /// Everything it said it had saved.
-    func finished() async -> [(UUID, String)] {
-        for await _ in done.stream {}
-        process.waitUntilExit()
-        return lock.withLock { lines }
+    private func outcome() async -> Outcome {
+        for await _ in output.stream {}
+        for await _ in end.stream {}
+        return Outcome(saved: lock.withLock { lines }, wasKilled: process.terminationReason == .uncaughtSignal)
     }
 }
 

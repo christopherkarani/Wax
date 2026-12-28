@@ -40,7 +40,7 @@ public final class WaxStore: Sendable {
             var store: OpaquePointer?
             var path = folder.path(percentEncoded: false)
             let reply = path.withUTF8 { wax_open($0.baseAddress, $0.count, &store) }
-            let _: Nothing? = try result(of: reply)
+            let _: Nothing = try result(of: reply)
             guard let store else { throw WaxError(kind: .internal, message: "the store did not open") }
             return WaxStore(folder: folder, handle: Handle(store: store))
         }
@@ -59,13 +59,15 @@ public final class WaxStore: Sendable {
     /// Saves many texts at once, all or none. Much quicker than one by one.
     @discardableResult
     public func remember(_ memories: [NewMemory]) async throws -> [Memory.ID] {
-        try await call(Remember(memories: memories))
+        let reply: Saved = try await call(Remember(memories: memories))
+        return reply.ids
     }
 
     /// Replaces the text of a memory. The old text stays in its history, but is no longer found.
     @discardableResult
     public func correct(_ id: Memory.ID, to text: String, from who: Speaker = .user) async throws -> Memory.ID {
-        try await call(Correct(id: id, text: text, who: who))
+        let reply: Corrected = try await call(Correct(id: id, text: text, who: who))
+        return reply.id
     }
 
     /// Erases memories and every older version of them, for good.
@@ -95,23 +97,28 @@ public final class WaxStore: Sendable {
     // MARK: Looking around
 
     public func memory(_ id: Memory.ID) async throws -> Memory? {
-        try await call(One(do: "get", id: id))
+        let reply: Found = try await call(One(do: "get", id: id))
+        return reply.memory
     }
 
     /// Every version of a memory, the oldest first.
     public func history(of id: Memory.ID) async throws -> [Memory] {
-        try await call(One(do: "history", id: id))
+        let reply: Memories = try await call(One(do: "history", id: id))
+        return reply.memories
     }
 
     /// The memories, the newest first. For the next page, pass the last one as `before`.
     public func memories(
         in space: String? = nil, before: Memory? = nil, includingEnded: Bool = false, limit: Int = 50
     ) async throws -> [Memory] {
-        try await call(List(space: space, before: before?.sequence, ended: includingEnded, limit: limit))
+        let list = List(space: space, before: before?.sequence, ended: includingEnded, limit: max(0, limit))
+        let reply: Memories = try await call(list)
+        return reply.memories
     }
 
     public func spaces() async throws -> [Space] {
-        try await call(Plain(do: "spaces"))
+        let reply: Spaces = try await call(Plain(do: "spaces"))
+        return reply.spaces
     }
 
     public func stats() async throws -> Stats {
@@ -134,14 +141,16 @@ public final class WaxStore: Sendable {
     /// `patience`.
     @discardableResult
     public func settle(patience: Duration = .seconds(60)) async throws -> Bool {
-        try await call(Settle(patience: patience.milliseconds))
+        let reply: Settled = try await call(Settle(patience: patience.milliseconds))
+        return reply.settled
     }
 
     /// Reads every file of the store and compares it with its checksum. The number of index files
     /// that were damaged: they are made again from the log, and nothing is lost.
     @discardableResult
     public func check() async throws -> Int {
-        try await call(Plain(do: "check"))
+        let reply: Checked = try await call(Plain(do: "check"))
+        return reply.damaged
     }
 
     // MARK: Underneath
@@ -149,8 +158,10 @@ public final class WaxStore: Sendable {
     /// Calls can wait for the disk, so they must not run on the threads that Swift's tasks share.
     private static let queue = DispatchQueue(label: "wax", qos: .userInitiated, attributes: .concurrent)
 
+    /// What was begun is finished, also when the task is cancelled meanwhile.
     private static func away<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { done in
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { done in
             queue.async { done.resume(with: Result(catching: work)) }
         }
     }
@@ -190,6 +201,27 @@ private struct Reply<T: Decodable>: Decodable {
 }
 
 private struct Nothing: Decodable {}
+private struct Saved: Decodable {
+    let ids: [Memory.ID]
+}
+private struct Corrected: Decodable {
+    let id: Memory.ID
+}
+private struct Found: Decodable {
+    let memory: Memory?
+}
+private struct Memories: Decodable {
+    let memories: [Memory]
+}
+private struct Spaces: Decodable {
+    let spaces: [Space]
+}
+private struct Settled: Decodable {
+    let settled: Bool
+}
+private struct Checked: Decodable {
+    let damaged: Int
+}
 
 private struct Plain: Encodable {
     let `do`: String
@@ -238,6 +270,7 @@ private struct Settle: Encodable {
 extension Duration {
     var milliseconds: Int64 {
         let (seconds, attoseconds) = components
-        return max(0, seconds) * 1000 + max(0, attoseconds) / 1_000_000_000_000_000
+        // A hundred years is as good as forever.
+        return min(max(0, seconds), 3_200_000_000) * 1000 + max(0, attoseconds) / 1_000_000_000_000_000
     }
 }

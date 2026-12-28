@@ -18,7 +18,7 @@ use std::{
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
 const VERSION: i32 = 1;
 /// The longest text of one memory, in bytes: a long book.
-const LONGEST: usize = 16 << 20;
+pub const LONGEST: usize = 16 << 20;
 
 const SCHEMA: &str = "
 -- What was said or done, in the order it reached this store. Rows are never removed.
@@ -71,8 +71,8 @@ END;
 
 -- Everything below is made from the log and can be made again.
 
--- Not yet read by the model.
-CREATE TABLE todo (seq INTEGER PRIMARY KEY);
+-- Not yet read by the model, or only as many passages as it says here.
+CREATE TABLE todo (seq INTEGER PRIMARY KEY, passages INTEGER NOT NULL DEFAULT 0);
 -- Read, but not yet in a segment.
 CREATE TABLE pending (
   row    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -206,6 +206,15 @@ pub struct Entry {
     pub replaces: Option<Id>,
     /// False once it is replaced or forgotten.
     pub current: bool,
+}
+
+/// What came of saving.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// Of each, in order: the old one, for a key that was saved before.
+    pub ids: Vec<Id>,
+    /// How many were not saved before.
+    pub new: usize,
 }
 
 /// What forgetting did.
@@ -351,7 +360,7 @@ fn write(t: &Transaction, origin: i64, now: i64, r: Record) -> Result<(u64, Id)>
     .execute(params![id, origin, r.kind, r.target, r.shelf, r.at, now, r.key, r.meta, r.text])?;
     let seq = t.last_insert_rowid() as u64;
     if r.text.is_some() {
-        t.prepare_cached("INSERT INTO todo VALUES (?)")?.execute([seq])?;
+        t.prepare_cached("INSERT INTO todo (seq) VALUES (?)")?.execute([seq])?;
     }
     Ok((seq, id))
 }
@@ -375,14 +384,13 @@ fn sound(text: &str) -> Result<()> {
 }
 
 impl Store {
-    /// Adds to the log, all or nothing. Once this returns, it is on disk. Gives back the id of
-    /// each, in order: the old one, for a key that was saved before.
-    pub fn save(&self, all: &[New]) -> Result<Vec<Id>> {
+    /// Adds to the log, all or nothing. Once this returns, it is on disk.
+    pub fn save(&self, all: &[New]) -> Result<Saved> {
         all.iter().try_for_each(|n| sound(&n.text))?;
         let mut c = self.writer();
         let t = c.transaction_with_behavior(Immediate)?;
         let now = now();
-        let mut ids = Vec::with_capacity(all.len());
+        let (mut ids, mut new) = (Vec::with_capacity(all.len()), 0);
         for n in all {
             if let Some(key) = &n.key {
                 let mut old = t.prepare_cached("SELECT id FROM log WHERE key = ? ORDER BY seq LIMIT 1")?;
@@ -390,6 +398,11 @@ impl Store {
                     ids.push(id);
                     continue;
                 }
+            }
+            if let Some(meta) = &n.meta
+                && !t.prepare_cached("SELECT json_valid(?)")?.query_row([meta], |r| r.get(0))?
+            {
+                return Err(Error::Invalid("the notes on a memory have to be JSON"));
             }
             let shelf = shelf(&t, &n.space, &n.thread, n.who)?;
             let (key, meta) = (n.key.as_deref(), n.meta.as_deref());
@@ -403,9 +416,10 @@ impl Store {
                 text: Some(&n.text),
             };
             ids.push(write(&t, self.origin, now, r)?.1);
+            new += 1;
         }
         t.commit()?;
-        Ok(ids)
+        Ok(Saved { ids, new })
     }
 
     /// Replaces the text of a memory. The old one stays in the log, but is no longer found.

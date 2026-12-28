@@ -4,16 +4,21 @@ use crate::Reader;
 use std::{
     collections::HashSet,
     ops::RangeInclusive,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Stats, Store, Who};
+use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Saved, Stats, Store, Todo, Who};
 
+const ALL: RangeInclusive<u64> = 0..=u64::MAX;
 /// Text the background thread takes on at once, in bytes. A search may have to wait for it.
 const BATCH: usize = 1 << 15;
-/// Text that a search reads itself at once. It leaves longer ones to the background thread.
+/// Text that a search reads itself at once, and a text that others do not have to wait for.
 const SHORT: usize = 1 << 14;
 
 /// An open store of memories. Any number of threads may use it at once, and so may other programs.
@@ -31,6 +36,8 @@ pub(crate) struct Shared {
     pub threads: usize,
     state: Mutex<State>,
     changed: Condvar,
+    /// The same as in the state, for looking at it often.
+    closing: AtomicBool,
 }
 
 #[derive(Default)]
@@ -39,11 +46,15 @@ struct State {
     taken: HashSet<u64>,
     /// How often a thread has finished such reading.
     finished: u64,
+    /// How many threads wait for everything to be read.
+    waiting: usize,
     /// Something was saved, or changed, since the background thread last looked.
     news: bool,
     closing: bool,
     /// Text that one thread reads in a second, in bytes, as far as known.
     speed: f64,
+    /// How many passages the model could not read.
+    failed: usize,
     /// What went wrong the last time the background thread did something, if it did.
     trouble: Option<String>,
 }
@@ -54,7 +65,14 @@ impl Wax {
         let store = Store::open(folder, reader.codes())?;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let state = Mutex::new(State { news: true, speed: 10e3, ..State::default() });
-        let shared = Arc::new(Shared { store, reader, threads, state, changed: Condvar::new() });
+        let shared = Arc::new(Shared {
+            store,
+            reader,
+            threads,
+            state,
+            changed: Condvar::new(),
+            closing: AtomicBool::new(false),
+        });
         let worker = std::thread::Builder::new().name("wax".into()).spawn({
             let shared = shared.clone();
             move || shared.work()
@@ -64,13 +82,13 @@ impl Wax {
 
     /// Saves one memory. It is on disk when this returns.
     pub fn remember(&self, new: New) -> Result<Id> {
-        Ok(self.remember_all(&[new])?[0])
+        Ok(self.remember_all(&[new])?.ids[0])
     }
     /// Saves many at once, all or none. Much quicker than one by one.
-    pub fn remember_all(&self, all: &[New]) -> Result<Vec<Id>> {
-        let ids = self.shared.store.save(all)?;
+    pub fn remember_all(&self, all: &[New]) -> Result<Saved> {
+        let saved = self.shared.store.save(all)?;
         self.shared.wake();
-        Ok(ids)
+        Ok(saved)
     }
     /// Replaces the text of a memory. The old text stays in its history, but is no longer found.
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
@@ -105,14 +123,16 @@ impl Wax {
     }
     /// Why the last work in the background failed, if it did. It is tried again.
     pub fn trouble(&self) -> Option<String> {
-        self.shared.state().trouble.clone()
+        let s = self.shared.state();
+        let unread = || (s.failed > 0).then(|| format!("the model could not read {} passages", s.failed));
+        s.trouble.clone().or_else(unread)
     }
 
     /// Waits until the model has read everything that was saved so far and the index is tidy, or
     /// until the time is up. Returns whether it got there.
     pub fn settle(&self, most: Duration) -> Result<bool> {
         let end = Instant::now() + most;
-        if !self.shared.read_all(usize::MAX, end)? {
+        if !self.shared.read_all(end)? {
             return Ok(false);
         }
         while self.shared.store.tidy()? {
@@ -133,10 +153,11 @@ impl Wax {
 
 impl Drop for Wax {
     fn drop(&mut self) {
+        self.shared.closing.store(true, Ordering::Relaxed);
         self.shared.state().closing = true;
         self.shared.changed.notify_all();
         if let Some(w) = self.worker.take() {
-            // It stops after the texts it is busy with.
+            // It stops after the passages it is busy with.
             let _ = w.join();
         }
     }
@@ -152,8 +173,6 @@ impl Shared {
     }
 
     fn work(&self) {
-        // Half of the cores, so that the rest of the computer stays quick.
-        let threads = (self.threads / 2).max(1);
         let mut wait = Duration::from_secs(1);
         loop {
             {
@@ -174,7 +193,8 @@ impl Shared {
                 }
                 s.news = false;
             }
-            let result = self.do_all(threads);
+            let result = catch_unwind(AssertUnwindSafe(|| self.do_all()))
+                .unwrap_or(Err(Error::Invalid("something is wrong in Wax itself; please report it")));
             let mut s = self.state();
             s.trouble = result.as_ref().err().map(Error::to_string);
             if result.is_err() {
@@ -188,9 +208,29 @@ impl Shared {
         }
     }
 
-    fn do_all(&self, threads: usize) -> Result<()> {
-        while !self.state().closing {
-            let read = self.read_some(BATCH, false, threads, |_, _| true)?;
+    fn do_all(&self) -> Result<()> {
+        while !self.closing.load(Ordering::Relaxed) {
+            // Half of the cores, so that the rest of the computer stays quick, unless someone waits.
+            let half = self.state().waiting == 0;
+            let threads = if half { self.threads.div_ceil(2) } else { self.threads };
+            let read = match self.store.reading()? {
+                Some(_reading) => {
+                    let mut any = false;
+                    self.read_some(ALL, BATCH, false, threads, None, |long| {
+                        // Nobody should have to wait for a short text because of a long one.
+                        let take = !any || long <= SHORT;
+                        any |= take;
+                        take
+                    })?
+                }
+                None => {
+                    // Another program is reading the same ones. See in a moment what it has left.
+                    let s = self.state();
+                    let pause = Duration::from_millis(200);
+                    let _ = self.changed.wait_timeout_while(s, pause, |s| !s.closing);
+                    self.store.unread(ALL, 1, false, |_, _| true)? > 0
+                }
+            };
             if !self.store.tidy()? && !read {
                 return Ok(());
             }
@@ -198,32 +238,35 @@ impl Shared {
         Ok(())
     }
 
-    /// Has the model read some new texts that no other thread is reading, of the entries that
-    /// `take` says yes to. Returns whether there were any.
+    /// Has the model read some new texts in `range` that no other thread is reading, of those that
+    /// `take` says yes to, given their length. Returns whether there were any.
     fn read_some(
         &self,
+        range: RangeInclusive<u64>,
         bytes: usize,
         newest: bool,
         threads: usize,
-        take: impl Fn(u64, usize) -> bool,
+        end: Option<Instant>,
+        mut take: impl FnMut(usize) -> bool,
     ) -> Result<bool> {
         let mine = Claim::take(self, |taken| {
-            self.store.todo(bytes, newest, |seq, long| take(seq, long) && !taken.contains(&seq))
+            self.store.todo(range, bytes, newest, |seq, long| !taken.contains(&seq) && take(long))
         })?;
-        if mine.todo.is_empty() {
-            return Ok(false);
-        }
-        let texts: Vec<&str> = mine.todo.iter().map(|t| t.text.as_str()).collect();
-        let size: usize = texts.iter().map(|t| t.len()).sum();
+        let Some(mine) = mine else { return Ok(false) };
         let start = Instant::now();
-        let ready = self.reader.read(&texts, threads);
-        if size > 1000 {
-            let speed = size as f64 / start.elapsed().as_secs_f64().max(1e-6) / threads as f64;
+        let read = self.reader.read(&mine.todo, threads, || self.closing.load(Ordering::Relaxed));
+        let passages = read.iter().flat_map(|r| &r.read.passages);
+        let size: usize = passages.map(|p| (p.end - p.start) as usize).sum();
+        {
             let mut s = self.state();
-            s.speed += (speed - s.speed) / 4.0;
+            s.failed += read.iter().map(|r| r.failed).sum::<usize>();
+            if size > 1000 {
+                let speed = size as f64 / start.elapsed().as_secs_f64().max(1e-6) / threads as f64;
+                s.speed += (speed - s.speed) / 4.0;
+            }
         }
-        let done: Vec<_> = mine.todo.iter().map(|t| t.seq).zip(ready).collect();
-        self.store.done(&done)?;
+        let read: Vec<_> = read.into_iter().map(|r| r.read).collect();
+        self.store.done(&read, end)?;
         Ok(true)
     }
 
@@ -232,79 +275,107 @@ impl Shared {
         (self.state().speed * self.threads as f64 * time.as_secs_f64()) as usize
     }
 
-    /// Makes sure that everything saved before now, except texts over `longest`, can be found.
-    /// Returns whether that was done in time.
-    pub fn read_all(&self, longest: usize, end: Instant) -> Result<bool> {
-        self.read_these(0..=self.store.last()?, longest, end)
+    /// Waits until everything saved before now can be found. Returns whether that was in time.
+    pub fn read_all(&self, end: Instant) -> Result<bool> {
+        let range = 0..=self.store.last()?;
+        // Reading here as well would do the same work twice when several programs wait.
+        self.state().waiting += 1;
+        let _waiting = OnDrop(|| self.state().waiting -= 1);
+        loop {
+            let finished = self.state().finished;
+            if self.store.unread(range.clone(), 1, false, |_, _| true)? == 0 {
+                return Ok(true);
+            }
+            if !self.wait(finished, end) {
+                return Ok(false);
+            }
+        }
     }
 
-    /// The same for a search. If there is far too much to be done in time, it does not try, but
-    /// reads only the newest.
+    /// Waits a moment for others to read something. Returns false once it is too late.
+    fn wait(&self, finished: u64, end: Instant) -> bool {
+        let left = end.saturating_duration_since(Instant::now());
+        let mut s = self.state();
+        if s.taken.is_empty() {
+            // It came from another program, so the background thread does not know of it.
+            s.news = true;
+            self.changed.notify_all();
+        }
+        // Another program may be the one that is reading it, and cannot tell us.
+        let moment = left.min(Duration::from_millis(50));
+        let _ = self.changed.wait_timeout_while(s, moment, |s| s.finished == finished);
+        !left.is_zero()
+    }
+
+    /// Makes sure that as much as possible of what was saved before now can be found, and returns
+    /// whether that is everything. Does not wait for texts over `longest`. If there is far too much
+    /// to be done in time, it does not try, but reads only the newest.
     pub fn catch_up(&self, longest: usize, patience: Duration) -> Result<bool> {
         let end = Instant::now() + patience;
         let last = self.store.last()?;
         let possible = self.possible(patience);
-        let wanted = |seq, long| seq <= last && long <= longest;
-        if self.store.unread(possible.saturating_add(1), false, wanted)? <= possible {
-            return self.read_these(0..=last, longest, end);
+        let wanted = |_, long| long <= longest;
+        if self.store.unread(0..=last, possible.saturating_add(1), false, wanted)? <= possible {
+            self.read_these(0..=last, longest, end)?;
+        } else if possible > 0 {
+            let mut first = last + 1;
+            self.store.unread(0..=last, SHORT.min(possible), true, |seq, long| {
+                first = if long <= longest { seq } else { first };
+                long <= longest
+            })?;
+            self.read_these(first..=last, longest, end)?;
         }
-        let mut first = last + 1;
-        self.store.unread(SHORT.min(possible), true, |seq, long| {
-            let take = seq <= last && long <= SHORT;
-            first = if take { seq } else { first };
-            take
-        })?;
-        self.read_these(first..=last, SHORT, end)?;
-        Ok(false)
+        Ok(self.store.unread(0..=last, 1, true, |_, _| true)? == 0)
     }
 
-    fn read_these(&self, entries: RangeInclusive<u64>, longest: usize, end: Instant) -> Result<bool> {
-        let wanted = |seq, long| entries.contains(&seq) && long <= longest;
+    fn read_these(&self, range: RangeInclusive<u64>, longest: usize, end: Instant) -> Result<bool> {
         loop {
             let finished = self.state().finished;
-            // A few at a time, to look at the clock in between.
-            let few = self.possible(end.saturating_duration_since(Instant::now()) / 4).clamp(1, SHORT);
-            if self.read_some(few, true, self.threads, |seq, long| wanted(seq, long) && long <= SHORT)? {
-                if Instant::now() > end {
-                    return Ok(false);
-                }
+            // A few at a time, to look at the clock in between, and nothing that takes too long.
+            let able = self.possible(end.saturating_duration_since(Instant::now()));
+            let (few, longest_now) = ((able / 4).clamp(1, SHORT), able.min(longest).min(1 << 16));
+            if able > 0
+                && self.read_some(range.clone(), few, true, self.threads, Some(end), |l| l <= longest_now)?
+            {
                 continue;
             }
-            // Whatever is left is being read by another thread, or is too long to wait for.
-            if self.store.unread(1, true, wanted)? == 0 {
+            // Whatever is left is being read by another thread, or takes too long to read here.
+            if self.store.unread(range.clone(), 1, true, |_, long| long <= longest)? == 0 {
                 return Ok(true);
             }
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if !self.wait(finished, end) {
                 return Ok(false);
             }
-            let mut s = self.state();
-            if s.taken.is_empty() {
-                // It came from another program, so the background thread does not know of it.
-                s.news = true;
-                self.changed.notify_all();
-            }
-            // Another program may be the one that is reading it, and cannot tell us.
-            let wait = left.min(Duration::from_millis(50));
-            let _ = self.changed.wait_timeout_while(s, wait, |s| s.finished == finished);
         }
+    }
+}
+
+/// Does something when dropped, however that comes about.
+struct OnDrop<F: FnMut()>(F);
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 
 /// Texts that this thread is reading. Given back when dropped, whatever happens.
 struct Claim<'a> {
     shared: &'a Shared,
-    todo: Vec<wax_store::Todo>,
+    todo: Vec<Todo>,
 }
 impl<'a> Claim<'a> {
     fn take(
         shared: &'a Shared,
-        find: impl FnOnce(&HashSet<u64>) -> Result<Vec<wax_store::Todo>>,
-    ) -> Result<Self> {
+        find: impl FnOnce(&HashSet<u64>) -> Result<Vec<Todo>>,
+    ) -> Result<Option<Self>> {
         let mut s = shared.state();
         let todo = find(&s.taken)?;
         s.taken.extend(todo.iter().map(|t| t.seq));
-        Ok(Self { shared, todo })
+        if todo.is_empty() {
+            // Dropping a claim takes the lock, and wakes the others for nothing.
+            return Ok(None);
+        }
+        Ok(Some(Self { shared, todo }))
     }
 }
 impl Drop for Claim<'_> {

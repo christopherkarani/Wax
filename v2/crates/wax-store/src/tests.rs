@@ -38,13 +38,21 @@ fn read(text: &str) -> Vec<Ready> {
     };
     words.chunks(5).enumerate().map(one).collect()
 }
+/// What the model makes of the next passages of an entry, `most` of them.
+fn read_on(t: &Todo, most: usize) -> Read {
+    let mut passages = read(&t.text);
+    let to = (t.from + most).min(passages.len());
+    let rest = to < passages.len();
+    passages.truncate(to);
+    Read { seq: t.seq, from: t.from, to, passages: passages.split_off(t.from.min(to)), rest }
+}
 fn read_all(s: &Store) -> Result<()> {
     loop {
-        let todo = s.todo(2000, false, |_, _| true)?;
+        let todo = s.todo(0..=u64::MAX, 2000, false, |_, _| true)?;
         if todo.is_empty() {
             return Ok(());
         }
-        s.done(&todo.iter().map(|t| (t.seq, read(&t.text))).collect::<Vec<_>>())?;
+        s.done(&todo.iter().map(|t| read_on(t, 1000)).collect::<Vec<_>>(), None)?;
     }
 }
 fn settle(s: &Store) {
@@ -70,7 +78,7 @@ fn question(text: &str) -> Question {
 }
 fn find(parts: &[Part], text: &str) -> Vec<(u64, f32)> {
     let asked = Asked::new(parts, &question(text)).unwrap();
-    let found = search(parts, &asked, &Filter::default(), Limits::default());
+    let found = search(parts, &asked, &Filter::default(), Limits::default()).found;
     found.iter().map(|f| (f.entry, f.score)).collect()
 }
 /// What a search has to give, from an index made in one go from the log alone.
@@ -128,9 +136,9 @@ fn saving_correcting_and_forgetting() {
     first.key = Some("a".into());
     first.meta = Some("{\"from\":1}".into());
     first.at = Some(5);
-    let ids = s.save(&[first.clone(), said("the sky is blue"), first.clone()]).unwrap();
+    let ids = s.save(&[first.clone(), said("the sky is blue"), first.clone()]).unwrap().ids;
     assert_eq!((ids.len(), ids[0]), (3, ids[2]), "one key is saved once");
-    assert_eq!(s.save(&[first.clone()]).unwrap()[0], ids[0]);
+    assert_eq!(s.save(&[first.clone()]).unwrap().ids[0], ids[0]);
     assert_eq!(ids[0].to_string().parse::<Id>().unwrap(), ids[0]);
 
     let new = s.correct(ids[0], "my dog is called Max", Who::Agent).unwrap();
@@ -153,7 +161,7 @@ fn saving_correcting_and_forgetting() {
     assert!(s.entry(ids[1]).unwrap().unwrap().current, "all or nothing");
     let e = s.entry(ids[0]).unwrap().unwrap();
     assert_eq!((e.text, e.meta, e.current), (None, None, false));
-    assert_eq!(s.save(&[first]).unwrap()[0], ids[0], "importing again does not bring it back");
+    assert_eq!(s.save(&[first]).unwrap().ids[0], ids[0], "importing again does not bring it back");
     assert_eq!(s.stats().unwrap().current, 1);
     assert!(s.save(&[said("fine"), said(" \n")]).is_err());
     assert_eq!(s.stats().unwrap().current, 1, "all or nothing");
@@ -171,7 +179,7 @@ fn forgotten_text_is_nowhere_on_disk() {
         for i in 0..40 {
             s.save(&[said(format!("filler number {i} of stage {stage}"))]).unwrap();
         }
-        let id = s.save(&[said(secret)]).unwrap()[0];
+        let id = s.save(&[said(secret)]).unwrap().ids[0];
         match stage {
             0 => {}
             1 => read_all(&s).unwrap(),
@@ -190,7 +198,7 @@ fn forgotten_text_is_nowhere_on_disk() {
         // has changed, are not in use, but still have to go.
         let index = dir.path().join("index");
         let s = open(dir.path());
-        let id = s.save(&[said(secret)]).unwrap()[0];
+        let id = s.save(&[said(secret)]).unwrap().ids[0];
         for i in 0..20 {
             s.save(&[said(format!("more filler {i}"))]).unwrap();
         }
@@ -227,7 +235,7 @@ fn the_index_always_agrees_with_the_log() {
             };
             let texts: Vec<New> = (0..4).map(|_| said(text())).collect();
             match r.below(100) {
-                0..45 => live.extend(s.save(&texts[..1 + r.below(4)]).unwrap()),
+                0..45 => live.extend(s.save(&texts[..1 + r.below(4)]).unwrap().ids),
                 45..52 if !live.is_empty() => {
                     let i = r.below(live.len());
                     live[i] = s.correct(live[i], &texts[0].text, Who::User).unwrap();
@@ -238,11 +246,15 @@ fn the_index_always_agrees_with_the_log() {
                 }
                 60..80 => {
                     // The other program may read the same ones, or read later ones first.
-                    let mut todo = s.todo(1 + r.below(300), r.below(2) == 0, |_, _| true).unwrap();
+                    let mut todo =
+                        s.todo(0..=u64::MAX, 1 + r.below(300), r.below(2) == 0, |_, _| true).unwrap();
                     if r.below(3) == 0 {
                         todo.drain(..todo.len() / 2);
                     }
-                    s.done(&todo.iter().map(|t| (t.seq, read(&t.text))).collect::<Vec<_>>()).unwrap();
+                    let end = (r.below(2) == 0).then(|| Instant::now() + Duration::from_secs(20));
+                    let most = 1 + r.below(3);
+                    let done: Vec<_> = todo.iter().map(|t| read_on(t, most)).collect();
+                    assert!(s.done(&done, end).unwrap());
                 }
                 80..97 => merged |= s.tidy().unwrap(),
                 _ => {
@@ -318,9 +330,12 @@ fn a_new_model_makes_the_index_again() {
     let new = Store::open(dir.path(), Codes { version: 2, ..CODES }).unwrap();
     assert_eq!((new.stats().unwrap().unread, new.view().unwrap().passages()), (103, 0));
     assert!(matches!(old.view(), Err(Error::Changed)));
-    assert!(matches!(old.done(&[(1, vec![])]), Err(Error::Changed)));
+    assert!(matches!(old.done(&[Read { seq: 1, ..Read::default() }], None), Err(Error::Changed)));
     let bad = Ready { codes: vec![], ..read("one")[0].clone() };
-    assert!(matches!(new.done(&[(1, vec![bad])]), Err(Error::Invalid(_))));
+    assert!(matches!(
+        new.done(&[Read { seq: 1, passages: vec![bad], ..Read::default() }], None),
+        Err(Error::Invalid(_))
+    ));
     assert!(matches!(Store::open(dir.path(), CODES), Err(Error::Newer)));
     settle(&new);
     assert_eq!(find(&new.view().unwrap().parts(), "thing"), find_in_log(&new, "thing"));
@@ -434,7 +449,9 @@ fn everything_at_once() {
                 let (s, mut r, mut mine) = (open(folder), Rng(i), Vec::new());
                 while Instant::now() < end {
                     match r.below(12) {
-                        0..5 => mine.extend(s.save(&[said(format!("w{} by w{i}", r.below(50)))]).unwrap()),
+                        0..5 => {
+                            mine.extend(s.save(&[said(format!("w{} by w{i}", r.below(50)))]).unwrap().ids)
+                        }
                         5 if !mine.is_empty() => {
                             let at = r.below(mine.len());
                             let text = format!("w{} changed", r.below(50));
@@ -481,7 +498,7 @@ fn child() {
     let mut mine = Vec::new();
     for i in 0.. {
         let text = format!("child {name} item {i} w{}", r.below(40));
-        let id = s.save(&[said(text.clone())]).unwrap()[0];
+        let id = s.save(&[said(text.clone())]).unwrap().ids[0];
         println!("saved {id} {text}");
         mine.push(id);
         if r.below(6) == 0 {

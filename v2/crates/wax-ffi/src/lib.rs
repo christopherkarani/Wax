@@ -27,9 +27,12 @@ fn invalid(why: &'static str) -> String {
 }
 
 /// # Safety
-/// `folder` points to `length` bytes, and `store` to a place for a pointer.
+/// `folder` points to `length` bytes. `store` points to a place for a pointer, or is null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wax_open(folder: *const u8, length: usize, store: *mut *mut Wax) -> *mut c_char {
+    if store.is_null() {
+        return reply(invalid("there is no place to put the store"));
+    }
     let open = || {
         // SAFETY: the caller promises it.
         let folder = unsafe { text(folder, length) }.filter(|f| !f.is_empty());
@@ -37,11 +40,10 @@ pub unsafe extern "C" fn wax_open(folder: *const u8, length: usize, store: *mut 
         Wax::open(Path::new(folder), Reader::bundled()).map_err(|e| json::failure(&e).to_string())
     };
     let opened = catch_unwind(AssertUnwindSafe(open));
-    let (at, said) =
-        match opened.unwrap_or_else(|_| Err(invalid("something is wrong in Wax itself; please report it"))) {
-            Ok(wax) => (Box::into_raw(Box::new(wax)), r#"{"ok":null}"#.to_owned()),
-            Err(said) => (std::ptr::null_mut(), said),
-        };
+    let (at, said) = match opened.unwrap_or_else(|_| Err(json::mistake().to_string())) {
+        Ok(wax) => (Box::into_raw(Box::new(wax)), r#"{"ok":{}}"#.to_owned()),
+        Err(said) => (std::ptr::null_mut(), said),
+    };
     // SAFETY: the caller promises it.
     unsafe { store.write(at) };
     reply(said)
@@ -114,14 +116,14 @@ mod tests {
         unsafe {
             assert_eq!(
                 take(wax_open(folder.as_ptr(), folder.len(), &mut store))["ok"],
-                serde_json::Value::Null
+                serde_json::json!({})
             );
             let call = |r: &str| take(wax_call(store, r.as_ptr(), r.len()));
             let ids = call(
                 r#"{"do":"remember","memories":[{"text":"The cat is called Miso.","space":"home","at":5,"meta":{"a":[1]}},
                    {"text":"Rent is due on the first.\u0000","who":"agent","key":"k"}]}"#,
             );
-            let id = ids["ok"][0].as_str().unwrap().to_owned();
+            let id = ids["ok"]["ids"][0].as_str().unwrap().to_owned();
             let a = call(
                 r#"{"do":"recall","question":"what is the cat's name?","explain":true,"patience":60000,"limit":1}"#,
             );
@@ -133,19 +135,25 @@ mod tests {
             );
             let new = call(&format!(r#"{{"do":"correct","id":"{id}","text":"The cat is called Tofu."}}"#));
             assert_eq!(
-                call(&format!(r#"{{"do":"history","id":{}}}"#, new["ok"]))["ok"].as_array().unwrap().len(),
+                call(&format!(r#"{{"do":"history","id":{}}}"#, new["ok"]["id"]))["ok"]["memories"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
                 2
             );
-            assert_eq!(call(r#"{"do":"list","space":"home"}"#)["ok"][0]["text"], "The cat is called Tofu.");
-            assert_eq!(call(r#"{"do":"spaces"}"#)["ok"].as_array().unwrap().len(), 2);
-            let gone = call(&format!(r#"{{"do":"forget","ids":[{}]}}"#, new["ok"]));
+            assert_eq!(
+                call(r#"{"do":"list","space":"home"}"#)["ok"]["memories"][0]["text"],
+                "The cat is called Tofu."
+            );
+            assert_eq!(call(r#"{"do":"spaces"}"#)["ok"]["spaces"].as_array().unwrap().len(), 2);
+            let gone = call(&format!(r#"{{"do":"forget","ids":[{}]}}"#, new["ok"]["id"]));
             assert_eq!(
                 (gone["ok"]["ids"].as_array().unwrap().len(), &gone["ok"]["complete"]),
                 (2, &true.into())
             );
-            assert_eq!(call(r#"{"do":"settle","patience":60000}"#)["ok"], true);
+            assert_eq!(call(r#"{"do":"settle","patience":60000}"#)["ok"]["settled"], true);
             assert_eq!(call(r#"{"do":"stats"}"#)["ok"]["current"], 1);
-            assert_eq!(call(r#"{"do":"check"}"#)["ok"], 0);
+            assert_eq!(call(r#"{"do":"check"}"#)["ok"]["damaged"], 0);
             assert_eq!(
                 call(&format!(r#"{{"do":"get","id":"{id}"}}"#))["ok"]["text"],
                 serde_json::Value::Null
@@ -156,6 +164,8 @@ mod tests {
                 (r#"{"do":"recall"}"#, "invalid"),
                 (r#"{"do":"stats","typo":1}"#, "invalid"),
                 (r#"{"do":"get","id":"7"}"#, "invalid"),
+                (r#"["stats"]"#, "invalid"),
+                (r#"{"do":"remember","memories":[["A text."]]}"#, "invalid"),
                 (r#"{"do":"correct","id":"00000000-0000-7000-8000-000000000000","text":"x"}"#, "not_found"),
             ] {
                 assert_eq!(call(wrong)["error"]["kind"], kind, "{wrong}");
@@ -167,6 +177,7 @@ mod tests {
             let file = file.to_str().unwrap();
             assert_eq!(take(wax_open(file.as_ptr(), file.len(), &mut store))["error"]["kind"], "not_a_store");
             assert!(store.is_null());
+            assert_eq!(take(wax_open(file.as_ptr(), 1, std::ptr::null_mut()))["error"]["kind"], "invalid");
             wax_free(std::ptr::null_mut());
             wax_close(std::ptr::null_mut());
         }

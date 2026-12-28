@@ -16,6 +16,7 @@ use rusqlite::{
 use std::{
     fs::{self, File, TryLockError},
     io::Write,
+    ops::RangeInclusive,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -40,6 +41,21 @@ const STEP: usize = 8;
 pub struct Todo {
     pub seq: u64,
     pub text: String,
+    /// How many of its passages the model has read already.
+    pub from: usize,
+}
+
+/// What the model has read of one entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Read {
+    pub seq: u64,
+    /// Which passages this is about: from this number up to another. If another process has read
+    /// some of them meanwhile, this is left out.
+    pub from: usize,
+    pub to: usize,
+    pub passages: Vec<Ready>,
+    /// There are more passages after these.
+    pub rest: bool,
 }
 
 /// A passage the model has read.
@@ -92,10 +108,21 @@ pub(crate) struct Keeper {
 }
 impl Keeper {
     pub fn new(db: Connection, folder: &Path) -> Result<Self> {
-        // Windows locks only files that are open for reading or for all of writing.
-        let lock =
-            File::options().read(true).write(true).create(true).truncate(false).open(folder.join("lock"))?;
-        Ok(Self { db, lock })
+        Ok(Self { db, lock: lock(&folder.join("lock"))? })
+    }
+}
+
+/// Opens a file that is there only to be locked.
+pub(crate) fn lock(file: &Path) -> Result<File> {
+    // Windows locks only files that are open for reading or for all of writing.
+    Ok(File::options().read(true).write(true).create(true).truncate(false).open(file)?)
+}
+
+/// While this is there, no other program reads new texts in the background.
+pub struct Reading<'a>(&'a File);
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -141,24 +168,28 @@ fn made(c: &Connection) -> Result<Option<(u32, u64)>> {
     Ok(q.query_row([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))).optional()?)
 }
 
-/// Goes through the entries that the model has not read yet until those that `take` says yes to
-/// add up to `bytes`. Returns what they add up to.
+/// Goes through the entries in `range` that the model has not read yet, until those that `take` says
+/// yes to have `bytes` of text. Returns how much they have.
 fn unread(
     c: &Connection,
+    range: RangeInclusive<u64>,
     bytes: usize,
     newest: bool,
-    mut take: impl FnMut(u64, usize) -> Result<bool>,
+    mut take: impl FnMut(u64, usize, usize) -> Result<bool>,
 ) -> Result<usize> {
-    const OLDEST: &str = "SELECT seq, octet_length(text) FROM todo JOIN log USING (seq) ORDER BY seq";
-    const NEWEST: &str = "SELECT seq, octet_length(text) FROM todo JOIN log USING (seq) ORDER BY seq DESC";
+    const OLDEST: &str = "SELECT seq, octet_length(text), passages FROM todo JOIN log USING (seq)
+                          WHERE seq BETWEEN ? AND ? ORDER BY seq";
+    const NEWEST: &str = "SELECT seq, octet_length(text), passages FROM todo JOIN log USING (seq)
+                          WHERE seq BETWEEN ? AND ? ORDER BY seq DESC";
+    let most = |seq: u64| seq.min(i64::MAX as u64);
     let mut q = c.prepare_cached(if newest { NEWEST } else { OLDEST })?;
-    let mut rows = q.query([])?;
+    let mut rows = q.query([most(*range.start()), most(*range.end())])?;
     let mut size = 0;
     while size < bytes
         && let Some(r) = rows.next()?
     {
         let long = r.get::<_, Option<usize>>(1)?.unwrap_or(0);
-        if take(r.get(0)?, long)? {
+        if take(r.get(0)?, long, r.get(2)?)? {
             size += long.max(1);
         }
     }
@@ -166,34 +197,49 @@ fn unread(
 }
 
 impl Store {
-    /// Entries that the model has not read yet, up to about `bytes` of text in all, starting with
-    /// the oldest or the newest. Leaves out those that `take` says no to, given the place in the
-    /// log and the length.
-    pub fn todo(&self, bytes: usize, newest: bool, take: impl Fn(u64, usize) -> bool) -> Result<Vec<Todo>> {
+    /// Entries in `range` of the log that the model has not read yet, up to about `bytes` of text in
+    /// all, starting with the oldest or the newest. Leaves out those that `take` says no to, given
+    /// the place in the log and the length.
+    pub fn todo(
+        &self,
+        range: RangeInclusive<u64>,
+        bytes: usize,
+        newest: bool,
+        mut take: impl FnMut(u64, usize) -> bool,
+    ) -> Result<Vec<Todo>> {
         let r = self.reader();
         let mut text = r.db.prepare_cached("SELECT text FROM log WHERE seq = ? AND text IS NOT NULL")?;
         let mut all = Vec::new();
-        unread(&r.db, bytes, newest, |seq, long| {
+        unread(&r.db, range, bytes, newest, |seq, long, from| {
             let wanted = take(seq, long);
             if wanted {
                 let text = text.query_row([seq], |r| r.get(0)).optional()?.unwrap_or_default();
-                all.push(Todo { seq, text });
+                all.push(Todo { seq, text, from });
             }
             Ok(wanted)
         })?;
         Ok(all)
     }
 
-    /// Goes through the entries that the model has not read yet, starting with the oldest or the
-    /// newest, until those that `take` says yes to have `bytes` of text. Returns how much they
-    /// have.
+    /// The same without the texts. Returns how much text there is.
     pub fn unread(
         &self,
+        range: RangeInclusive<u64>,
         bytes: usize,
         newest: bool,
         mut take: impl FnMut(u64, usize) -> bool,
     ) -> Result<usize> {
-        unread(&self.reader().db, bytes, newest, |seq, long| Ok(take(seq, long)))
+        unread(&self.reader().db, range, bytes, newest, |seq, long, _| Ok(take(seq, long)))
+    }
+
+    /// Keeps all other programs from reading new texts in the background until the result is
+    /// dropped, so that they do not all read the same ones. `None` if one of them is at it.
+    pub fn reading(&self) -> Result<Option<Reading<'_>>> {
+        match self.reading.try_lock() {
+            Ok(()) => Ok(Some(Reading(&self.reading))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
     }
 
     /// The place in the log of the newest entry.
@@ -202,26 +248,48 @@ impl Store {
         Ok(r.db.prepare_cached("SELECT ifnull(max(seq), 0) FROM log")?.query_row([], |r| r.get(0))?)
     }
 
-    /// Records what the model made of some entries. Ones that another process did first, or that
-    /// were replaced or forgotten meanwhile, are left out.
-    pub fn done(&self, all: &[(u64, Vec<Ready>)]) -> Result<()> {
-        if all.iter().flat_map(|a| &a.1).any(|p| p.pieces.len() != p.codes.len()) {
+    /// Records what the model made of some entries. Leaves out what another process did first, and
+    /// entries that were replaced or forgotten meanwhile. Returns false, without having done
+    /// anything, if others were writing until `end`.
+    pub fn done(&self, all: &[Read], end: Option<Instant>) -> Result<bool> {
+        if all.iter().flat_map(|r| &r.passages).any(|p| p.pieces.len() != p.codes.len()) {
             return Err(Error::Invalid("every word piece needs a code"));
         }
-        let mut c = self.writer();
+        let Some(end) = end else {
+            self.write_done(&mut self.writer(), all)?;
+            return Ok(true);
+        };
+        let Some(mut c) = self.writer_until(end) else { return Ok(false) };
+        c.busy_timeout(end.saturating_duration_since(Instant::now()).min(crate::PATIENCE))?;
+        let done = self.write_done(&mut c, all);
+        c.busy_timeout(crate::PATIENCE)?;
+        match done {
+            Err(Error::Sqlite(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(false),
+            done => done.map(|()| true),
+        }
+    }
+
+    fn write_done(&self, c: &mut Connection, all: &[Read]) -> Result<()> {
         let t = c.transaction_with_behavior(Immediate)?;
         self.same_codes(&t)?;
-        for (seq, passages) in all {
-            if t.prepare_cached("DELETE FROM todo WHERE seq = ?")?.execute([seq])? == 0 {
+        for r in all {
+            let still_to_do = if r.rest {
+                t.prepare_cached("UPDATE todo SET passages = ? WHERE seq = ? AND passages = ?")?
+                    .execute(params![r.to, r.seq, r.from])?
+            } else {
+                t.prepare_cached("DELETE FROM todo WHERE seq = ? AND passages = ?")?
+                    .execute(params![r.seq, r.from])?
+            };
+            if still_to_do == 0 {
                 continue;
             }
-            for p in passages {
+            for p in &r.passages {
                 let pieces: Vec<u8> = p.pieces.iter().flat_map(|x| x.to_le_bytes()).collect();
                 t.prepare_cached(
                     "INSERT INTO pending (seq, start, end, vector, pieces, codes) VALUES (?, ?, ?, ?, ?, ?)",
                 )?
                 .execute(params![
-                    seq,
+                    r.seq,
                     p.start,
                     p.end,
                     bytes_of(&[p.vector]),
@@ -479,7 +547,7 @@ impl Store {
         match broken {
             Broken::Segment(file) => {
                 t.execute(
-                    "INSERT OR IGNORE INTO todo SELECT seq FROM log JOIN segment ON seq BETWEEN first AND last
+                    "INSERT OR IGNORE INTO todo (seq) SELECT seq FROM log JOIN segment ON seq BETWEEN first AND last
                      WHERE file = ? AND text IS NOT NULL AND ended IS NULL",
                     [file],
                 )?;
@@ -487,7 +555,7 @@ impl Store {
             }
             Broken::Entry(seq) => {
                 if t.execute("DELETE FROM pending WHERE seq = ?", [seq])? > 0 {
-                    t.execute("INSERT OR IGNORE INTO todo VALUES (?)", [seq])?;
+                    t.execute("INSERT OR REPLACE INTO todo (seq) VALUES (?)", [seq])?;
                 }
             }
         }
@@ -517,7 +585,7 @@ impl Store {
             Some(m) if m == (self.codes.version, self.codes.model) => {}
             _ => {
                 t.execute_batch(
-                    "INSERT OR IGNORE INTO todo SELECT seq FROM log WHERE text IS NOT NULL AND ended IS NULL;
+                    "INSERT OR REPLACE INTO todo (seq) SELECT seq FROM log WHERE text IS NOT NULL AND ended IS NULL;
                      DELETE FROM segment;
                      DELETE FROM pending;
                      DELETE FROM made;",

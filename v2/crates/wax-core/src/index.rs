@@ -255,6 +255,14 @@ pub struct Found {
     pub score: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Results {
+    /// The best first, one passage of each entry.
+    pub found: Vec<Found>,
+    /// Some passages were left out because the limits are too low for them.
+    pub more: bool,
+}
+
 /// Where a passage is: its part, then its number there. Later in the log is larger.
 type Place = u64;
 fn place(part: usize, i: usize) -> Place {
@@ -264,22 +272,23 @@ fn place(part: usize, i: usize) -> Place {
 /// The entries that fit the question best, best first, newest first when equal.
 ///
 /// `parts` must be in log order.
-pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Vec<Found> {
+pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results {
     let total: usize = parts.iter().map(|p| p.segment.len()).sum();
     // "Everything" is a fair thing to ask for, but not a size to set memory aside for.
     let (by_words_most, by_meaning_most) = (limits.by_words.min(total), limits.by_meaning.min(total));
     let threads = if total < WORTH_THREADS { 1 } else { limits.threads.max(1) };
-    let mut places = std::thread::scope(|s| {
+    let (mut places, words) = std::thread::scope(|s| {
         let words = || by_words(parts, q, f, by_words_most);
         let meaning = |threads| by_meaning(parts, &q.whole, f, by_meaning_most, threads);
         if threads == 1 {
-            return [words(), meaning(1)].concat();
+            return (meaning(1), words());
         }
         let words = s.spawn(words);
-        let mut found = meaning(threads - 1);
-        found.extend(words.join().expect("the word search does not panic"));
-        found
+        (meaning(threads - 1), words.join().expect("the word search does not panic"))
     });
+    // Everything that may be found has some meaning, so if there is room left, this was all.
+    let more = places.len() == by_meaning_most && by_meaning_most < total;
+    places.extend(words);
     places.sort_unstable();
     places.dedup();
 
@@ -297,10 +306,8 @@ pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Vec<Foun
     found.sort_unstable_by(|a, b| a.2.cmp(&b.2).then(b.0.total_cmp(&a.0)).then(a.1.cmp(&b.1)));
     found.dedup_by_key(|f| f.2);
     found.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
-    found
-        .into_iter()
-        .map(|(score, at, entry)| Found { entry, part: (at >> 32) as u32, passage: at as u32, score })
-        .collect()
+    let one = |(score, at, entry)| Found { entry, part: (at >> 32) as u32, passage: at as u32, score };
+    Results { found: found.into_iter().map(one).collect(), more }
 }
 
 /// The natural logarithm of a number of at least 1, the same to the last digit everywhere, which
@@ -633,7 +640,7 @@ mod tests {
                 let q = Asked::new(&parts, &q).unwrap();
                 assert_eq!((&q.probes, &q.whole), (&one.probes, &one.whole));
                 let limits = Limits { by_words: k, by_meaning: k, threads: 1 + cuts };
-                let got = search(&parts, &q, &f, limits);
+                let got = search(&parts, &q, &f, limits).found;
                 assert_eq!(got.iter().map(|f| (f.entry, f.score)).collect::<Vec<_>>(), want, "round {round}");
                 let near = |threads| {
                     let mut p = by_meaning(&parts, &q.whole, &f, k, threads);
@@ -656,7 +663,7 @@ mod tests {
         let mut r = Rng::new(5);
         let q = question(&mut r);
         let find = |parts: &[Part]| {
-            search(parts, &Asked::new(parts, &q).unwrap(), &Filter::default(), Limits::default())
+            search(parts, &Asked::new(parts, &q).unwrap(), &Filter::default(), Limits::default()).found
         };
         assert!(find(&[]).is_empty());
         let s = segment(&items(&mut r, 9));
@@ -666,7 +673,7 @@ mod tests {
         assert!(find(&[Part { segment: &s, gone: &gone }]).is_empty());
         let all = Limits { by_words: usize::MAX, by_meaning: usize::MAX, threads: usize::MAX };
         let parts = [Part { segment: &s, gone: &Gone::default() }];
-        let found = search(&parts, &Asked::new(&parts, &q).unwrap(), &Filter::default(), all);
+        let found = search(&parts, &Asked::new(&parts, &q).unwrap(), &Filter::default(), all).found;
         assert_eq!(found.len(), 6, "nine passages of six entries");
     }
 

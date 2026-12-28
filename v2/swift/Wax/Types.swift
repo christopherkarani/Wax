@@ -232,6 +232,13 @@ public struct Imported: Decodable, Hashable, Sendable {
     public let messages: Int
     /// How many of them were not in the store yet.
     public let new: Int
+    /// How many were left out because they are longer than a memory can be.
+    public let tooLong: Int
+
+    enum CodingKeys: String, CodingKey {
+        case conversations, messages, new
+        case tooLong = "too_long"
+    }
 }
 
 public struct Space: Decodable, Hashable, Sendable {
@@ -296,10 +303,11 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
     public var errorDescription: String? { message }
 }
 
-/// Any JSON value.
+/// Any JSON value. Whole numbers come back as an `integer`, however they were saved.
 public enum JSON: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
+    case integer(Int64)
     case number(Double)
     case string(String)
     case array([JSON])
@@ -311,6 +319,8 @@ public enum JSON: Codable, Hashable, Sendable {
             self = .null
         } else if let v = try? c.decode(Bool.self) {
             self = .bool(v)
+        } else if let v = try? c.decode(Int64.self) {
+            self = .integer(v)
         } else if let v = try? c.decode(Double.self) {
             self = .number(v)
         } else if let v = try? c.decode(String.self) {
@@ -327,6 +337,7 @@ public enum JSON: Codable, Hashable, Sendable {
         switch self {
         case .null: try c.encodeNil()
         case .bool(let v): try c.encode(v)
+        case .integer(let v): try c.encode(v)
         case .number(let v): try c.encode(v)
         case .string(let v): try c.encode(v)
         case .array(let v): try c.encode(v)
@@ -335,11 +346,29 @@ public enum JSON: Codable, Hashable, Sendable {
     }
 }
 
+extension JSON: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,
+    ExpressibleByFloatLiteral, ExpressibleByStringLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral
+{
+    public init(nilLiteral: ()) { self = .null }
+    public init(booleanLiteral value: Bool) { self = .bool(value) }
+    public init(integerLiteral value: Int64) { self = .integer(value) }
+    public init(floatLiteral value: Double) { self = .number(value) }
+    public init(stringLiteral value: String) { self = .string(value) }
+    public init(arrayLiteral elements: JSON...) { self = .array(elements) }
+    public init(dictionaryLiteral elements: (String, JSON)...) {
+        self = .object(Dictionary(elements) { _, last in last })
+    }
+}
+
 extension Date {
     init(wax milliseconds: Int64) {
         self.init(timeIntervalSince1970: Double(milliseconds) / 1000)
     }
-    var wax: Int64 { Int64((timeIntervalSince1970 * 1000).rounded()) }
+    /// `distantFuture` and the like included.
+    var wax: Int64 {
+        let milliseconds = (timeIntervalSince1970 * 1000).rounded()
+        return Int64(exactly: milliseconds) ?? (milliseconds > 0 ? .max : .min)
+    }
 }
 
 extension String {

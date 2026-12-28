@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 use wax::{Ask, New, Reader, Wax};
-use wax_store::{Ready, Store};
+use wax_store::{Read, Ready, Store, Todo};
 
 const READ: usize = 4000;
 
@@ -76,8 +76,9 @@ fn main() -> wax::Result<()> {
     let store = Store::open(folder, reader.codes())?;
     let mut r = Rng(1);
     let first: Vec<String> = (0..READ).map(|i| text(&mut r, i)).collect();
-    let refs: Vec<&str> = first.iter().map(String::as_str).collect();
-    let ready = reader.read(&refs, threads);
+    let texts: Vec<Todo> = first.iter().map(|t| Todo { seq: 0, text: t.clone(), from: 0 }).collect();
+    let ready: Vec<Vec<Ready>> =
+        reader.read(&texts, threads, || false).into_iter().map(|r| r.read.passages).collect();
 
     let mut next = 0;
     for step in [count / 100, count / 10, count] {
@@ -92,7 +93,7 @@ fn main() -> wax::Result<()> {
                 ..New::default()
             };
             store.save(&which.iter().enumerate().map(new).collect::<Vec<_>>())?;
-            let todo = store.todo(usize::MAX, false, |_, _| true)?;
+            let todo = store.todo(0..=u64::MAX, usize::MAX, false, |_, _| true)?;
             let changed = |w: usize| -> Vec<Ready> {
                 let mut passages = ready[w].clone();
                 for p in &mut passages {
@@ -103,8 +104,13 @@ fn main() -> wax::Result<()> {
                 passages
             };
             let codes = which.iter().copied().map(changed);
-            let done: Vec<_> = todo.iter().map(|t| t.seq).zip(codes.collect::<Vec<_>>()).collect();
-            store.done(&done)?;
+            let read = |(t, passages): (&Todo, Vec<Ready>)| Read {
+                seq: t.seq,
+                to: passages.len(),
+                passages,
+                ..Read::default()
+            };
+            store.done(&todo.iter().zip(codes).map(read).collect::<Vec<_>>(), None)?;
             while store.tidy()? {}
             next += n;
         }

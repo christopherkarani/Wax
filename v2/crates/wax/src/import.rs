@@ -7,6 +7,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
+use wax_store::LONGEST;
 
 /// What was brought in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,35 +16,43 @@ pub struct Imported {
     /// Messages with something in them that a person or the agent said.
     pub messages: usize,
     /// How many of them were not in the store yet.
-    pub new: u64,
+    pub new: usize,
+    /// How many were left out because they are longer than a memory can be.
+    pub too_long: usize,
 }
 
 /// One line of a transcript. Everything else in it is left out: commands, files that were read,
 /// what tools gave back, and the agent's thinking.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 struct Line {
     #[serde(rename = "type")]
     kind: String,
     uuid: String,
     session_id: String,
     timestamp: String,
-    #[serde(default)]
     cwd: String,
     /// Written by Claude Code itself, by a helper of the agent, or as a summary of what is above.
-    #[serde(default)]
     is_meta: bool,
-    #[serde(default)]
     is_sidechain: bool,
-    #[serde(default)]
     is_compact_summary: bool,
-    #[serde(default)]
     is_api_error_message: bool,
-    message: Message,
+    message: Option<Message>,
+    attachment: Option<Attachment>,
 }
 #[derive(Deserialize)]
 struct Message {
     content: Content,
+    model: Option<String>,
+}
+/// What the user wrote while the agent was busy is kept as one of these.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attachment {
+    #[serde(rename = "type")]
+    kind: String,
+    prompt: Option<Content>,
+    command_mode: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -63,19 +72,25 @@ impl Wax {
     /// `~/.claude/projects`. Each project becomes a space and each conversation a thread. Doing it
     /// again adds only what is new.
     pub fn import_claude_code(&self, folder: &Path) -> Result<Imported> {
-        let before = self.stats()?.ever;
         let mut done = Imported::default();
         for file in transcripts(folder)? {
             // One file that cannot be read must not keep out the others.
             let Ok(file) = File::open(file) else { continue };
             let mut lines = BufReader::with_capacity(1 << 16, file);
             let (mut line, mut batch, mut any) = (Vec::new(), Vec::new(), false);
+            let mut project = None;
             loop {
                 line.clear();
                 let more = lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0);
-                batch.extend(said(&line));
+                if let Some(new) = said(&line, &mut project) {
+                    if new.text.len() <= LONGEST {
+                        batch.push(new);
+                    } else {
+                        done.too_long += 1;
+                    }
+                }
                 if batch.len() == 512 || !more && !batch.is_empty() {
-                    self.remember_all(&batch)?;
+                    done.new += self.remember_all(&batch)?.new;
                     done.messages += batch.len();
                     any = true;
                     batch.clear();
@@ -86,7 +101,6 @@ impl Wax {
             }
             done.conversations += any as usize;
         }
-        done.new = self.stats()?.ever - before;
         Ok(done)
     }
 }
@@ -109,18 +123,27 @@ fn transcripts(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// What a person or the agent said in one line of a transcript, if anything.
-fn said(line: &[u8]) -> Option<New> {
+/// What a person or the agent said in one line of a transcript, if anything. `project` is the folder
+/// that the conversation began in, once it is known.
+fn said(line: &[u8], project: &mut Option<String>) -> Option<New> {
     let l: Line = serde_json::from_slice(line).ok()?;
-    let who = match l.kind.as_str() {
-        "user" => Who::User,
-        "assistant" => Who::Agent,
-        _ => return None,
-    };
-    if l.is_meta || l.is_sidechain || l.is_compact_summary || l.is_api_error_message {
+    if project.is_none() && !l.cwd.is_empty() {
+        *project = Some(l.cwd);
+    }
+    if l.uuid.is_empty() || l.is_meta || l.is_sidechain || l.is_compact_summary || l.is_api_error_message {
         return None;
     }
-    let texts = match l.message.content {
+    let (who, content) = match (l.kind.as_str(), l.message, l.attachment) {
+        ("user", Some(m), _) => (Who::User, m.content),
+        ("assistant", Some(m), _) if m.model.as_deref() != Some("<synthetic>") => (Who::Agent, m.content),
+        ("attachment", _, Some(a))
+            if a.kind == "queued_command" && a.command_mode.as_deref().is_none_or(|m| m == "prompt") =>
+        {
+            (Who::User, a.prompt?)
+        }
+        _ => return None,
+    };
+    let texts = match content {
         Content::Text(t) => vec![t],
         Content::Blocks(b) => b.into_iter().filter(|b| b.kind == "text").filter_map(|b| b.text).collect(),
     };
@@ -129,40 +152,57 @@ fn said(line: &[u8]) -> Option<New> {
         return None;
     }
     // Folders are written the way of the computer that the transcript is from.
-    let project = l.cwd.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or("claude-code");
+    let folder = project.as_deref().unwrap_or("");
     Some(New {
         text: texts.join("\n\n"),
         who,
-        space: project.to_owned(),
+        space: folder.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or("claude-code").to_owned(),
         thread: l.session_id,
         at: time(&l.timestamp),
         key: Some(format!("claude-code:{}", l.uuid)),
-        meta: None,
+        meta: Some(serde_json::json!({ "folder": folder }).to_string()),
     })
 }
 
 /// The part of a text that somebody wrote, without what Claude Code puts in by itself.
 fn words(text: &str, who: Who) -> Option<String> {
+    /// What may stand among the words of the user.
+    const PUT_IN: [&str; 4] =
+        ["system-reminder", "ide_opened_file", "ide_selection", "user-prompt-submit-hook"];
+    /// How a message begins that is not from the user at all.
+    const NOT_SAID: [&str; 9] = [
+        "<local-command-",
+        "<bash-input>",
+        "<bash-stdout>",
+        "<bash-stderr>",
+        "<task-notification>",
+        "<teammate-message",
+        "Caveat: The messages below",
+        "[Request interrupted",
+        "This session is being continued from a previous conversation",
+    ];
     let mut text = text.to_owned();
     if who == Who::User {
-        const OWN: [&str; 9] = [
-            "<command-name>",
-            "<command-message>",
-            "<local-command-",
-            "<bash-input>",
-            "<bash-stdout>",
-            "<bash-stderr>",
-            "<task-notification>",
-            "Caveat: The messages below",
-            "[Request interrupted",
-        ];
-        while let Some(from) = text.find("<system-reminder>") {
-            let end = "</system-reminder>";
-            let to = text[from..].find(end).map_or(text.len(), |n| from + n + end.len());
-            text.replace_range(from..to, "");
+        for tag in PUT_IN {
+            let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+            // One that is not closed is something the user wrote about.
+            while let Some(from) = text.find(&open)
+                && let Some(long) = text[from..].find(&close)
+            {
+                text.replace_range(from..from + long + close.len(), "");
+            }
         }
-        if OWN.iter().any(|o| text.trim_start().starts_with(o)) {
+        if NOT_SAID.iter().any(|n| text.trim_start().starts_with(n)) {
             return None;
+        }
+        let between = |tag: &str| {
+            let rest = text.split_once(&format!("<{tag}>"))?.1;
+            Some(rest.split_once(&format!("</{tag}>"))?.0.trim().to_owned())
+        };
+        if let Some(command) = between("command-name") {
+            // A command by itself says nothing, but what follows it may.
+            let words = between("command-args").filter(|a| !a.is_empty())?;
+            return Some(format!("{command} {words}"));
         }
     }
     let text = text.trim();
@@ -212,7 +252,7 @@ mod tests {
                 r#"{{"type":"{kind}","uuid":"u","sessionId":"s","timestamp":"2026-12-28T03:35:46.007Z",
                 "cwd":"/Users/me/Code/wax","gitBranch":"main"{more},"message":{{"role":"{kind}","content":{content}}}}}"#
             );
-            said(l.as_bytes())
+            said(l.as_bytes(), &mut None)
         };
         let n = line("user", r#""Fix the build. <system-reminder>secret</system-reminder>""#, "").unwrap();
         assert_eq!((n.text.as_str(), n.who, n.space.as_str()), ("Fix the build.", Who::User, "wax"));
@@ -224,12 +264,30 @@ mod tests {
         let result =
             r#"[{"type":"tool_result","tool_use_id":"1","content":[{"type":"text","text":"a.txt"}]}]"#;
         assert!(line("user", result, "").is_none());
-        assert!(line("user", r#""<command-name>/clear</command-name>""#, "").is_none());
+        assert!(
+            line("user", r#""<command-name>/clear</command-name>\n<command-args></command-args>""#, "")
+                .is_none()
+        );
+        let command = r#""<command-message>fix</command-message>\n<command-name>/fix</command-name>\n<command-args>the login</command-args>""#;
+        assert_eq!(line("user", command, "").unwrap().text, "/fix the login");
+        let about = r#""Why does it add <system-reminder> tags?""#;
+        assert_eq!(line("user", about, "").unwrap().text, "Why does it add <system-reminder> tags?");
+        let editor = r#"[{"type":"text","text":"<ide_selection>let x</ide_selection>"},{"type":"text","text":"Rename it."}]"#;
+        assert_eq!(line("user", editor, "").unwrap().text, "Rename it.");
+        assert!(line("user", r#""<teammate-message id=\"a\">hi</teammate-message>""#, "").is_none());
+        let own = br#"{"type":"assistant","uuid":"u","message":{"model":"<synthetic>","content":"No response requested."}}"#;
+        assert!(said(own, &mut None).is_none());
+        let queued = br#"{"type":"attachment","uuid":"u","attachment":{"type":"queued_command","prompt":"Also the docs."}}"#;
+        assert_eq!(said(queued, &mut None).unwrap().text, "Also the docs.");
+        let mut project = None;
+        assert!(said(br#"{"type":"system","cwd":"/Users/me/wax"}"#, &mut project).is_none());
+        let later =
+            br#"{"type":"user","uuid":"u","cwd":"/Users/me/wax/v2/crates","message":{"content":"Go on."}}"#;
+        assert_eq!(said(later, &mut project).unwrap().space, "wax");
         assert!(line("user", r#""hello""#, r#","isMeta":true"#).is_none());
         assert!(line("user", r#""hello""#, r#","isSidechain":true"#).is_none());
         assert!(line("system", r#""hello""#, "").is_none());
-        assert!(
-            said(b"{\"type\":\"summary\",\"summary\":\"x\"}").is_none() && said(b"{\"type\":\"us").is_none()
-        );
+        assert!(said(b"{\"type\":\"summary\",\"summary\":\"x\"}", &mut None).is_none());
+        assert!(said(b"{\"type\":\"us", &mut None).is_none());
     }
 }
