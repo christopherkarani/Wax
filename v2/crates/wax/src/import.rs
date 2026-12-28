@@ -1,12 +1,12 @@
 //! Bringing in what is already there: the conversations that Claude Code keeps on this computer.
 
-use crate::{New, Result, Wax, Who, secrets::without_secrets};
+use crate::{Error, New, Result, Wax, Who, json::mended, secrets::without_secrets};
 use serde::Deserialize;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use wax_store::LONGEST;
 
@@ -27,6 +27,15 @@ pub fn asked(line: &[u8]) -> Option<String> {
     said(line, &mut None).filter(|n| n.who == Who::User).map(|n| n.text)
 }
 
+/// The space of what was said outside of any project, such as in the user's own folder.
+pub const NOWHERE: &str = "~";
+
+/// How the keys of its messages begin.
+const KEY: &str = "claude-code:";
+/// A conversation may have ended without being saved while others went on, but hardly this long
+/// before the last of those was saved. In milliseconds.
+const LATE: i64 = 2 * 24 * 60 * 60 * 1000;
+
 /// One line of a transcript. Everything else in it is left out: commands, files that were read,
 /// what tools gave back, and the agent's thinking.
 #[derive(Deserialize, Default)]
@@ -45,8 +54,15 @@ struct Line {
     is_api_error_message: bool,
     /// What Claude Code was started as.
     entrypoint: String,
+    /// Who or what the text is from. Older versions do not say.
+    origin: Option<Origin>,
+    turn_origin: Option<String>,
     message: Option<Message>,
     attachment: Option<Attachment>,
+}
+#[derive(Deserialize)]
+struct Origin {
+    kind: String,
 }
 #[derive(Deserialize)]
 struct Message {
@@ -61,6 +77,7 @@ struct Attachment {
     kind: String,
     prompt: Option<Content>,
     command_mode: Option<String>,
+    origin: Option<Origin>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -89,11 +106,12 @@ impl Wax {
             let Ok(file) = File::open(file) else { continue };
             let mut lines = BufReader::with_capacity(1 << 16, file);
             let (mut line, mut batch, mut any) = (Vec::new(), Vec::new(), false);
-            let mut folder = None;
+            let (mut folder, mut space) = (None, None);
             loop {
                 line.clear();
                 let more = lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0);
-                if let Some(new) = said(&line, &mut folder) {
+                if let Some(mut new) = said(&line, &mut folder) {
+                    new.space = self.space_once(&mut space, &folder)?;
                     if new.text.len() <= LONGEST {
                         batch.push(new);
                     } else {
@@ -115,12 +133,13 @@ impl Wax {
         Ok(done)
     }
 
-    /// Saves what was added to a transcript of Claude Code since the last time, and says how many
-    /// messages that was. Reads it from the end up to a message that is in the store already, so
-    /// this is quick however long the conversation is.
-    pub fn follow_claude_code(&self, transcript: &Path) -> Result<usize> {
+    /// Saves what was added to a transcript of Claude Code since the last time, but nothing that was
+    /// said before `since`, and says how many messages that was. Reads it from the end up to a
+    /// message that is in the store already, so this is quick however long the conversation is.
+    pub fn follow_claude_code(&self, transcript: &Path, since: i64) -> Result<usize> {
         let mut file = File::open(transcript)?;
         let mut folder = began(&file)?;
+        let space = self.space_once(&mut None, &folder)?;
         let mut new = Vec::new();
         // Where the part that was looked at begins, and what is before its first whole line.
         let (mut at, mut rest) = (file.metadata()?.len(), Vec::new());
@@ -133,11 +152,20 @@ impl Wax {
             part.append(&mut rest);
             let first = if at == 0 { 0 } else { part.iter().position(|b| *b == b'\n').unwrap_or(part.len()) };
             for line in part[first..].rsplit(|b| *b == b'\n') {
-                let Some(said) = said(line, &mut folder) else { continue };
-                if self.shared.store.knows(said.key.as_deref().unwrap_or(""))? {
+                let Some(mut said) = said(line, &mut folder) else { continue };
+                if said.at.is_some_and(|at| at < since) {
                     break 'all;
                 }
+                match self.shared.store.thread_of(said.key.as_deref().unwrap_or(""))? {
+                    // All before it is there too, because it is saved in order.
+                    Some(thread) if thread == said.thread => break 'all,
+                    // This one was copied, to go on with a conversation in another way. That one may
+                    // have left out some that are here.
+                    Some(_) => continue,
+                    None => {}
+                }
                 if said.text.len() <= LONGEST {
+                    said.space.clone_from(&space);
                     new.push(said);
                 }
             }
@@ -145,16 +173,114 @@ impl Wax {
             rest = part;
         }
         new.reverse();
-        // In order, so that whatever is saved, all before it is as well.
         for batch in new.chunks(512) {
             self.remember_all(batch)?;
         }
         Ok(new.len())
     }
+
+    /// The same, and then also for conversations that ended without a chance to be saved, such as
+    /// when the computer was turned off. `transcript` is one of those in a folder like
+    /// `~/.claude/projects`.
+    pub fn follow_all_claude_code(&self, transcript: &Path, since: i64) -> Result<()> {
+        // Whatever was written to before the last time was looked at then.
+        let last = self.shared.store.last_saved(KEY)?.map_or(since, |last| since.max(last - LATE));
+        let from = SystemTime::UNIX_EPOCH + Duration::from_millis(last.max(0) as u64);
+        if transcript.exists() {
+            self.follow_claude_code(transcript, since)?;
+        }
+        let projects = transcript.ancestors().nth(2).filter(|p| p.ends_with("projects") && p.is_dir());
+        for t in projects.map(|p| transcripts(p, Some(from))).transpose()?.unwrap_or_default() {
+            match self.follow_claude_code(&t, since) {
+                // One file that cannot be read must not keep out the others.
+                Err(Error::Io(_)) => {}
+                done => _ = done?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The space of a conversation, looked up only once.
+    fn space_once(&self, space: &mut Option<String>, folder: &Option<String>) -> Result<String> {
+        if space.is_none() {
+            *space = Some(self.space_of(folder.as_deref().unwrap_or(""))?);
+        }
+        Ok(space.clone().unwrap_or_default())
+    }
+
+    /// The space for what is said in a folder: the name of the project it is part of, which is the
+    /// folder of the whole repository if it is in one, and otherwise the folder itself. For the
+    /// user's own folder and those that it is in, this is [`NOWHERE`].
+    ///
+    /// If there are two projects with the same name on this computer, the one that was used later
+    /// has the name of the folder that it is in before its own, as in `client/api`. The folder may
+    /// also be on another computer, or be gone. Then its name has to do.
+    pub fn space_of(&self, folder: &str) -> Result<String> {
+        let Some(project) = Project::of(folder) else { return Ok(NOWHERE.into()) };
+        let names = project.names();
+        // Where whoever uses each of these names now is.
+        let mut users = Vec::new();
+        for name in &names {
+            let notes = self.shared.store.latest_meta(name)?;
+            let folder = notes.and_then(|m| serde_json::from_str::<Notes>(&m).ok()?.folder);
+            users.push(folder.and_then(|f| Project::of(&f)?.root.canonicalize().ok()));
+        }
+        let Ok(root) = project.root.canonicalize() else { return Ok(names[0].clone()) };
+        let own = users.iter().position(|u| u.as_ref() == Some(&root));
+        // If the other one is gone, it was most likely this one before it was moved.
+        let free = || users.iter().position(Option::is_none);
+        Ok(names[own.or_else(free).unwrap_or(names.len() - 1)].clone())
+    }
+}
+
+/// What an importer notes down about a memory.
+#[derive(Deserialize)]
+struct Notes {
+    folder: Option<String>,
+}
+
+/// Something that the user works on.
+struct Project {
+    root: PathBuf,
+    name: String,
+}
+impl Project {
+    /// The one that a folder is part of.
+    fn of(folder: &str) -> Option<Self> {
+        // Claude Code puts copies of a repository to work in here.
+        let of = ["/.claude/worktrees/", r"\.claude\worktrees\"].iter().find_map(|w| folder.split_once(w));
+        let folder = of.map_or(folder, |x| x.0);
+        // Written the way of the computer it is on.
+        let name = |folder: &str| folder.rsplit(['/', '\\']).find(|p| !p.is_empty()).map(str::to_owned);
+        let home = std::env::home_dir().filter(|h| h.is_absolute());
+        let whole = Path::new(folder);
+        if home.as_deref().is_some_and(|h| h.starts_with(whole)) {
+            return None;
+        }
+        // The user's own folder may be a repository too, but not one that everything is about.
+        for f in whole.ancestors().take_while(|&f| Some(f) != home.as_deref()) {
+            let git = f.join(".git");
+            if git.exists() {
+                return worktree_of(f, &git)
+                    .or_else(|| Some(Self { root: f.into(), name: name(f.to_str()?)? }));
+            }
+        }
+        Some(Self { root: whole.into(), name: name(folder)? })
+    }
+
+    /// Its name, and then ever longer ones, with the folders that it is in.
+    fn names(&self) -> Vec<String> {
+        let mut names = vec![self.name.clone()];
+        for f in self.root.ancestors().skip(1).take(3) {
+            let Some(folder) = f.file_name().and_then(|n| n.to_str()) else { break };
+            names.push(format!("{folder}/{}", names[names.len() - 1]));
+        }
+        names
+    }
 }
 
 /// The folder that a conversation began in.
-fn began(file: &File) -> Result<Option<Folder>> {
+fn began(file: &File) -> Result<Option<String>> {
     let mut lines = BufReader::new(file);
     let (mut line, mut folder) = (Vec::new(), None);
     while folder.is_none() && lines.read_until(b'\n', &mut line)? > 0 {
@@ -166,7 +292,7 @@ fn began(file: &File) -> Result<Option<Folder>> {
 
 /// The transcripts in `folder` and the folders in it, but not those of the agent's helpers.
 /// If there is a time, only those that something was added to since.
-pub fn transcripts(folder: &Path, since: Option<SystemTime>) -> Result<Vec<PathBuf>> {
+fn transcripts(folder: &Path, since: Option<SystemTime>) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for e in std::fs::read_dir(folder)? {
         let e = e?;
@@ -186,38 +312,10 @@ pub fn transcripts(folder: &Path, since: Option<SystemTime>) -> Result<Vec<PathB
     Ok(found)
 }
 
-/// The name of the project that a folder is part of, which is the space for what is said there: the
-/// folder of the whole repository if it is in one, and otherwise the folder itself. `None` for a
-/// folder that is no project, such as the user's own.
-///
-/// The folder may be on another computer, or be gone. Then its name has to do.
-pub fn project(folder: &str) -> Option<String> {
-    let name = |folder: &str| {
-        // Claude Code puts copies of a repository to work in here.
-        let of = ["/.claude/worktrees/", r"\.claude\worktrees\"].iter().find_map(|w| folder.split_once(w));
-        let of = of.map_or(folder, |x| x.0);
-        // Written the way of the computer it is on.
-        of.rsplit(['/', '\\']).find(|p| !p.is_empty()).map(str::to_owned)
-    };
-    let home = std::env::home_dir().filter(|h| h.is_absolute());
-    let whole = Path::new(folder);
-    if home.as_deref().is_some_and(|h| h.starts_with(whole)) {
-        return None;
-    }
-    // The user's own folder may be a repository too, but not one that everything is about.
-    for f in whole.ancestors().take_while(|&f| Some(f) != home.as_deref()) {
-        let git = f.join(".git");
-        if git.exists() {
-            return worktree_of(f, &git).or_else(|| name(f.to_str()?));
-        }
-    }
-    name(folder)
-}
-
-/// The name of the repository that `folder` is a further worktree of, if it is one. `git` is then a
+/// The repository that `folder` is a further worktree of, if it is one. `git` is then a
 /// file that says where Git keeps what belongs to this worktree, and a file there says where it
 /// keeps the rest.
-fn worktree_of(folder: &Path, git: &Path) -> Option<String> {
+fn worktree_of(folder: &Path, git: &Path) -> Option<Project> {
     let own = std::fs::read_to_string(git).ok()?;
     let own = folder.join(own.trim().strip_prefix("gitdir:")?.trim());
     let common = std::fs::read_to_string(own.join("commondir")).ok()?;
@@ -225,41 +323,49 @@ fn worktree_of(folder: &Path, git: &Path) -> Option<String> {
     let name = common.file_name()?.to_str()?;
     // Either inside the first worktree, or by itself, and then often called `wax.git`.
     match name.strip_suffix(".git").unwrap_or(name) {
-        "" | ".bare" => Some(common.parent()?.file_name()?.to_str()?.to_owned()),
-        name => Some(name.to_owned()),
+        "" | ".bare" => {
+            let root = common.parent()?;
+            Some(Project { name: root.file_name()?.to_str()?.to_owned(), root: root.into() })
+        }
+        name => Some(Project { name: name.to_owned(), root: common.clone() }),
     }
 }
 
-/// Where a conversation takes place.
-struct Folder {
-    path: String,
-    project: Option<String>,
-}
-
-/// What a person or the agent said in one line of a transcript, if anything. `folder` is the one
-/// that the conversation began in, once it is known.
-fn said(line: &[u8], folder: &mut Option<Folder>) -> Option<New> {
-    let l: Line = serde_json::from_slice(line).ok()?;
+/// What a person or the agent said in one line of a transcript, if anything, still without its
+/// space. `folder` is the one that the conversation began in, once it is known.
+fn said(line: &[u8], folder: &mut Option<String>) -> Option<New> {
+    let l: Line = serde_json::from_slice(line).ok().or_else(|| {
+        // Half an emoji makes it unreadable.
+        serde_json::from_str(&mended(std::str::from_utf8(line).ok().filter(|l| l.contains("\\u"))?)).ok()
+    })?;
     if folder.is_none() && !l.cwd.is_empty() {
-        *folder = Some(Folder { project: project(&l.cwd), path: l.cwd });
+        *folder = Some(l.cwd);
     }
     if l.uuid.is_empty() || l.is_meta || l.is_sidechain || l.is_compact_summary || l.is_api_error_message {
         return None;
     }
-    // With `claude -p` it is usually a program that asks, perhaps thousands of times.
-    if l.entrypoint == "sdk-cli" {
+    // A program asks here, such as with `claude -p`, and perhaps thousands of times.
+    if l.entrypoint.starts_with("sdk") {
         return None;
     }
-    let (who, content) = match (l.kind.as_str(), l.message, l.attachment) {
-        ("user", Some(m), _) => (Who::User, m.content),
-        ("assistant", Some(m), _) if m.model.as_deref() != Some("<synthetic>") => (Who::Agent, m.content),
+    let (who, content, origin) = match (l.kind.as_str(), l.message, l.attachment) {
+        ("user", Some(m), _) => (Who::User, m.content, l.origin),
+        ("assistant", Some(m), _) if m.model.as_deref() != Some("<synthetic>") => {
+            (Who::Agent, m.content, None)
+        }
         ("attachment", _, Some(a))
             if a.kind == "queued_command" && a.command_mode.as_deref().is_none_or(|m| m == "prompt") =>
         {
-            (Who::User, a.prompt?)
+            (Who::User, a.prompt?, a.origin)
         }
         _ => return None,
     };
+    // Other agents write to this one too, and an agent can leave a message for itself.
+    if origin.is_some_and(|o| o.kind != "human")
+        || who == Who::User && l.turn_origin.is_some_and(|o| o != "human" && o != "sdk")
+    {
+        return None;
+    }
     let texts = match content {
         Content::Text(t) => vec![t],
         Content::Blocks(b) => b.into_iter().filter(|b| b.kind == "text").filter_map(|b| b.text).collect(),
@@ -269,15 +375,14 @@ fn said(line: &[u8], folder: &mut Option<Folder>) -> Option<New> {
     if text.trim().is_empty() {
         return None;
     }
-    let (path, project) = folder.as_ref().map_or(("", &None), |f| (&f.path, &f.project));
     Some(New {
         text,
         who,
-        space: project.clone().unwrap_or_default(),
         thread: l.session_id,
         at: time(&l.timestamp),
-        key: Some(format!("claude-code:{}", l.uuid)),
-        meta: Some(serde_json::json!({ "folder": path }).to_string()),
+        key: Some(format!("{KEY}{}", l.uuid)),
+        meta: folder.as_ref().map(|f| serde_json::json!({ "folder": f }).to_string()),
+        ..New::default()
     })
 }
 
@@ -287,13 +392,14 @@ fn words(text: &str, who: Who) -> Option<String> {
     const PUT_IN: [&str; 4] =
         ["system-reminder", "ide_opened_file", "ide_selection", "user-prompt-submit-hook"];
     /// How a message begins that is not from the user at all.
-    const NOT_SAID: [&str; 9] = [
+    const NOT_SAID: [&str; 10] = [
         "<local-command-",
         "<bash-input>",
         "<bash-stdout>",
         "<bash-stderr>",
         "<task-notification>",
         "<teammate-message",
+        "<cross-session-message",
         "Caveat: The messages below",
         "[Request interrupted",
         "This session is being continued from a previous conversation",
@@ -316,7 +422,9 @@ fn words(text: &str, who: Who) -> Option<String> {
             let rest = text.split_once(&format!("<{tag}>"))?.1;
             Some(rest.split_once(&format!("</{tag}>"))?.0.trim().to_owned())
         };
-        if let Some(command) = between("command-name") {
+        if text.trim_start().starts_with("<command-")
+            && let Some(command) = between("command-name")
+        {
             // A command by itself says nothing, but what follows it may.
             let words = between("command-args").filter(|a| !a.is_empty())?;
             return Some(format!("{command} {words}"));
@@ -364,7 +472,7 @@ mod tests {
 
     #[test]
     fn projects() {
-        let named = |f: &str| project(f);
+        let named = |f: &str| Project::of(f).map(|p| p.name);
         assert_eq!(named("/Users/me/Code/wax/").as_deref(), Some("wax"));
         assert_eq!(named(r"C:\Code\wax").as_deref(), Some("wax"));
         assert_eq!(named("/Users/me/wax/.claude/worktrees/calm-fox").as_deref(), Some("wax"));
@@ -376,7 +484,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
-        let named = |f: &str| project(dir.join(f).to_str().unwrap()).unwrap();
+        let named = |f: &str| Project::of(dir.join(f).to_str().unwrap()).unwrap().name;
         for f in ["main/a/b", "copy/a", "bare/feature", "main/inside", "main/part/a"] {
             std::fs::create_dir_all(dir.join(f)).unwrap();
         }
@@ -412,7 +520,8 @@ mod tests {
             said(l.as_bytes(), &mut None)
         };
         let n = line("user", r#""Fix the build. <system-reminder>secret</system-reminder>""#, "").unwrap();
-        assert_eq!((n.text.as_str(), n.who, n.space.as_str()), ("Fix the build.", Who::User, "wax"));
+        assert_eq!((n.text.as_str(), n.who), ("Fix the build.", Who::User));
+        assert_eq!(n.meta.as_deref(), Some(r#"{"folder":"/Users/me/Code/wax"}"#));
         assert_eq!((n.thread.as_str(), n.key.as_deref()), ("s", Some("claude-code:u")));
         let blocks = r#"[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Done."},
             {"type":"tool_use","id":"1","name":"Bash","input":{"command":"ls"}},{"type":"text","text":"It builds."}]"#;
@@ -440,11 +549,29 @@ mod tests {
         assert!(said(br#"{"type":"system","cwd":"/Users/me/wax"}"#, &mut folder).is_none());
         let later =
             br#"{"type":"user","uuid":"u","cwd":"/Users/me/wax/v2/crates","message":{"content":"Go on."}}"#;
-        assert_eq!(said(later, &mut folder).unwrap().space, "wax");
+        assert!(said(later, &mut folder).unwrap().meta.unwrap().contains("/Users/me/wax\"}"));
         assert!(line("user", r#""hello""#, r#","isMeta":true"#).is_none());
         assert!(line("user", r#""hello""#, r#","isSidechain":true"#).is_none());
         assert!(line("user", r#""hello""#, r#","entrypoint":"cli""#).is_some());
         assert!(line("user", r#""hello""#, r#","entrypoint":"sdk-cli""#).is_none());
+        assert!(line("user", r#""hello""#, r#","entrypoint":"sdk-py""#).is_none());
+        for (origin, turn, is_users) in
+            [("human", "human", true), ("peer", "peer", false), ("human", "scheduled", false)]
+        {
+            let more = format!(r#","origin":{{"kind":"{origin}","x":1}},"turnOrigin":"{turn}""#);
+            assert_eq!(line("user", r#""hello""#, &more).is_some(), is_users, "{more}");
+            let queued = format!(
+                r#"{{"type":"attachment","uuid":"u","attachment":{{"type":"queued_command","prompt":"hi","origin":{{"kind":"{origin}"}}}}}}"#
+            );
+            assert_eq!(said(queued.as_bytes(), &mut None).is_some(), origin == "human");
+        }
+        assert!(
+            line("user", r#""<cross-session-message from=\"a\">hi</cross-session-message>""#, "").is_none()
+        );
+        let half = line("user", r#""Look \ud83d at \ud83d\ude00 this""#, "").unwrap();
+        assert_eq!(half.text, "Look \u{fffd} at 😀 this");
+        let about = r#""Why is <command-name>/clear</command-name> in my transcript?""#;
+        assert!(line("user", about, "").unwrap().text.starts_with("Why is <command-name>"));
         assert!(line("system", r#""hello""#, "").is_none());
         assert!(said(b"{\"type\":\"summary\",\"summary\":\"x\"}", &mut None).is_none());
         assert!(said(b"{\"type\":\"us", &mut None).is_none());

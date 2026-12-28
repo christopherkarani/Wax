@@ -1,6 +1,6 @@
 //! Packing what fits a question into a limited number of tokens, for a language model to read.
 
-use crate::{Ask, Took, Wax, Who, recall::Laps};
+use crate::{Ask, NOWHERE, Took, Wax, Who, recall::Laps};
 use std::{
     collections::{BTreeSet, HashMap},
     fmt::Write,
@@ -335,8 +335,12 @@ fn heading(out: &mut String, moment: Option<Moment>, time: bool, space: Option<&
         }
         None => out.push_str("Date unknown"),
     }
-    if let Some(space) = space.map(|s| name(s)).filter(|s| !s.is_empty()) {
-        let _ = write!(out, ", in {space}");
+    match space.map(String::as_str) {
+        Some(NOWHERE) => out.push_str(", outside of any project"),
+        Some(space) if !name(space).is_empty() => {
+            let _ = write!(out, ", in {}", name(space));
+        }
+        _ => {}
     }
     out.push('\n');
 }

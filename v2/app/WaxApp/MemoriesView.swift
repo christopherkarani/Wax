@@ -116,7 +116,7 @@ struct MemoryDetails: View {
 
     var body: some View {
         Text(memory.who.name)
-        if !memory.space.isEmpty { Text(memory.space) }
+        if !memory.space.isEmpty { Text(Space.title(of: memory.space)) }
         Text(memory.at, format: .dateTime.year().month().day().hour().minute())
         if memory.replaces != nil { Text("Corrected") }
     }

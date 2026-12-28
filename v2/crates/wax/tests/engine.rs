@@ -1,6 +1,9 @@
 //! The whole of Wax with the real model.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use wax::*;
 
 fn said(text: &str) -> New {
@@ -409,7 +412,7 @@ fn follows_a_conversation_with_claude_code() {
     let picture = format!(r#"{{"type":"user","uuid":"p","data":"{}"}}"#, "x".repeat(3 << 20)) + "\n";
     let follow = |text: &str| {
         std::fs::write(&file, text).unwrap();
-        wax.follow_claude_code(&file).unwrap()
+        wax.follow_claude_code(&file, 0).unwrap()
     };
     let count = || wax.stats().unwrap().current;
     text += &line(0, "Is the boat dry?");
@@ -435,5 +438,86 @@ fn follows_a_conversation_with_claude_code() {
     assert_eq!((follow(&text), count()), (0, 1200));
     assert_eq!(wax.import_claude_code(dir.path()).unwrap().new, 0);
     assert_eq!(follow(""), 0);
-    assert!(wax.follow_claude_code(&dir.path().join("none.jsonl")).is_err());
+    assert!(wax.follow_claude_code(&dir.path().join("none.jsonl"), 0).is_err());
+}
+
+/// One line in a transcript of Claude Code.
+fn message(thread: &str, n: usize, folder: &Path, when: &str, text: &str) -> String {
+    let line = serde_json::json!({
+        "type": "user", "uuid": format!("u{n}"), "sessionId": thread, "timestamp": when, "cwd": folder,
+        "message": {"content": text},
+    });
+    format!("{line}\n")
+}
+
+#[test]
+fn follows_only_what_was_said_since_and_all_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("boat")).unwrap();
+    let file = |name: &str| projects.join("boat").join(name);
+    let day = |n: usize| format!("2026-12-{n:02}T00:00:00Z");
+    let line = |thread, n| message(thread, n, Path::new("/code/boat"), &day(n), &format!("Message {n}"));
+    // At noon on the 2nd.
+    let since = 1_796_212_800_000;
+    let texts = || {
+        let all = wax.list(Page { most: 100, ..Page::default() }).unwrap();
+        all.iter().rev().map(|e| e.text.clone().unwrap()).collect::<Vec<_>>()
+    };
+
+    // What was said before nobody asked to save.
+    std::fs::write(file("a.jsonl"), (1..=5).map(|n| line("a", n)).collect::<String>()).unwrap();
+    wax.follow_all_claude_code(&file("a.jsonl"), since).unwrap();
+    assert_eq!(texts(), ["Message 3", "Message 4", "Message 5"]);
+    // A conversation that goes on in another file has copies of what was said in the first one, but
+    // perhaps the first one was not saved to its end.
+    let more = line("a", 6) + &line("a", 7);
+    std::fs::write(file("a.jsonl"), (1..=5).map(|n| line("a", n)).collect::<String>() + &more).unwrap();
+    let copy = [3, 4, 5, 6, 8].map(|n| line("b", n)).concat();
+    std::fs::write(file("b.jsonl"), copy).unwrap();
+    wax.follow_all_claude_code(&file("b.jsonl"), since).unwrap();
+    assert_eq!(texts()[3..], ["Message 6", "Message 8", "Message 7"]);
+    wax.follow_all_claude_code(&file("a.jsonl"), since).unwrap();
+    assert_eq!(texts().len(), 6);
+    // One that cannot be read keeps nothing else out.
+    std::fs::create_dir(file("c.jsonl")).unwrap();
+    std::fs::write(file("d.jsonl"), line("d", 9)).unwrap();
+    wax.follow_all_claude_code(&file("none.jsonl"), since).unwrap();
+    assert_eq!(texts().len(), 7);
+}
+
+#[test]
+fn projects_with_the_same_name_stay_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let folder = |f: &str| {
+        let folder = dir.path().join(f);
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        folder
+    };
+    let (one, two, three) = (folder("one/api"), folder("two/api"), folder("more/two/api"));
+    let space = |f: &Path| wax.space_of(f.to_str().unwrap()).unwrap();
+    // As long as nothing is saved, each has its own name.
+    assert_eq!((space(&one), space(&two)), ("api".into(), "api".into()));
+    let file = dir.path().join("talk.jsonl");
+    for (n, f) in [&one, &two, &three, &one, &three, &two].into_iter().enumerate() {
+        std::fs::write(&file, message(&format!("t{n}"), n, &f.join("src"), "2026-12-28T00:00:00Z", "Hello"))
+            .unwrap();
+        assert_eq!(wax.follow_claude_code(&file, 0).unwrap(), 1);
+    }
+    let names = ["api", "two/api", "more/two/api"];
+    assert_eq!([&one, &two, &three].map(|f| space(f)), names);
+    let mut all = wax.spaces().unwrap();
+    all.sort();
+    assert_eq!(all, [("api".to_owned(), 2), ("more/two/api".to_owned(), 2), ("two/api".to_owned(), 2)]);
+    // One that was moved is still the same.
+    std::fs::rename(&one, dir.path().join("api")).unwrap();
+    assert_eq!(space(&dir.path().join("api")), "api");
+    // One that is not here goes by its name.
+    assert_eq!(wax.space_of(r"C:\work\api").unwrap(), "api");
+    // In the user's own folder nothing is about a project.
+    let home = std::env::home_dir().unwrap();
+    assert_eq!((space(&home), wax.space_of("").unwrap()), (NOWHERE.to_owned(), NOWHERE.to_owned()));
+    assert_eq!(space(home.parent().unwrap()), NOWHERE);
 }

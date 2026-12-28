@@ -84,6 +84,12 @@ public struct ClaudeCode: Sendable {
         public let tools: Bool
         /// It saves conversations in this store.
         public let saves: Bool
+        /// The user has turned off all hooks in its settings, so it cannot save.
+        public let off: Bool
+        /// Some of what it has belongs to another copy of Wax or another store.
+        public let elsewhere: Bool
+        /// There is something of Wax to take away.
+        public let any: Bool
         /// How something else that goes by the name of wax is started, such as Wax 1.
         public let other: String?
         public var isConnected: Bool { tools && saves }

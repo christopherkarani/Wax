@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError, mpsc::channel},
     time::Duration,
 };
-use wax::{Ask, Entry, Error, New, Reader, Room, Shelves, Wax, Who};
+use wax::{Ask, Entry, Error, NOWHERE, New, Reader, Room, Shelves, Wax, Who, json::mended};
 
 /// The version in which each request stands by itself.
 const VERSION: &str = "2026-07-28";
@@ -35,23 +35,33 @@ In front of each memory is its name, such as [m12]. Memories say what was true, 
 
 struct Server {
     folder: PathBuf,
-    /// What the agent is working on, if that is known.
+    /// What the agent is working on, if somebody said so.
     project: Option<String>,
     /// Open once something needs it. If it cannot be opened, the next call tries again.
     store: Mutex<Option<Arc<Wax>>>,
 }
 
-/// The project that an agent works on, if any.
-pub fn here() -> Option<String> {
+/// The folder that an agent works in, if that is known.
+fn workplace() -> Option<String> {
     // Claude Code says where it was started, as this may be started somewhere else.
     let said = std::env::var("CLAUDE_PROJECT_DIR").ok().filter(|p| !p.is_empty());
-    let folder = said.or_else(|| Some(std::env::current_dir().ok()?.to_str()?.to_owned()))?;
-    wax::project(&folder)
+    said.or_else(|| Some(std::env::current_dir().ok()?.to_str()?.to_owned()))
+}
+
+/// Whether this is written like a whole path, on any computer. A name of a project may be `client/api`.
+fn is_folder(project: &str) -> bool {
+    let after_drive = project.get(1..3).is_some_and(|p| p == r":\" || p == ":/");
+    after_drive || ["/", r"\\", "~/"].iter().any(|s| project.starts_with(s))
+}
+
+/// The space of the project that an agent works on.
+pub fn here(wax: &Wax) -> wax::Result<String> {
+    wax.space_of(&workplace().unwrap_or_default())
 }
 
 /// Answers what comes in until the other side closes.
 pub fn serve(folder: PathBuf, project: Option<String>) -> io::Result<()> {
-    let project = project.or_else(here).filter(|p| !p.is_empty() && p != EVERY);
+    let project = project.filter(|p| !p.trim().is_empty());
     let server = Arc::new(Server { folder, project, store: Mutex::new(None) });
 
     let (to_do, queue) = channel();
@@ -114,31 +124,6 @@ fn read(text: &[u8]) -> Result<Value, Value> {
         let id = serde_json::from_str::<Id>(&mended(&text)).ok().and_then(|i| i.id).filter(names_a_request);
         error(id.unwrap_or(Value::Null), Wrong(NOT_JSON, format!("this cannot be read as JSON: {e}"), None))
     })
-}
-
-/// JSON without halves of characters. A program writes those if it cuts a text in the middle of an
-/// emoji, but strictly they are not allowed.
-fn mended(text: &str) -> String {
-    let half = |at: usize| {
-        let hex = text.get(at..at + 6)?.strip_prefix("\\u")?;
-        u16::from_str_radix(hex, 16).ok()
-    };
-    let (mut out, mut from, mut at) = (String::with_capacity(text.len()), 0, 0);
-    while let Some(next) = text[at..].find('\\') {
-        let here = at + next;
-        at = match (half(here), half(here + 6)) {
-            (Some(0xD800..0xDC00), Some(0xDC00..0xE000)) => here + 12,
-            (Some(0xD800..0xE000), _) => {
-                out += &text[from..here];
-                out += "\\ufffd";
-                from = here + 6;
-                from
-            }
-            // The next character belongs to this one, whatever it is.
-            _ => here + 1 + text[here + 1..].chars().next().map_or(0, char::len_utf8),
-        };
-    }
-    out + &text[from..]
 }
 
 fn names_a_request(id: &Value) -> bool {
@@ -282,24 +267,25 @@ impl Server {
     }
 
     /// The space that an agent means by the name of a project, and whether anything is in it.
-    /// `None` if it means no project in particular.
+    /// `None` if it means all of them.
     fn space(&self, wax: &Wax, project: Option<&str>) -> wax::Result<Option<(String, bool)>> {
-        let asked = match project.map(str::trim).filter(|p| !p.is_empty()) {
-            None => self.project.as_deref(),
-            Some(EVERY) => None,
-            asked => asked,
+        let asked = project.or(self.project.as_deref()).map(str::trim).filter(|p| !p.is_empty());
+        let name = match asked {
+            Some(EVERY) => return Ok(None),
+            None => here(wax)?,
+            Some(folder) if is_folder(folder) => wax.space_of(folder)?,
+            Some(name) => name.to_owned(),
         };
-        let Some(asked) = asked else { return Ok(None) };
         let all = wax.spaces()?;
         let find = |same: &dyn Fn(&str) -> bool| all.iter().map(|s| &s.0).find(|s| same(s)).cloned();
-        if let Some(s) = find(&|s| s == asked) {
-            return Ok(Some((s, true)));
-        }
-        // Some write the whole folder, or small letters.
-        let name = if asked.contains(['/', '\\']) { wax::project(asked) } else { Some(asked.to_owned()) };
-        let Some(name) = name else { return Ok(None) };
-        let found = find(&|s| s.to_lowercase() == name.to_lowercase());
+        // Some write small letters.
+        let found = find(&|s| s == name).or_else(|| find(&|s| s.to_lowercase() == name.to_lowercase()));
         Ok(Some(found.map_or((name, false), |s| (s, true))))
+    }
+
+    /// Whether an agent, or whoever started this, said which project it is about.
+    fn is_named(&self, project: Option<&str>) -> bool {
+        project.or(self.project.as_deref()).is_some_and(|p| !p.trim().is_empty())
     }
 
     fn run(&self, wax: &Wax, tool: &Tool) -> Result<String, Failed> {
@@ -309,11 +295,17 @@ impl Server {
                 let (space, known) = self.space(wax, r.project.as_deref())?.unwrap_or_default();
                 let place = match (space.is_empty(), known) {
                     (true, _) => " for every project".into(),
+                    _ if space == NOWHERE => " outside of any project".into(),
                     (_, true) => format!(" in {}", line(&space, 60)),
                     (_, false) => format!(" in {}, as the first of that project", line(&space, 60)),
                 };
                 // Never as the user, even if an agent says that these are their words.
-                let new = New { text: r.text.trim().to_owned(), who: Who::Agent, space, ..New::default() };
+                let mut new =
+                    New { text: r.text.trim().to_owned(), who: Who::Agent, space, ..New::default() };
+                if !self.is_named(r.project.as_deref()) {
+                    // By this, another project with the same name can be told from this one.
+                    new.meta = workplace().map(|f| json!({ "folder": f }).to_string());
+                }
                 Ok(format!("Saved as {}{place}.", name::of(wax, wax.remember(new)?)?))
             }
             Tool::Correct(c) => {
@@ -349,7 +341,10 @@ impl Server {
     fn recall(&self, wax: &Wax, r: &Recall) -> Result<String, Failed> {
         let since = r.since.as_deref().map(|d| wax.day(d)).transpose()?.map(|d| d.start);
         let until = r.until.as_deref().map(|d| wax.day(d)).transpose()?.map(|d| d.end);
-        let one = self.space(wax, r.project.as_deref())?;
+        // Whoever does not work on any project means all of them.
+        let one = self
+            .space(wax, r.project.as_deref())?
+            .filter(|(s, _)| s != NOWHERE || self.is_named(r.project.as_deref()));
         // What belongs to no project may bear on any of them.
         let spaces = one.iter().flat_map(|(s, _)| [s.clone(), String::new()]).collect();
         let shelves = Shelves { spaces, ..Shelves::default() };

@@ -310,7 +310,7 @@ fn now() -> i64 {
 
 /// Makes the tables in a new file, or checks that an old one is ours. Returns the origin of what is
 /// saved from here, and what tells this file from others.
-pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<(i64, String)> {
+pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> Result<(i64, String)> {
     let ours = |c: &Connection| -> Result<bool> {
         let number = |name: &str| c.pragma_query_value(None, name, |r| r.get::<_, i32>(0));
         let tables: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
@@ -321,9 +321,23 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<(i64, String)
             _ => Err(Error::NotAStore(folder.into())),
         }
     };
+    // Whoever copies a store and saves to both copies must not end up with two entries of one
+    // origin that have the same number.
+    let file = this_file(&folder.join("log.db"))?;
+    let known = |c: &Connection| {
+        c.query_row("SELECT origin FROM origin WHERE file = ?", [&file], |r| r.get(0)).optional()
+    };
     // Before anything is changed. All from one moment, as another process may be making the tables.
-    ours(&*c.transaction()?)?;
-    let end = Instant::now() + crate::PATIENCE;
+    let t = c.transaction()?;
+    if ours(&t)?
+        && let Some(origin) = known(&t)?
+    {
+        // Nothing to write, so nobody has to be waited for.
+        drop(t);
+        return Ok((origin, file));
+    }
+    drop(t);
+    let end = Instant::now() + patience;
     while let Err(e) = c.pragma_update(None, "journal_mode", "WAL") {
         // SQLite does not wait by itself here, when another process is making the same store.
         if e.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) || Instant::now() > end {
@@ -338,11 +352,7 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<(i64, String)
         t.pragma_update(None, "application_id", APPLICATION)?;
         t.pragma_update(None, "user_version", VERSION)?;
     }
-    // Whoever copies a store and saves to both copies must not end up with two entries of one
-    // origin that have the same number.
-    let file = this_file(&folder.join("log.db"))?;
-    let known = t.query_row("SELECT origin FROM origin WHERE file = ?", [&file], |r| r.get(0)).optional()?;
-    let origin = match known {
+    let origin = match known(&t)? {
         Some(o) => o,
         None => {
             t.execute("INSERT INTO origin (id, file) VALUES (?, ?)", params![Id::new(now()), &file])?;
@@ -596,37 +606,62 @@ impl Store {
         Ok(all)
     }
 
-    /// Whether something was saved with this [`key`](New::key), even if it was forgotten since.
-    pub fn knows(&self, key: &str) -> Result<bool> {
+    /// The thread of what was saved with this [`key`](New::key), even if it was forgotten since.
+    pub fn thread_of(&self, key: &str) -> Result<Option<String>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached("SELECT 1 FROM log WHERE key = ?")?;
-        Ok(q.exists([key])?)
+        let mut q = r.db.prepare_cached("SELECT thread FROM log JOIN shelf USING (shelf) WHERE key = ?")?;
+        Ok(q.query_row([key], |r| r.get(0)).optional()?)
+    }
+
+    /// When something was last saved with a [`key`](New::key) that begins like this.
+    pub fn last_saved(&self, key: &str) -> Result<Option<i64>> {
+        let r = self.reader();
+        // Nearly always one of the newest entries, so do not look for all those keys.
+        let mut q = r.db.prepare_cached(
+            "SELECT saved FROM log WHERE substr(+key, 1, length(?1)) = ?1 ORDER BY seq DESC LIMIT 1",
+        )?;
+        Ok(q.query_row([key], |r| r.get(0)).optional()?)
+    }
+
+    /// The notes of the newest entry in a space that has any.
+    pub fn latest_meta(&self, space: &str) -> Result<Option<String>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached(
+            "SELECT meta FROM log WHERE meta IS NOT NULL AND shelf IN (SELECT shelf FROM shelf WHERE space = ?)
+             ORDER BY seq DESC LIMIT 1",
+        )?;
+        Ok(q.query_row([space], |r| r.get(0)).optional()?)
     }
 
     /// The conversations that something was said in last, the newest first: `most.0` of them, and
     /// the last `most.1` entries of each, the newest first as well. What was saved in a space
     /// without a thread counts as one conversation.
+    ///
+    /// This takes it that whatever was saved last in a conversation is also the last of what was
+    /// said, but not that conversations were saved in the order in which they took place.
     pub fn latest(&self, look: &Shelves, time: Range<i64>, most: (usize, usize)) -> Result<Vec<Vec<Entry>>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached("SELECT shelf, space, thread, who FROM shelf WHERE current > 0")?;
         let mut rows = q.query([])?;
         let mut last = r.db.prepare_cached(
-            "SELECT max(seq) FROM log WHERE shelf = ?1 AND kind < 2 AND ended IS NULL AND at >= ?2 AND at < ?3",
+            "SELECT at, seq FROM log WHERE shelf = ?1 AND kind < 2 AND ended IS NULL AND at >= ?2 AND at < ?3
+             ORDER BY seq DESC LIMIT 1",
         )?;
-        let mut found: HashMap<(String, String), (i64, Vec<i64>)> = HashMap::new();
+        let mut found: HashMap<(String, String), (_, Vec<i64>)> = HashMap::new();
         while let Some(row) = rows.next()? {
             let (space, thread): (String, String) = (row.get(1)?, row.get(2)?);
             if look.fits(&space, &thread, Who::from_number(row.get(3)?)) {
                 let shelf: i64 = row.get(0)?;
-                let seq: Option<i64> = last.query_row(params![shelf, time.start, time.end], |r| r.get(0))?;
-                if let Some(seq) = seq {
-                    let c = found.entry((space, thread)).or_default();
-                    c.0 = c.0.max(seq);
+                let place = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
+                let last = last.query_row(params![shelf, time.start, time.end], place);
+                if let Some(last) = last.optional()? {
+                    let c = found.entry((space, thread)).or_insert((last, Vec::new()));
+                    c.0 = c.0.max(last);
                     c.1.push(shelf);
                 }
             }
         }
-        let mut found: Vec<(i64, Vec<i64>)> = found.into_values().collect();
+        let mut found: Vec<(_, Vec<i64>)> = found.into_values().collect();
         found.sort_unstable_by_key(|c| Reverse(c.0));
         found.truncate(most.0);
         let mut get = r.db.prepare_cached(&format!(
@@ -634,7 +669,7 @@ impl Store {
              ORDER BY log.seq DESC LIMIT ?4"
         ))?;
         let limit = i64::try_from(most.1).unwrap_or(i64::MAX);
-        let one = |(_, shelves): (i64, Vec<i64>)| {
+        let one = |(_, shelves): (_, Vec<i64>)| {
             let mut all = Vec::new();
             for shelf in shelves {
                 for e in get.query_map(params![shelf, time.start, time.end, limit], entry)? {

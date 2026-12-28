@@ -89,6 +89,8 @@ pub struct Codes {
 pub struct Store {
     folder: PathBuf,
     codes: Codes,
+    /// How long to wait for another process that is writing.
+    patience: Duration,
     /// Tells the file that is open from another one in the same place.
     this: String,
     /// Which origin the entries saved here have.
@@ -104,13 +106,19 @@ impl Store {
     /// Opens the store in `folder`, or makes one if there is none. The folder must be a store, be
     /// empty or not exist.
     pub fn open(folder: &Path, codes: Codes) -> Result<Self> {
+        Self::open_for(folder, codes, PATIENCE)
+    }
+
+    /// The same, for someone who would rather go without than wait long: whatever is done with the
+    /// store fails if another program is writing all through `patience`.
+    pub fn open_for(folder: &Path, codes: Codes, patience: Duration) -> Result<Self> {
         let not_a_store = || Error::NotAStore(folder.into());
         let file = folder.join("log.db");
         if !file.exists() {
             if folder.exists() && !folder.is_dir() {
                 return Err(not_a_store());
             }
-            std::fs::create_dir_all(folder)?;
+            private_folder(folder)?;
             for f in std::fs::read_dir(folder)? {
                 let name = f?.file_name();
                 // Another process may have begun to make the store just now.
@@ -118,24 +126,26 @@ impl Store {
                     return Err(not_a_store());
                 }
             }
+            private_file(&file)?;
         }
-        let prepared = connect(&file).and_then(|mut c| {
-            let (origin, this) = log::prepare(&mut c, folder)?;
+        let prepared = connect(&file, patience).and_then(|mut c| {
+            let (origin, this) = log::prepare(&mut c, folder, patience)?;
             Ok((c, origin, this))
         });
         let (writer, origin, this) = prepared.map_err(|e| match e {
             Error::Sqlite(e) if e.sqlite_error_code() == Some(NotADatabase) => not_a_store(),
             e => e,
         })?;
-        std::fs::create_dir_all(folder.join("index"))?;
+        private_folder(&folder.join("index"))?;
         let store = Self {
             folder: folder.into(),
             codes,
+            patience,
             this,
             origin,
             writer: Mutex::new(writer),
-            reader: Mutex::new(view::Reader::new(connect(&file)?)),
-            keeper: Mutex::new(segments::Keeper::new(connect(&file)?, folder)?),
+            reader: Mutex::new(view::Reader::new(connect(&file, patience)?)),
+            keeper: Mutex::new(segments::Keeper::new(connect(&file, patience)?, folder)?),
             reading: segments::lock(&folder.join("lock-reading"))?,
         };
         store.adopt()?;
@@ -169,13 +179,35 @@ impl Store {
     }
 }
 
-/// How long to wait for another process that is writing.
+/// How long to wait for another process that is writing, unless told otherwise.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-fn connect(file: &Path) -> Result<Connection> {
+/// Makes a folder that only this user can look into, and any that it has to be in.
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    let mut make = std::fs::DirBuilder::new();
+    make.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(folder)
+}
+
+/// Makes an empty file that only this user can read, unless there is one. SQLite gives the files
+/// that it puts beside it the same rights.
+fn private_file(file: &Path) -> std::io::Result<()> {
+    let mut make = File::options();
+    make.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut make, 0o600);
+    match make.open(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn connect(file: &Path, patience: Duration) -> Result<Connection> {
     let c = Connection::open(file)?;
     // Another process may be writing. Writes are short, so waiting is nearly always enough.
-    c.busy_timeout(PATIENCE)?;
+    c.busy_timeout(patience)?;
     // A save is on disk before it is confirmed. On Apple's systems that takes one more setting,
     // because there an ordinary sync leaves it in the drive's own memory.
     c.pragma_update(None, "synchronous", "FULL")?;

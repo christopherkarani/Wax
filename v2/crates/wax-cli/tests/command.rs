@@ -394,7 +394,8 @@ impl Conversation<'_> {
             "cwd": self.project, "prompt": prompt, "something_new": [1],
         });
         let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
-        c.args(["hook", "claude-code"]).envs(home(self.home));
+        // Connected in 2001.
+        c.args(["hook", "claude-code", "--since", "1000000000000"]).envs(home(self.home));
         c.env("CLAUDE_PROJECT_DIR", self.project).env("CLAUDE_CODE_ENTRYPOINT", entrypoint);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut c = c.spawn().unwrap();
@@ -487,8 +488,102 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
 
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
-    let mut c = c.args(["hook", "claude-code"]).envs(home(&user));
+    let mut c = c.args(["hook", "claude-code", "--since", "0"]).envs(home(&user));
     c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let done = c.output().unwrap();
     assert!(done.stdout.is_empty() && done.status.code() == Some(1));
+}
+
+/// A stand-in for the command of Claude Code, which writes down what it is asked to do.
+#[cfg(unix)]
+#[test]
+fn connects_claude_code_and_lets_go_of_it() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("me");
+    let of = |f: &str| user.join(f);
+    [".claude", "bin", "empty"].iter().for_each(|f| fs::create_dir_all(of(f)).unwrap());
+    let script = |f: &str, text: &str| {
+        fs::write(of(f), format!("#!/bin/sh\n{text}\n")).unwrap();
+        fs::set_permissions(of(f), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script("bin/claude", "echo \"$@\" >> \"$HOME/asked\"; [ \"$2\" != add ] || [ ! -e \"$HOME/broken\" ]");
+    script("shell", "echo Hello; sleep 60");
+    let wax = |bin: &str, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(args).envs(home(&user)).env("SHELL", of("shell")).stdin(Stdio::null());
+        c.env("PATH", format!("{}:/usr/bin:/bin", of(bin).display()));
+        run(c)
+    };
+    let asked = || {
+        let all = fs::read_to_string(of("asked")).unwrap_or_default();
+        let _ = fs::remove_file(of("asked"));
+        all
+    };
+    let state = || serde_json::from_str::<Value>(&wax("bin", &["connect", "--json"]).unwrap()).unwrap();
+    let settings = of(".claude/settings.json");
+    fs::write(&settings, "{\n  \"model\": \"opus\"\n}\n").unwrap();
+    let before = fs::read_to_string(&settings).unwrap();
+    let hooks = || fs::read_to_string(&settings).unwrap().matches(" hook claude-code --since ").count();
+
+    // Without the command, nothing is half done, and a shell that hangs does not hold it up.
+    if !["/usr/local/bin/claude", "/opt/homebrew/bin/claude"].iter().any(|c| Path::new(c).exists()) {
+        let why = wax("empty", &["connect", "claude-code"]).unwrap_err();
+        assert!(why.contains("the claude command was not found"), "{why}");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+    }
+
+    // Another server is only replaced if somebody says so, and stays if that does not work.
+    let other = r#"{"command":"wax-1","args":["serve"],"env":{"A":"b"}}"#;
+    fs::write(of(".claude/.claude.json"), format!(r#"{{"mcpServers":{{"wax":{other}}}}}"#)).unwrap();
+    assert!(wax("bin", &["connect", "claude-code"]).unwrap_err().contains("wax-1 serve\n"));
+    assert_eq!((asked(), hooks()), (String::new(), 0));
+    fs::write(of("broken"), "").unwrap();
+    assert!(wax("bin", &["connect", "claude-code", "--replace"]).is_err());
+    let all = asked();
+    assert!(all.ends_with(&format!("mcp add-json --scope user wax {other}\n")), "{all}");
+    assert_eq!((state()["other"].as_str(), state()["any"].as_bool()), (Some("wax-1 serve"), Some(false)));
+    fs::remove_file(of("broken")).unwrap();
+    wax("bin", &["connect", "claude-code", "--replace"]).unwrap();
+    assert_eq!(hooks(), 4);
+    let all = asked();
+    assert!(all.starts_with("mcp remove --scope user wax\nmcp add --scope user wax -- /"), "{all}");
+
+    // Connecting again changes nothing, and moving the program does not forget since when.
+    let own = env!("CARGO_BIN_EXE_wax");
+    let server = |program: &str| {
+        let all = json!({"mcpServers": {"wax": {"command": program, "args": ["mcp"]}}});
+        fs::write(of(".claude/.claude.json"), all.to_string()).unwrap();
+    };
+    server(own);
+    let s = state();
+    assert_eq!(
+        (s["saves"].clone(), s["tools"].clone(), s["elsewhere"].clone()),
+        (true.into(), true.into(), false.into())
+    );
+    let whole = fs::read_to_string(&settings).unwrap();
+    wax("bin", &["connect", "claude-code"]).unwrap();
+    assert_eq!((fs::read_to_string(&settings).unwrap(), asked()), (whole.clone(), String::new()));
+    fs::write(&settings, whole.replace(own, "/old/place/wax")).unwrap();
+    server("/old/place/wax");
+    assert_eq!((state()["elsewhere"].clone(), state()["any"].clone()), (true.into(), true.into()));
+    wax("bin", &["connect", "claude-code"]).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), whole);
+    // For another store it begins anew.
+    wax("bin", &["--store", "/tmp/other", "connect", "claude-code"]).unwrap();
+    let since = |text: &str| text.split("--since ").nth(1).unwrap()[..13].parse::<i64>().unwrap();
+    assert!(since(&fs::read_to_string(&settings).unwrap()) > since(&whole));
+
+    fs::write(&settings, whole.replacen('{', "{\n  \"disableAllHooks\": true,", 1)).unwrap();
+    server(own);
+    assert_eq!((state()["off"].clone(), state()["saves"].clone()), (true.into(), false.into()));
+    fs::write(&settings, whole).unwrap();
+    asked();
+    // Also what another copy of Wax has set up.
+    server("/old/place/wax");
+    wax("bin", &["disconnect", "claude-code"]).unwrap();
+    assert_eq!(
+        (fs::read_to_string(&settings).unwrap(), asked()),
+        (before, "mcp remove --scope user wax\n".into())
+    );
 }

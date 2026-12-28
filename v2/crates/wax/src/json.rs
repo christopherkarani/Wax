@@ -292,6 +292,31 @@ impl Wax {
     }
 }
 
+/// JSON without halves of characters. A program writes those if it cuts a text in the middle of an
+/// emoji, but strictly they are not allowed.
+pub fn mended(text: &str) -> String {
+    let half = |at: usize| {
+        let hex = text.get(at..at + 6)?.strip_prefix("\\u")?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let (mut out, mut from, mut at) = (String::with_capacity(text.len()), 0, 0);
+    while let Some(next) = text[at..].find('\\') {
+        let here = at + next;
+        at = match (half(here), half(here + 6)) {
+            (Some(0xD800..0xDC00), Some(0xDC00..0xE000)) => here + 12,
+            (Some(0xD800..0xE000), _) => {
+                out += &text[from..here];
+                out += "\\ufffd";
+                from = here + 6;
+                from
+            }
+            // The next character belongs to this one, whatever it is.
+            _ => here + 1 + text[here + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+    }
+    out + &text[from..]
+}
+
 /// Reads a list of objects, but not of lists.
 fn objects<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Memory>, D::Error> {
     let all = Vec::<Map<String, Value>>::deserialize(d)?;

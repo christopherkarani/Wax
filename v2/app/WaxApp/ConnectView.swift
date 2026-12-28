@@ -66,20 +66,28 @@ struct ConnectView: View {
             Label("Connected. Conversations that begin from now on are saved in this store.", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
         }
+        if claude?.off == true {
+            Text("All hooks are turned off in the settings of Claude Code, so it cannot save anything. Take disableAllHooks out of them.")
+                .foregroundStyle(.orange)
+        } else if claude?.elsewhere == true {
+            Text("Claude Code is connected to another copy of Wax or to another store. Connect it to use this one instead.")
+                .foregroundStyle(.orange)
+        }
         Text("Once connected, Claude Code saves every conversation here by itself, and begins each new one with how the last ones about the same project ended. Its agent can look up more, save, correct and erase. Passwords and keys are left out, and so is anything you write between <private> and </private>.")
         if let other = claude?.other {
             Text("Claude Code already has something else called wax. Connecting puts this in its place:")
             Text(other).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
         }
         HStack(spacing: 12) {
-            if claude?.isConnected == true {
-                Button("Disconnect") { change { try await $0.disconnect() } }
-            } else {
+            if claude?.isConnected != true {
                 Button("Connect") {
                     if claude?.other == nil { change { try await $0.connect() } } else { isReplacing = true }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(claude?.there != true)
+            }
+            if claude?.any == true {
+                Button("Disconnect") { change { try await $0.disconnect() } }
             }
             if isChanging { ProgressView().controlSize(.small) }
             if claude?.there == false { Text("Claude Code is not on this Mac.").foregroundStyle(.secondary) }
@@ -102,11 +110,13 @@ struct ConnectView: View {
     }
 
     private func look() async {
-        do {
-            claude = try await setup.state()
-        } catch {
-            problem = error.localizedDescription
-        }
+        let folder = model.folder
+        let (state, trouble): (ClaudeCode.State?, String?)
+        do { (state, trouble) = (try await setup.state(), nil) } catch { (state, trouble) = (nil, error.localizedDescription) }
+        // Perhaps another store was opened in the meantime.
+        guard folder == model.folder else { return }
+        claude = state
+        if !isChanging { problem = trouble }
     }
 
     private func change(_ change: @escaping (ClaudeCode) async throws -> Void) {

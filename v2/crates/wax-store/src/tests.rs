@@ -479,7 +479,50 @@ fn the_latest_conversations() {
     s.forget(&[ids[7]]).unwrap();
     s.correct(ids[6], "b2 again", Who::User).unwrap();
     assert_eq!(look(&wax, ever, (1, 9)), [["b2 again", "b1"]]);
-    assert!(s.knows("b3").unwrap() && !s.knows("b4").unwrap());
+    assert_eq!((s.thread_of("b3").unwrap().as_deref(), s.thread_of("b4").unwrap()), (Some("b"), None));
+    assert!(s.last_saved("a").unwrap().is_some() && s.last_saved("A").unwrap().is_none());
+    assert_eq!(s.latest_meta("wax").unwrap(), None);
+    s.save(&[New { meta: Some("{}".into()), ..in_thread("a4", "wax", "a", Who::User, 1 << 50) }]).unwrap();
+    assert_eq!(s.latest_meta("wax").unwrap().as_deref(), Some("{}"));
+
+    // What took place long ago may have been saved only now.
+    s.save(&[in_thread("old", "wax", "old", Who::User, 1)]).unwrap();
+    let all = look(&wax, i64::MIN..i64::MAX, (9, 1));
+    assert_eq!((all.first().unwrap()[0].as_str(), all.last().unwrap()[0].as_str()), ("a4", "old"));
+}
+
+#[test]
+fn a_store_that_someone_locked_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    open(dir.path()).save(&[said("the boat is blue")]).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    let s = Store::open_for(dir.path(), CODES, Duration::from_millis(200)).unwrap();
+    assert_eq!(s.list(Page { most: 9, ..Page::default() }).unwrap().len(), 1);
+    assert!(start.elapsed() < Duration::from_millis(150), "{:?}", start.elapsed());
+    assert!(s.save(&[said("the car is red")]).is_err());
+    assert!((200..5000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_read_a_store() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+    // Also in a folder that was there before.
+    let given = dir.path().join("given");
+    std::fs::create_dir(&given).unwrap();
+    for folder in [dir.path().join("some/where"), given] {
+        let s = open(&folder);
+        s.save(&[said("the boat is blue")]).unwrap();
+        assert_eq!(mode(&folder.join("index")), 0o700);
+        for f in ["log.db", "log.db-wal", "log.db-shm"] {
+            assert_eq!(mode(&folder.join(f)), 0o600, "{f}");
+        }
+    }
+    assert_eq!(mode(&dir.path().join("some/where")), 0o700);
 }
 
 #[test]

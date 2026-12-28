@@ -52,7 +52,7 @@ struct FakeClaudeCode {
             var all = (try? Data(contentsOf: file)) ?? Data()
             let line: [String: Any] = [
                 "type": who, "uuid": UUID().uuidString, "sessionId": id, "cwd": folder.path(percentEncoded: false),
-                "timestamp": Date.now.ISO8601Format(), "entrypoint": "cli",
+                "timestamp": Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now), "entrypoint": "cli",
                 "message": ["role": who, "content": [["type": "text", "text": text]]],
             ]
             all += try JSONSerialization.data(withJSONObject: line) + Data("\n".utf8)

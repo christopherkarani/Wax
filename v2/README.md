@@ -38,7 +38,8 @@ From then on, Claude Code saves every conversation by itself and begins each new
 last ones about the same project ended. Its agent gets four tools: recall, remember, correct and
 forget. This adds hooks to `~/.claude/settings.json` and a server called `wax`, and
 `wax disconnect claude-code` takes them away again. What looks like a password or a key is left out,
-and so is anything between `<private>` and `</private>`. Runs of `claude -p` are not saved.
+and so is anything between `<private>` and `</private>`. Runs of `claude -p` are not saved, and
+neither is what was said before you connected it, which `wax import` brings in.
 
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and
 output.

@@ -260,9 +260,9 @@ impl Store {
             return Ok(true);
         };
         let Some(mut c) = self.writer_until(end) else { return Ok(false) };
-        c.busy_timeout(end.saturating_duration_since(Instant::now()).min(crate::PATIENCE))?;
+        c.busy_timeout(end.saturating_duration_since(Instant::now()).min(self.patience))?;
         let done = self.write_done(&mut c, all);
-        c.busy_timeout(crate::PATIENCE)?;
+        c.busy_timeout(self.patience)?;
         match done {
             Err(Error::Sqlite(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(false),
             done => done.map(|()| true),
@@ -361,7 +361,7 @@ impl Store {
         }
         // No segment in use holds anything forgotten. That leaves old files and the journal.
         let first_mark: i64 = c.query_row("SELECT min(seq) FROM purge", [], |r| r.get(0))?;
-        if !self.sweep(c)? || !empty_journal(c)? {
+        if !self.sweep(c)? || !empty_journal(c, self.patience)? {
             return Ok(false);
         }
         // Marks made since then are lower.
@@ -579,6 +579,10 @@ impl Store {
     /// Makes the index this process's own: if its codes were made another way, all are made again.
     pub(crate) fn adopt(&self) -> Result<()> {
         let mut c = self.writer();
+        if made(&c)? == Some((self.codes.version, self.codes.model)) {
+            // Nothing to write, so nobody has to be waited for.
+            return Ok(());
+        }
         let t = c.transaction_with_behavior(Immediate)?;
         match made(&t)? {
             Some((version, _)) if version > self.codes.version => return Err(Error::Newer),
@@ -615,7 +619,7 @@ fn remove(path: &Path) -> bool {
 
 /// Puts everything in SQLite's journal in its place and empties it. Returns false if another
 /// program is reading what is still in there.
-fn empty_journal(c: &Connection) -> Result<bool> {
+fn empty_journal(c: &Connection, patience: Duration) -> Result<bool> {
     // First without keeping anyone from saving. Only if that did it all is the rest quick.
     let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?));
     let (busy, there, moved) = c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], row)?;
@@ -624,7 +628,7 @@ fn empty_journal(c: &Connection) -> Result<bool> {
     }
     c.busy_timeout(Duration::from_millis(50))?;
     let emptied = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], row);
-    c.busy_timeout(crate::PATIENCE)?;
+    c.busy_timeout(patience)?;
     match emptied {
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(false),
         emptied => Ok(emptied?.0 == 0),

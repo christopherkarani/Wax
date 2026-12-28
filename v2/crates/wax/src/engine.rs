@@ -62,7 +62,16 @@ struct State {
 impl Wax {
     /// Opens the store in `folder`, or makes one if there is none.
     pub fn open(folder: &Path, reader: Arc<Reader>) -> Result<Self> {
-        let store = Store::open(folder, reader.codes())?;
+        Self::with(Store::open(folder, reader.codes())?, reader)
+    }
+
+    /// The same, for someone who would rather go without than wait long: whatever is done with the
+    /// store fails if another program is writing all through `patience`.
+    pub fn open_for(folder: &Path, reader: Arc<Reader>, patience: Duration) -> Result<Self> {
+        Self::with(Store::open_for(folder, reader.codes(), patience)?, reader)
+    }
+
+    fn with(store: Store, reader: Arc<Reader>) -> Result<Self> {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let state = Mutex::new(State { news: true, speed: 10e3, ..State::default() });
         let shared = Arc::new(Shared {

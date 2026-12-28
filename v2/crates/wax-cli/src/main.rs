@@ -116,7 +116,12 @@ enum What {
     Disconnect { agent: Agent },
     /// What Claude Code runs by itself once it is connected
     #[command(hide = true)]
-    Hook { agent: Agent },
+    Hook {
+        agent: Agent,
+        /// When it was connected, in milliseconds since 1970. Nothing older is saved
+        #[arg(long)]
+        since: i64,
+    },
     /// Give an AI agent tools to use the store, over the Model Context Protocol
     Mcp {
         /// The project the agent works on [default: the one of the folder it starts in]
@@ -238,22 +243,31 @@ fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
             Tools::Other(o) => Some(o),
             _ => None,
         };
-        let (tools, hooks) = (state.tools == Tools::Ours, state.hooks == Hooks::Ours);
-        let state = serde_json::json!({"there": state.there, "tools": tools, "saves": hooks, "other": other});
+        let state = serde_json::json!({
+            "there": state.there,
+            "tools": state.tools == Tools::Ours,
+            "saves": state.hooks == Hooks::Ours && !state.off,
+            "off": state.off,
+            "elsewhere": state.tools == Tools::Old || state.hooks == Hooks::Old,
+            "any": matches!(state.tools, Tools::Ours | Tools::Old) || state.hooks != Hooks::None,
+            "other": other,
+        });
         return Ok(writeln!(out, "{state}")?);
     }
     if !state.there {
         return Ok(writeln!(out, "Claude Code is not on this computer.")?);
     }
     let hooks = match state.hooks {
+        Hooks::Ours if state.off => "is set up to save conversations, but its settings turn all hooks off",
         Hooks::Ours => "saves every conversation in this store, and begins each with what was said before",
         Hooks::Old => "saves conversations, but with another copy of Wax or in another store",
         Hooks::None => "does not save conversations",
     };
     let tools = match state.tools {
         Tools::Ours => "has the tools of Wax".to_owned(),
+        Tools::Old => "has the tools of another copy of Wax or for another store".to_owned(),
         Tools::Other(o) => format!("has other tools called wax: {o}"),
-        Tools::None => "does not have the tools of Wax for this store".to_owned(),
+        Tools::None => "does not have the tools of Wax".to_owned(),
     };
     writeln!(out, "Claude Code {hooks}.\nIts agent {tools}.")?;
     Ok(())
@@ -267,7 +281,7 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
         return Ok(mcp::serve(folder, project)?);
     }
     match &command.what {
-        What::Hook { agent: Agent::ClaudeCode } => return Ok(hook::run(&folder, out)?),
+        What::Hook { agent: Agent::ClaudeCode, since } => return Ok(hook::run(&folder, *since, out)?),
         What::Connect { agent, replace, json } => {
             let claude = ClaudeCode::new(store.as_deref())?;
             if agent.is_some() {

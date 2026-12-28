@@ -151,7 +151,16 @@ extension Speaker {
 }
 
 extension Space {
-    var title: String { name.isEmpty ? "No space" : name }
+    var title: String { Self.title(of: name) }
+
+    static func title(of name: String) -> String {
+        switch name {
+        case "": "For every project"
+        // What was said to an agent in the user's own folder.
+        case "~": "No project"
+        default: name
+        }
+    }
 }
 
 func milliseconds(_ ms: Double) -> String {
