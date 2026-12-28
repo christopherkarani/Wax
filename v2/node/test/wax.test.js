@@ -145,8 +145,7 @@ test("goes on after the command was stopped", { skip: process.platform === "win3
 
 test("two devices remember the same", async (t) => {
   const { wax, folder } = await store(t);
-  const other = await Wax.open(join(folder, "other.wax"));
-  t.after(() => other.close());
+  const { wax: other } = await store(t);
   const shared = join(folder, "shared");
   await wax.remember("The boat is called Seabird.");
   assert.equal(await wax.sharing(), null);
