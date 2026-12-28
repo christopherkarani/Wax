@@ -65,7 +65,8 @@ class NewMemory:
     until: datetime | None = None
     """When it stops being true, after which it is no longer found."""
     rule: bool = False
-    """The user asks for it from now on, so every brief begins with it."""
+    """The user asks for it from now on, so every brief begins with it. Of anybody else, it is a
+    suggestion, which becomes a rule once the user agrees."""
 
     def _json(self) -> dict[str, Any]:
         new: dict[str, Any] = {"text": self.text, "who": self.who, "space": self.space, "thread": self.thread}

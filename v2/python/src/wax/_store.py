@@ -187,9 +187,16 @@ class Wax:
         Wax finds it in the user's own words, but only if they are English."""
         return [Rule._from(r) for r in self._call("rules", spaces=list(spaces))["rules"]]
 
-    def set_rule(self, id: str, rule: bool) -> None:
-        """Says that something the user said is a rule, all of it, or that nothing in it is one."""
-        self._call("set_rule", id=id, rule=rule)
+    def suggestions(self, *spaces: str) -> list[Memory]:
+        """What agents and others say that the user wants from now on, the newest first. None of it is a
+        rule until the user agrees, which `set_rule` is for."""
+        return [Memory._from(m) for m in self._call("suggestions", spaces=list(spaces))["memories"]]
+
+    def set_rule(self, id: str, rule: bool) -> str:
+        """The user says that something is a rule, all of it, or that nothing in it is one. If it was a
+        suggestion of somebody else, a rule takes its place, which the user says. Gives back the id of
+        that, or the same one if there is no new one."""
+        return self._call("set_rule", id=id, rule=rule)["id"]
 
     # Looking around
 

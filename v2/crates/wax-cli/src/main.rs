@@ -160,12 +160,18 @@ enum Change {
         #[arg(long, default_value = "", hide_default_value = true)]
         space: String,
     },
-    /// Make a rule of something you said
+    /// List what agents say that you want from now on. It is no rule until you say so with `on`
+    Suggestions {
+        /// Only those for this project. May be given several times
+        #[arg(long)]
+        space: Vec<String>,
+    },
+    /// Make a rule of something you said, or of a suggestion
     On {
         /// Its name, such as m12
         memory: String,
     },
-    /// Say that something is no rule. The memory stays
+    /// Say that something is no rule, and should not be suggested either. The memory stays
     Off {
         /// Its name, such as m12
         memory: String,
@@ -448,7 +454,8 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             write!(out, "{}", b.text)?;
         }
         What::Rules { change: None, space } => {
-            let all = wax.rules(&Shelves { spaces: space, ..Shelves::default() })?;
+            let shelves = Shelves { spaces: space, ..Shelves::default() };
+            let all = wax.rules(&shelves)?;
             let moments = wax.moments(&all.iter().map(|r| r.entry.at).collect::<Vec<_>>())?;
             for (r, m) in all.iter().zip(moments) {
                 let text = r.entry.text.as_deref().unwrap_or("");
@@ -459,6 +466,22 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             if all.is_empty() {
                 tell("There are no rules yet.\n");
             }
+            match wax.suggestions(&shelves)?.len() {
+                0 => {}
+                1 => tell("An agent suggests one. See it with `wax rules suggestions`.\n"),
+                n => tell(&format!("Agents suggest {n}. See them with `wax rules suggestions`.\n")),
+            }
+        }
+        What::Rules { change: Some(Change::Suggestions { space }), .. } => {
+            let all = wax.suggestions(&Shelves { spaces: space, ..Shelves::default() })?;
+            let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
+            for (e, m) in all.iter().zip(moments) {
+                let (name, text) = (name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), 200));
+                writeln!(out, "{name:<8} {}  {}: {text}", Time(m), space_of(e))?;
+            }
+            if all.is_empty() {
+                tell("There are no suggestions.\n");
+            }
         }
         What::Rules { change: Some(Change::Add { text, space }), .. } => {
             let id = wax.remember(New { text, space, rule: true, ..New::default() })?;
@@ -466,7 +489,13 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             writeln!(out, "{}", name::of(&wax, id)?)?;
         }
         What::Rules { change: Some(Change::On { memory }), .. } => {
-            wax.set_rule(name::current(&wax, &memory)?.id, true)?;
+            let old = name::current(&wax, &memory)?.id;
+            let id = wax.set_rule(old, true)?;
+            if id != old {
+                // Now the user says it too, which is a new memory.
+                wax.settle(Duration::from_secs(1))?;
+                writeln!(out, "{}", name::of(&wax, id)?)?;
+            }
         }
         What::Rules { change: Some(Change::Off { memory }), .. } => {
             wax.set_rule(name::current(&wax, &memory)?.id, false)?;

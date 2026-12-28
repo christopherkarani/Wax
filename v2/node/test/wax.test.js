@@ -74,6 +74,13 @@ test("writes briefs that begin with the rules", async (t) => {
   assert.deepEqual((await wax.brief("the boat", { rules: [] })).sources.map((s) => s.rule), [false]);
   await wax.setRule(asked, false);
   assert.deepEqual(await wax.rules("boat"), []);
+  const wish = await wax.remember("The user wants short answers.", { who: "agent", rule: true });
+  assert.deepEqual((await wax.suggestions()).map((m) => m.id), [wish]);
+  assert.deepEqual(await wax.suggestions("boat"), []);
+  const agreed = await wax.setRule(wish, true);
+  assert.notEqual(agreed, wish);
+  assert.equal((await wax.rules())[0].memory.id, agreed);
+  assert.deepEqual(await wax.suggestions(), []);
 });
 
 test("goes through pages and looks after itself", async (t) => {

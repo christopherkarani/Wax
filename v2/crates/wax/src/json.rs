@@ -61,7 +61,7 @@ struct Memory {
     key: Option<String>,
     meta: Option<Value>,
     until: Option<i64>,
-    /// The user says that all of it is a rule.
+    /// The user says that all of it is a rule. Of anybody else, it is a suggestion.
     #[serde(default)]
     rule: bool,
 }
@@ -132,7 +132,13 @@ enum Request {
         #[serde(default)]
         spaces: Vec<String>,
     },
-    /// Whether something the user said is a `rule`.
+    /// What others say that the user wants from now on. Replies with the `memories`, the newest first.
+    Suggestions {
+        #[serde(default)]
+        spaces: Vec<String>,
+    },
+    /// Whether the user says that something is a `rule`. Replies with its `id`, which is a new one if
+    /// somebody else had said it.
     SetRule {
         id: String,
         rule: bool,
@@ -306,8 +312,11 @@ impl Wax {
                 json!({"rules": all.iter().map(rule).collect::<Vec<_>>()})
             }
             Request::SetRule { id, rule } => {
-                self.set_rule(id.parse()?, rule)?;
-                json!({})
+                json!({"id": self.set_rule(id.parse()?, rule)?.to_string()})
+            }
+            Request::Suggestions { spaces } => {
+                let all = self.suggestions(&Shelves { spaces, ..Shelves::default() })?;
+                json!({"memories": entries(&all)})
             }
             Request::Get { id } => json!({"memory": self.get(id.parse()?)?.as_ref().map(entry)}),
             Request::History { id } => json!({"memories": entries(&self.history(id.parse()?)?)}),

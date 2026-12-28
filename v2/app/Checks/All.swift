@@ -203,6 +203,18 @@ extension Check {
         await bench.expect(
             !after.contains("… From now on, give me") && after.contains("The mast is 12 metres high."),
             "Once you say that it is no rule, only the memory stays.")
+
+        let wish = "The user wants dates written as day, month, year."
+        let suggestion = try await wax.remember(wish, from: .agent, isRule: true)
+        let (open, before) = (try await wax.suggestions(), try await wax.brief(Question(""), rulesIn: [""]))
+        await bench.expect(
+            open.map(\.id) == [suggestion] && !before.sources.contains { $0.isRule && $0.memory.id == suggestion },
+            "What an agent says that you want is only a suggestion.")
+        let agreed = try await wax.setRule(true, for: suggestion)
+        let (left, now) = (try await wax.suggestions(), try await wax.brief(Question(""), rulesIn: [""]))
+        await bench.expect(
+            left.isEmpty && now.sources.contains { $0.isRule && $0.memory.id == agreed },
+            "It is told as a rule once you agree.")
     }
 
     static let both = Check(

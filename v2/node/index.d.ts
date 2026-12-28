@@ -18,7 +18,10 @@ export interface NewMemory {
   meta?: unknown;
   /** When it stops being true, after which it is no longer found. */
   until?: Date | number;
-  /** The user asks for it from now on, so every brief begins with it. */
+  /**
+   * The user asks for it from now on, so every brief begins with it. Of anybody else, it is a suggestion,
+   * which becomes a rule once the user agrees.
+   */
   rule?: boolean;
 }
 
@@ -224,8 +227,17 @@ export class Wax {
    * finds it in the user's own words, but only if they are English.
    */
   rules(...spaces: string[]): Promise<Rule[]>;
-  /** Says that something the user said is a rule, all of it, or that nothing in it is one. */
-  setRule(id: string, rule: boolean): Promise<void>;
+  /**
+   * What agents and others say that the user wants from now on, the newest first. None of it is a rule
+   * until the user agrees, which `setRule` is for.
+   */
+  suggestions(...spaces: string[]): Promise<Memory[]>;
+  /**
+   * The user says that something is a rule, all of it, or that nothing in it is one. If it was a
+   * suggestion of somebody else, a rule takes its place, which the user says. Gives back the id of that,
+   * or the same one if there is no new one.
+   */
+  setRule(id: string, rule: boolean): Promise<string>;
 
   get(id: string): Promise<Memory | null>;
   /** Every version of a memory, the oldest first. */

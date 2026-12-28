@@ -113,7 +113,9 @@ final class Model {
     }
 
     func setRule(_ isRule: Bool, for memory: Memory) async {
-        await attempt { try await $0.setRule(isRule, for: memory.id) }
+        guard let id = await attempt({ try await $0.setRule(isRule, for: memory.id) }) else { return }
+        // Something that an agent said is now said by the user instead.
+        if id != memory.id { ended.insert(memory.id) }
     }
 
     func forget(_ memory: Memory) async {

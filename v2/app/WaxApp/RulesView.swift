@@ -5,12 +5,13 @@ import Wax
 struct RulesView: View {
     @Environment(Model.self) private var model
     @State private var rules: [Rule]?
+    @State private var suggestions: [Memory] = []
 
     var body: some View {
         VStack(spacing: 0) {
             NewRuleView()
             Divider()
-            if let rules, rules.isEmpty {
+            if let rules, rules.isEmpty, suggested.isEmpty {
                 ContentUnavailableView(
                     "No rules yet", systemImage: "checklist",
                     description: Text(
@@ -26,13 +27,25 @@ struct RulesView: View {
                             ForEach(shown.filter { $0.memory.space == space }) { RuleRow(rule: $0) }
                         }
                     }
+                    if !suggested.isEmpty {
+                        SwiftUI.Section {
+                            ForEach(suggested) { SuggestionRow(memory: $0) }
+                        } header: {
+                            Text("Suggested by Agents (\(suggested.count))")
+                        } footer: {
+                            Text("Agents noted that you want this. No agent is told to keep to it unless you make it a rule.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
         }
         .navigationTitle("Rules")
         .task(id: Shown(changes: model.changes, isOpen: model.wax != nil)) {
-            guard let wax = model.wax, let all = try? await wax.rules(), !Task.isCancelled else { return }
-            rules = all
+            guard let wax = model.wax, let all = try? await wax.rules(), let others = try? await wax.suggestions(),
+                !Task.isCancelled
+            else { return }
+            (rules, suggestions) = (all, others)
         }
     }
 
@@ -41,6 +54,7 @@ struct RulesView: View {
         let isOpen: Bool
     }
     private var shown: [Rule] { (rules ?? []).filter { !model.ended.contains($0.id) } }
+    private var suggested: [Memory] { suggestions.filter { !model.ended.contains($0.id) } }
     /// Those for every project first.
     private var places: [String] { Set(shown.map(\.memory.space)).sorted() }
 }
@@ -61,6 +75,32 @@ struct RuleRow: View {
                     .help("Agents are not told to keep to it any more. The memory stays.")
                 Spacer()
                 MemoryMenu(memory: rule.memory)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// Something that an agent says the user wants.
+struct SuggestionRow: View {
+    @Environment(Model.self) private var model
+    let memory: Memory
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(memory.text ?? "").lineLimit(6).textSelection(.enabled)
+            HStack(spacing: 12) {
+                Text(Space.title(of: memory.space))
+                Text(memory.at, format: .dateTime.year().month().day())
+                Button("Make It a Rule") { Task { await model.setRule(true, for: memory) } }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help("From now on, every agent that works there is told to keep to it.")
+                Button("Dismiss") { Task { await model.setRule(false, for: memory) } }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help("It is not suggested any more. The memory stays.")
+                Spacer()
+                MemoryMenu(memory: memory)
             }
             .font(.caption).foregroundStyle(.secondary)
         }

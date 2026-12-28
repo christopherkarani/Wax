@@ -73,7 +73,13 @@ private func temporary() -> URL {
     #expect(try await wax.rules(in: "home").map(\.id) == [ids[2]])
     try await wax.setRule(false, for: ids[0])
     #expect(try await wax.rules().map(\.id) == [ids[2]])
-    await #expect { try await wax.setRule(true, for: ids[1]) } throws: { ($0 as? WaxError)?.kind == .invalid }
+    let wish = try await wax.remember("The user wants short answers.", from: .agent, in: "home", isRule: true)
+    #expect(try await wax.suggestions().map(\.id) == [wish])
+    #expect(try await wax.suggestions(in: "berlin").isEmpty)
+    let agreed = try await wax.setRule(true, for: wish)
+    #expect(agreed != wish)
+    #expect(try await wax.rules(in: "home").map(\.id) == [agreed, ids[2]])
+    #expect(try await wax.suggestions().isEmpty)
 }
 
 @Test func saysWhatIsWrong() async throws {

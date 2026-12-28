@@ -50,7 +50,9 @@ A rule is something you asked for from now on, such as "always run the tests fir
 what you say, by looking for such words in English. It never takes them from what an agent, a tool or a
 document says, nor from code and quotes in your own messages. If you paste a text without quotes that
 has such a sentence in it, though, that can pass for yours. `wax rules` lists them, `wax rules add`
-writes one, and `wax rules off m12` says that something is none. An agent gets the rules of the project
+writes one, and `wax rules off m12` says that something is none. An agent can only suggest a rule, and so
+do the preferences that Wax 1 kept. `wax rules suggestions` lists those, and each becomes a rule once you say
+so with `wax rules on m12`. An agent gets the rules of the project
 it works on and those for every project. Where two disagree, it is told that the newer one counts.
 
 What looks like a password or a key is left out, and so is anything between `<private>` and

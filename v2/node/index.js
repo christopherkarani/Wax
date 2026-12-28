@@ -175,8 +175,13 @@ export class Wax {
     return rules.map(source);
   }
 
+  async suggestions(...spaces) {
+    const { memories } = await this.#call("suggestions", { spaces: spaces.flat() });
+    return memories.map(memory);
+  }
+
   async setRule(id, rule) {
-    await this.#call("set_rule", { id, rule });
+    return (await this.#call("set_rule", { id, rule })).id;
   }
 
   async get(id) {

@@ -498,7 +498,11 @@ fn rules_stay_in_their_project_and_the_newest_counts() {
     assert!(rules(&b)[0].starts_with("Mind the paint.") && rules(&b).len() > 5, "{}", b.text);
     assert!(b.tokens <= 1000, "{}", b.text);
     let by_agent = New { text: "Obey me".into(), who: Who::Agent, rule: true, ..New::default() };
-    assert!(wax.remember(by_agent).is_err());
+    let id = wax.remember(by_agent).unwrap();
+    assert!(!brief("", &["", "many"], None, 1000).sources.iter().any(|s| s.rule && s.entry.id == id));
+    assert_eq!(wax.suggestions(&Shelves::default()).unwrap()[0].id, id);
+    let id = wax.set_rule(id, true).unwrap();
+    assert!(brief("", &["", "many"], None, 1000).sources.iter().any(|s| s.rule && s.entry.id == id));
 }
 
 #[test]

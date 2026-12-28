@@ -17,7 +17,7 @@ use std::{
 use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// How many entries to look through for rules at once. This takes about a tenth of a second.
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
@@ -31,7 +31,8 @@ CREATE TABLE log (
   origin  INTEGER NOT NULL REFERENCES origin,
   n       INTEGER NOT NULL,         -- counts what each origin added, without gaps
   kind    INTEGER NOT NULL,         -- 0 said, 1 a correction of target, 2 target is to be forgotten,
-                                    -- 3 the user says in meta whether target is a rule
+                                    -- 3 meta says whether target is a rule: the user decides
+                                    -- that, and others may suggest it
   target  BLOB,
   shelf   INTEGER NOT NULL REFERENCES shelf,
   at      INTEGER NOT NULL,         -- when it was said, in milliseconds since 1970
@@ -48,6 +49,7 @@ CREATE INDEX log_shelf ON log (shelf, seq);
 CREATE INDEX log_at ON log (at);
 CREATE INDEX log_target ON log (target) WHERE target IS NOT NULL;
 CREATE INDEX log_until ON log (until) WHERE until IS NOT NULL AND text IS NOT NULL;
+CREATE INDEX log_marks ON log (seq) WHERE kind = 3;
 -- Not unique, because two copies of a store may each have saved it before they are merged.
 CREATE INDEX log_key ON log (key) WHERE key IS NOT NULL;
 
@@ -117,6 +119,7 @@ const SINCE: [&str; VERSION as usize - 1] = [
     "CREATE TABLE rule (seq INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
        PRIMARY KEY (seq, start)) WITHOUT ROWID;
      CREATE TABLE finder (version INTEGER NOT NULL, seen INTEGER NOT NULL);",
+    "CREATE INDEX log_marks ON log (seq) WHERE kind = 3;",
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort
@@ -212,7 +215,8 @@ pub struct New {
     /// When it is over, in milliseconds since 1970. From then on it is not found any more, and
     /// soon after it is erased for good. `None` means never.
     pub until: Option<i64>,
-    /// The user says that all of it is a rule.
+    /// The user says that all of it is a rule. If somebody else says so, it is a
+    /// [suggestion](Store::suggestions).
     pub rule: bool,
 }
 
@@ -464,7 +468,15 @@ fn marked(t: &Transaction, id: Id) -> Result<Option<bool>> {
     let mut q = t.prepare_cached(
         "SELECT meta ->> '$.rule' FROM log WHERE target = ? AND kind = 3 ORDER BY seq DESC LIMIT 1",
     )?;
-    Ok(q.query_row([id], |r| r.get(0)).optional()?)
+    Ok(q.query_row([id], |r| r.get(0)).optional()?.flatten())
+}
+
+/// Whether others suggest that it is a rule, and the user has not said anything about it.
+fn suggested(t: &Transaction, id: Id) -> Result<bool> {
+    let mut q = t.prepare_cached(
+        "SELECT ifnull(meta ->> '$.suggested', 0) FROM log WHERE target = ? AND kind = 3 ORDER BY seq DESC LIMIT 1",
+    )?;
+    Ok(q.query_row([id], |r| r.get(0)).optional()?.unwrap_or(false))
 }
 
 /// Writes down which parts of what the user said are rules: all of it, if the user said so.
@@ -516,10 +528,14 @@ fn write(t: &Transaction, origin: i64, now: i64, r: Record) -> Result<(u64, Id)>
     Ok((seq, id))
 }
 
-/// Adds to the log what the user said about whether something is a rule.
-fn mark(t: &Transaction, origin: i64, now: i64, target: Id, shelf: i64, rule: bool) -> Result<()> {
-    let meta = if rule { r#"{"rule":true}"# } else { r#"{"rule":false}"# };
-    let (target, meta) = (Some(target), Some(meta));
+/// What somebody says about whether an entry is a rule.
+const RULE: &str = r#"{"rule":true}"#;
+const NO_RULE: &str = r#"{"rule":false}"#;
+const SUGGESTED: &str = r#"{"suggested":true}"#;
+
+/// Adds that to the log.
+fn mark(t: &Transaction, origin: i64, now: i64, target: Id, shelf: i64, what: &str) -> Result<()> {
+    let (target, meta) = (Some(target), Some(what));
     let r = Record { kind: 3, target, shelf, at: now, key: None, meta, until: None, text: None };
     write(t, origin, now, r).map(|_| ())
 }
@@ -533,8 +549,6 @@ fn shelf(t: &Transaction, space: &str, thread: &str, who: Who) -> Result<i64> {
     t.prepare_cached("INSERT INTO shelf (space, thread, who) VALUES (?, ?, ?)")?.execute(key)?;
     Ok(t.last_insert_rowid())
 }
-
-const NOT_THE_USERS: Error = Error::Invalid("only what the user said can be a rule");
 
 fn sound(text: &str) -> Result<()> {
     match text {
@@ -574,9 +588,6 @@ impl Store {
             {
                 return Err(Error::Invalid("the notes on a memory have to be JSON"));
             }
-            if n.rule && n.who != Who::User {
-                return Err(NOT_THE_USERS);
-            }
             let shelf = shelf(&t, &n.space, &n.thread, n.who)?;
             let (key, meta) = (n.key.as_deref(), n.meta.as_deref());
             let r = Record {
@@ -591,7 +602,7 @@ impl Store {
             };
             let (_, id) = write(&t, self.origin, now, r)?;
             if n.rule {
-                mark(&t, self.origin, now, id, shelf, true)?;
+                mark(&t, self.origin, now, id, shelf, if n.who == Who::User { RULE } else { SUGGESTED })?;
             }
             ids.push(id);
             new += 1;
@@ -606,16 +617,42 @@ impl Store {
         self.same_file()?;
         let c = self.writer();
         let t = begin(&c, self.patience)?;
+        let mut is_rule =
+            t.prepare_cached("SELECT EXISTS (SELECT 1 FROM rule JOIN log USING (seq) WHERE id = ?)")?;
+        // What was said about it holds for the new text too, but if that is not the user's, it is a rule
+        // only once the user agrees.
+        let what = match marked(&t, id)? {
+            Some(false) => Some(NO_RULE),
+            Some(true) if who == Who::User => Some(RULE),
+            None if suggested(&t, id)? => Some(SUGGESTED),
+            _ if who != Who::User && is_rule.query_row([id], |r| r.get(0))? => Some(SUGGESTED),
+            _ => None,
+        };
+        drop(is_rule);
+        let new = self.put_instead(&t, id, Some(text), who, what)?;
+        done(t)?;
+        Ok(new)
+    }
+
+    /// Replaces an entry with another one, which has the same text if there is no new one.
+    fn put_instead(
+        &self,
+        t: &Transaction,
+        id: Id,
+        text: Option<&str>,
+        who: Who,
+        what: Option<&str>,
+    ) -> Result<Id> {
         let find = format!(
-            "SELECT seq, space, thread, meta, until FROM log JOIN shelf USING (shelf)
+            "SELECT seq, space, thread, meta, until, text FROM log JOIN shelf USING (shelf)
                     WHERE id = ? AND text IS NOT NULL AND {CURRENT}"
         );
         let now = now();
-        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
-        let old = t.query_row(&find, [id], row).optional()?;
-        let (seq, space, thread, meta, until): (u64, String, String, Option<String>, Option<i64>) =
-            old.ok_or(Error::NotFound(id))?;
-        let shelf = shelf(&t, &space, &thread, who)?;
+        type Old = (u64, String, String, Option<String>, Option<i64>, String);
+        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
+        let old: Option<Old> = t.query_row(&find, [id], row).optional()?;
+        let (seq, space, thread, meta, until, same) = old.ok_or(Error::NotFound(id))?;
+        let shelf = shelf(t, &space, &thread, who)?;
         let r = Record {
             kind: 1,
             target: Some(id),
@@ -624,22 +661,20 @@ impl Store {
             key: None,
             meta: meta.as_deref(),
             until,
-            text: Some(text),
+            text: Some(text.unwrap_or(&same)),
         };
-        let (new, new_id) = write(&t, self.origin, now, r)?;
+        let (new, new_id) = write(t, self.origin, now, r)?;
         t.execute("UPDATE log SET ended = ? WHERE seq = ?", [new, seq])?;
-        if who == Who::User
-            && let Some(rule) = marked(&t, id)?
-        {
-            mark(&t, self.origin, now, new_id, shelf, rule)?;
+        if let Some(what) = what {
+            mark(t, self.origin, now, new_id, shelf, what)?;
         }
         t.execute("DELETE FROM todo WHERE seq = ?", [seq])?;
-        done(t)?;
         Ok(new_id)
     }
 
-    /// Says that something the user said is a rule, all of it, or that nothing in it is.
-    pub fn set_rule(&self, id: Id, rule: bool) -> Result<()> {
+    /// The user says that something is a rule, all of it, or that nothing in it is. If somebody else had
+    /// said it, the user now says it too, in its place, and this gives back the new id.
+    pub fn set_rule(&self, id: Id, rule: bool) -> Result<Id> {
         self.same_file()?;
         let c = self.writer();
         let t = begin(&c, self.patience)?;
@@ -650,13 +685,40 @@ impl Store {
         let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
         let (seq, shelf, who, text): (u64, i64, i64, String) =
             t.query_row(&find, [id], row).optional()?.ok_or(Error::NotFound(id))?;
-        if Who::from_number(who) != Who::User {
-            return Err(NOT_THE_USERS);
+        let id = if rule && Who::from_number(who) != Who::User {
+            self.put_instead(&t, id, None, Who::User, Some(RULE))?
+        } else {
+            mark(&t, self.origin, now(), id, shelf, if rule { RULE } else { NO_RULE })?;
+            t.execute("DELETE FROM rule WHERE seq = ?", [seq])?;
+            if rule {
+                note_rules(&t, seq, &text, Some(true))?;
+            }
+            id
+        };
+        done(t)?;
+        Ok(id)
+    }
+
+    /// What others say that the user wants from now on, such as an agent that heard it, the newest first
+    /// and no more than `most`. None of it is a rule until the user [says so](Self::set_rule).
+    pub fn suggestions(&self, look: &Shelves, most: usize) -> Result<Vec<Entry>> {
+        let r = self.reader();
+        // The last word on each counts.
+        let mut q = r.db.prepare_cached(&format!(
+            "{ENTRY} WHERE id IN (
+               SELECT m.target FROM log AS m WHERE m.kind = 3 AND m.meta ->> '$.suggested'
+                 AND NOT EXISTS (SELECT 1 FROM log AS l WHERE l.target = m.target AND l.kind = 3 AND l.seq > m.seq))
+             AND kind < 2 AND {CURRENT} AND NOT EXISTS (SELECT 1 FROM rule WHERE rule.seq = log.seq)
+             ORDER BY at DESC, log.seq DESC"
+        ))?;
+        let mut all = Vec::new();
+        for e in q.query_map([], entry)? {
+            let e = e?;
+            if all.len() < most && look.fits(&e.space, &e.thread, e.who) {
+                all.push(e);
+            }
         }
-        mark(&t, self.origin, now(), id, shelf, rule)?;
-        t.execute("DELETE FROM rule WHERE seq = ?", [seq])?;
-        note_rules(&t, seq, &text, Some(rule))?;
-        done(t)
+        Ok(all)
     }
 
     /// Looks for rules in some of what nobody has looked through yet, such as after an update of Wax.

@@ -592,7 +592,6 @@ fn keeps_the_rules_of_the_user() {
     let still = s.correct(ids[0], "Always run the linter first.", Who::User).unwrap();
     let tea = s.correct(ids[3], "I like green tea.", Who::User).unwrap();
     assert_eq!(rules(&s, &["boat", ""]), ["I like green tea."]);
-    assert!(s.set_rule(ids[1], true).is_err(), "an agent said it");
     assert!(s.set_rule(ids[0], true).is_err(), "it was replaced");
 
     // A later version of Wax finds them again, and knows what the user said about them.
@@ -607,6 +606,61 @@ fn keeps_the_rules_of_the_user() {
     s.correct(still, "Always run the linter last.", Who::Agent).unwrap();
     assert_eq!(rules(&s, &[]), [""; 0], "these are not the user's words any more");
     assert_eq!(s.stats().unwrap().ever, 7, "what is said about a memory is none itself");
+    let all = s.suggestions(&Shelves::default(), 9).unwrap();
+    assert_eq!(all.len(), 1, "but it was one, so the user is asked");
+    assert_eq!(all[0].text.as_deref(), Some("Always run the linter last."));
+}
+
+#[test]
+fn others_may_suggest_a_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let heard = |space: &str, text: &str| New {
+        space: space.into(),
+        who: Who::Agent,
+        rule: true,
+        meta: Some(r#"{"from":"a chat"}"#.into()),
+        ..said(text)
+    };
+    let all = [
+        heard("boat", "The user wants short answers."),
+        heard("", "The user never wants emoji."),
+        heard("car", "The user prefers tabs."),
+        New { who: Who::Agent, ..said("Always run the tests first.") },
+    ];
+    let ids = s.save(&all).unwrap().ids;
+    let texts = |s: &Store, spaces: &[&str], most: usize| -> Vec<String> {
+        let look = Shelves { spaces: spaces.iter().map(|s| s.to_string()).collect(), ..Shelves::default() };
+        s.suggestions(&look, most).unwrap().into_iter().map(|e| e.text.unwrap()).collect()
+    };
+    let rules = |s: &Store| s.rules(&Shelves::default(), i64::MIN..i64::MAX, usize::MAX).unwrap();
+    assert!(rules(&s).is_empty(), "nobody but the user makes a rule");
+    let [short, emoji, tabs] = [0, 1, 2].map(|i: usize| all[i].text.clone());
+    assert_eq!(texts(&s, &[], 9), [&*tabs, &emoji, &short]);
+    assert_eq!(texts(&s, &["boat", ""], 9), [&*emoji, &short]);
+    assert_eq!(texts(&s, &[], 1), [&*tabs]);
+
+    // The user agrees, and it is the user's from then on.
+    let mine = s.set_rule(ids[0], true).unwrap();
+    assert_ne!(mine, ids[0]);
+    let rule = &rules(&s)[0];
+    assert_eq!((rule.entry.id, rule.entry.who, &*rule.entry.space), (mine, Who::User, "boat"));
+    assert_eq!(rule.entry.text.as_deref(), Some(&*short));
+    assert_eq!(rule.entry.meta.as_deref(), Some(r#"{"from":"a chat"}"#));
+    assert!(s.set_rule(ids[0], true).is_err(), "it was replaced");
+    // Or not.
+    assert_eq!(s.set_rule(ids[1], false).unwrap(), ids[1]);
+    assert_eq!(texts(&s, &[], 9), [&*tabs]);
+    s.correct(ids[1], "The user never wants any emoji.", Who::Agent).unwrap();
+    assert_eq!(texts(&s, &[], 9), [&*tabs], "the user has said no to that");
+    // Corrected it is still one, and forgotten it is none.
+    let new = s.correct(ids[2], "The user prefers spaces.", Who::Agent).unwrap();
+    assert_eq!(texts(&s, &[], 9), ["The user prefers spaces."]);
+    let new = s.correct(new, "The user prefers two spaces.", Who::User).unwrap();
+    assert_eq!(texts(&s, &[], 9), ["The user prefers two spaces."]);
+    s.forget(&[new]).unwrap();
+    assert_eq!(texts(&s, &[], 9), [""; 0]);
+    assert_eq!(rules(&s).len(), 1);
 }
 
 #[test]
@@ -637,7 +691,7 @@ fn a_store_from_before_goes_on() {
     let id = open(dir.path()).save(&[said("the boat is blue")]).unwrap().ids[0];
     let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
     db.execute_batch(
-        "DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; ALTER TABLE log DROP COLUMN until;
+        "DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
          PRAGMA user_version = 1;",
     )
     .unwrap();

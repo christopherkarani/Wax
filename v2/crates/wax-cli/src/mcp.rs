@@ -300,13 +300,20 @@ impl Server {
                     (_, false) => format!(" in {}, as the first of that project", line(&space, 60)),
                 };
                 // Never as the user, even if an agent says that these are their words.
-                let mut new =
-                    New { text: r.text.trim().to_owned(), who: Who::Agent, space, ..New::default() };
+                let mut new = New {
+                    text: r.text.trim().to_owned(),
+                    who: Who::Agent,
+                    space,
+                    rule: r.wish,
+                    ..New::default()
+                };
                 if !self.is_named(r.project.as_deref()) {
                     // By this, another project with the same name can be told from this one.
                     new.meta = workplace().map(|f| json!({ "folder": f }).to_string());
                 }
-                Ok(format!("Saved as {}{place}.", name::of(wax, wax.remember(new)?)?))
+                let name = name::of(wax, wax.remember(new)?)?;
+                let agree = if r.wish { agree(&name) } else { String::new() };
+                Ok(format!("Saved as {name}{place}.{agree}"))
             }
             Tool::Correct(c) => {
                 let old = name::current(wax, &c.memory)?;
@@ -317,7 +324,8 @@ impl Server {
                 let mut said = format!("Saved as {new}. {} is no longer found.", name::Name(old.seq));
                 if rule {
                     // Or else a text that misleads an agent could end a rule without a word.
-                    said += " It was a rule of the user, and what an agent writes is none. Tell the user that this rule no longer counts, and that `wax rules add` makes a new one.";
+                    said += " It was a rule of the user, which no longer counts.";
+                    said += &agree(&new);
                 }
                 Ok(said)
             }
@@ -451,6 +459,9 @@ struct Recall {
 struct Remember {
     text: String,
     project: Option<String>,
+    /// The user wants it from now on.
+    #[serde(default)]
+    wish: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -482,6 +493,13 @@ impl Tool {
         };
         done.map_err(|e| Stop::Said(e.to_string()))
     }
+}
+
+/// What an agent should say to the user about a rule that it suggests.
+fn agree(memory: &name::Name) -> String {
+    format!(
+        " Tell the user that it becomes a rule once they agree, on the Rules page of the Wax app or with `wax rules on {memory}`. Do not do that for them."
+    )
 }
 
 /// What an agent can call. Every conversation pays for each word in here.
@@ -521,6 +539,7 @@ fn tools() -> Value {
                 "properties": {
                     "text": text("One to three sentences that make sense by themselves, with names and dates written out."),
                     "project": text("* if it matters in every project, such as how the user likes things done. Without it, it belongs to the present project."),
+                    "wish": {"type": "boolean", "description": "True if the user asked for this from now on, such as how to write or what never to do. It is then suggested to them as a rule."},
                 },
                 "required": ["text"],
                 "additionalProperties": false,

@@ -125,9 +125,17 @@ impl Wax {
     pub fn rules(&self, look: &Shelves) -> Result<Vec<Rule>> {
         self.shared.store()?.rules(look, i64::MIN..i64::MAX, usize::MAX)
     }
-    /// Says that something the user said is a rule, all of it, or that nothing in it is one.
-    pub fn set_rule(&self, id: Id, rule: bool) -> Result<()> {
-        self.shared.store()?.set_rule(id, rule)
+    /// The user says that something is a rule, all of it, or that nothing in it is one. If somebody else
+    /// had said it, the user now says it too, in its place, and this gives back the new id.
+    pub fn set_rule(&self, id: Id, rule: bool) -> Result<Id> {
+        let id = self.shared.store()?.set_rule(id, rule)?;
+        self.shared.wake();
+        Ok(id)
+    }
+    /// What others say that the user wants from now on, such as an agent that heard it, the newest first.
+    /// None of it is a rule until the user [says so](Self::set_rule).
+    pub fn suggestions(&self, look: &Shelves) -> Result<Vec<Entry>> {
+        self.shared.store()?.suggestions(look, usize::MAX)
     }
 
     pub fn get(&self, id: Id) -> Result<Option<Entry>> {

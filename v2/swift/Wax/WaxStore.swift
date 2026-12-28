@@ -157,9 +157,20 @@ public final class WaxStore: Sendable {
         return reply.rules
     }
 
-    /// Says that something the user said is a rule, all of it, or that nothing in it is one.
-    public func setRule(_ isRule: Bool, for id: Memory.ID) async throws {
-        let _: Nothing = try await call(SetRule(id: id, rule: isRule))
+    /// What agents and others say that the user wants from now on, the newest first. None of it is a
+    /// rule until the user agrees, which `setRule` is for.
+    public func suggestions(in spaces: String...) async throws -> [Memory] {
+        let reply: Memories = try await call(ForSuggestions(spaces: spaces))
+        return reply.memories
+    }
+
+    /// The user says that something is a rule, all of it, or that nothing in it is one. If it was a
+    /// suggestion of somebody else, a rule takes its place, which the user says. Returns the id of
+    /// that, or the same one if there is no new one.
+    @discardableResult
+    public func setRule(_ isRule: Bool, for id: Memory.ID) async throws -> Memory.ID {
+        let reply: Marked = try await call(SetRule(id: id, rule: isRule))
+        return reply.id
     }
 
     // MARK: Bringing in what is already there
@@ -292,6 +303,9 @@ private struct Saved: Decodable {
 private struct Corrected: Decodable {
     let id: Memory.ID
 }
+private struct Marked: Decodable {
+    let id: Memory.ID
+}
 private struct Found: Decodable {
     let memory: Memory?
 }
@@ -363,6 +377,11 @@ private struct ForBrief: Encodable {
 
 private struct ForRules: Encodable {
     let `do` = "rules"
+    let spaces: [String]
+}
+
+private struct ForSuggestions: Encodable {
+    let `do` = "suggestions"
     let spaces: [String]
 }
 

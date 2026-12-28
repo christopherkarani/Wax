@@ -23,7 +23,8 @@ public struct NewMemory: Encodable, Sendable {
     /// When it is over. From then on it is not found any more, and soon after it is erased. Never,
     /// if nil.
     public var until: Date?
-    /// The user says that all of it is a rule, which agents should keep to from now on.
+    /// The user says that all of it is a rule, which agents should keep to from now on. Of anybody
+    /// else, it is a suggestion, which becomes a rule once the user agrees.
     public var isRule: Bool
 
     public init(

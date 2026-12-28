@@ -89,6 +89,13 @@ class WaxTests(unittest.TestCase):
         self.assertEqual(wax.rules("boat"), [])
         wax.remember("Answer in French.", rule=True)
         self.assertTrue(wax.rules()[0].marked)
+        wish = wax.remember("The user wants short answers.", who="agent", rule=True)
+        self.assertEqual([m.id for m in wax.suggestions()], [wish])
+        self.assertEqual(wax.suggestions("boat"), [])
+        agreed = wax.set_rule(wish, True)
+        self.assertNotEqual(agreed, wish)
+        self.assertEqual(wax.rules()[0].memory.id, agreed)
+        self.assertEqual(wax.suggestions(), [])
 
     def test_pages(self):
         wax = self.wax

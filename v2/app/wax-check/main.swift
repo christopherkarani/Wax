@@ -22,6 +22,7 @@ if arguments.first == "writer", arguments.count == 4 {
 if arguments.first == "examples", arguments.count == 2 {
     let wax = try await WaxStore.open(at: URL(filePath: arguments[2], directoryHint: .isDirectory))
     try await wax.remember(Examples.all)
+    try await wax.remember("The user wants commit messages in English.", from: .agent, in: Examples.space, isRule: true)
     try await wax.settle()
     exit(0)
 }

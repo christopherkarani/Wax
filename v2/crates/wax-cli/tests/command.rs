@@ -85,6 +85,24 @@ fn for_people() {
     let rules = run(&["rules", "--space", "boat", "--space", "car"]).unwrap();
     assert!(rules.ends_with("  boat: The harbour is full. Never moor there.\n"), "{rules}");
     assert_eq!(rules.lines().count(), 1);
+    // An agent can suggest one, and the user decides.
+    let wish = |text: &str| {
+        let new =
+            format!(r#"{{"do":"remember","memories":[{{"text":"{text}","who":"agent","rule":true}}]}}"#);
+        run(&["call", &new]).unwrap();
+    };
+    wish("The user hates emoji.");
+    wish("The user likes tabs.");
+    let all = run(&["rules", "suggestions"]).unwrap();
+    let names: Vec<&str> = all.lines().map(|l| l.split(' ').next().unwrap()).collect();
+    let told: Vec<&str> = all.lines().map(|l| l.rsplit(": ").next().unwrap()).collect();
+    assert_eq!(told, ["The user likes tabs.", "The user hates emoji."], "{all}");
+    assert_eq!(run(&["rules"]).unwrap().lines().count(), 1);
+    assert!(run(&["rules", "on", names[1]]).unwrap().starts_with('m'), "the user says it now, too");
+    assert_eq!(run(&["rules", "off", names[0]]).unwrap(), "");
+    assert_eq!(run(&["rules", "suggestions"]).unwrap(), "");
+    let rules = run(&["rules"]).unwrap();
+    assert!(rules.lines().next().unwrap().ends_with("The user hates emoji."), "{rules}");
 
     let new = dir.path().join("b.wax");
     let missing = crate::run(wax(&new, &["import", "claude-code", "no/such/folder"])).unwrap_err();
@@ -338,6 +356,15 @@ fn for_agents() {
     assert_eq!(r, (users.into(), false));
     let r = a.call("forget", json!({"memory": "m7", "words": "allergic to penicillin"}));
     assert_eq!(r, ("Erased m7 and what it said before (1 older).".into(), true));
+
+    // It can suggest a rule, and what it writes instead of one is a suggestion too.
+    let r = a.call("remember", json!({"text": "The user never wants emoji.", "wish": true})).0;
+    assert!(r.starts_with("Saved as m10 in boat, ") && r.contains("`wax rules on m10`"), "{r}");
+    assert_eq!(run(wax(&store, &["rules"])).unwrap(), "");
+    assert_eq!(run(wax(&store, &["rules", "on", "m10"])).unwrap(), "m12\n");
+    let r = a.call("correct", new("m12", "never wants emoji", "The user loves emoji.")).0;
+    assert!(r.contains("It was a rule of the user") && r.contains("`wax rules on m14`"), "{r}");
+    assert_eq!(run(wax(&store, &["rules"])).unwrap(), "");
 
     // Mistakes of an agent are told to it, and those of a program are errors.
     for (tool, arguments, why) in [

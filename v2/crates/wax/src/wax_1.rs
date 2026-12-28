@@ -193,6 +193,11 @@ impl Mover<'_> {
             (Some(folder), _) => Some(self.space(folder)?),
             (None, project) => project,
         };
+        // An agent noted there how the user wants things done.
+        let wished = matches!(
+            m.notes.get("wax.memory_type").map(String::as_str),
+            Some("user_preference" | "constraint")
+        );
         Ok(New {
             text: m.text,
             who: match m.from {
@@ -211,7 +216,7 @@ impl Mover<'_> {
                 None => Some(serde_json::json!({ "wax_1": m.notes }).to_string()),
             },
             until: m.until,
-            rule: false,
+            rule: wished && m.from == From1::Agent,
         })
     }
 
@@ -262,6 +267,45 @@ impl From<wax_v1::Error> for Stopped {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn what_agents_noted_about_the_user_is_a_suggestion() {
+        let dir = tempfile::tempdir().unwrap();
+        let wax = Wax::open(dir.path(), crate::Reader::bundled()).unwrap();
+        let (mut done, gone) = (Moved::default(), HashSet::new());
+        let mut mover = Mover {
+            wax: &wax,
+            now: 1,
+            done: &mut done,
+            gone: &gone,
+            gone_here: Vec::new(),
+            new: Vec::new(),
+            old: Vec::new(),
+            spaces: HashMap::new(),
+        };
+        for (i, kind) in ["user_preference", "decision", "constraint"].into_iter().enumerate() {
+            let memory = Memory {
+                key: kind.into(),
+                cut: None,
+                text: format!("Always do {kind}."),
+                from: From1::Agent,
+                at: i as i64,
+                until: None,
+                user: None,
+                project: Some("boat".into()),
+                session: None,
+                notes: [("wax.memory_type".to_owned(), kind.to_owned())].into(),
+            };
+            assert!(mover.bring(memory).is_ok());
+        }
+        assert!(mover.save().is_ok());
+        let look = crate::Shelves::default();
+        assert!(wax.rules(&look).unwrap().is_empty());
+        let all: Vec<_> = wax.suggestions(&look).unwrap().into_iter().map(|e| e.text.unwrap()).collect();
+        assert_eq!(all, ["Always do constraint.", "Always do user_preference."]);
+    }
+
     #[test]
     fn spaces() {
         let space = |user: Option<&str>, project: Option<&str>| {

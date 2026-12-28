@@ -59,6 +59,11 @@ jobs:
       - run: cd node && node --test
       - run: app/build.sh
       - run: swift test
+      - name: Build for iPhone
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          swift/build-framework.sh
+          WAX_FRAMEWORK=1 xcodebuild build -quiet -scheme Wax -destination generic/platform=iOS
       - run: app/build/Wax.app/Contents/MacOS/wax-check
         timeout-minutes: 6
       - name: Take pictures of the app
