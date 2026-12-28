@@ -227,6 +227,11 @@ impl Shared {
         Ok(true)
     }
 
+    /// How much text a search can read in some time, in bytes.
+    fn possible(&self, time: Duration) -> usize {
+        (self.state().speed * self.threads as f64 * time.as_secs_f64()) as usize
+    }
+
     /// Makes sure that everything saved before now, except texts over `longest`, can be found.
     /// Returns whether that was done in time.
     pub fn read_all(&self, longest: usize, end: Instant) -> Result<bool> {
@@ -238,7 +243,7 @@ impl Shared {
     pub fn catch_up(&self, longest: usize, patience: Duration) -> Result<bool> {
         let end = Instant::now() + patience;
         let last = self.store.last()?;
-        let possible = (self.state().speed * self.threads as f64 * patience.as_secs_f64()) as usize;
+        let possible = self.possible(patience);
         let wanted = |seq, long| seq <= last && long <= longest;
         if self.store.unread(possible.saturating_add(1), false, wanted)? <= possible {
             return self.read_these(0..=last, longest, end);
@@ -258,7 +263,8 @@ impl Shared {
         loop {
             let finished = self.state().finished;
             // A few at a time, to look at the clock in between.
-            if self.read_some(SHORT, true, self.threads, |seq, long| wanted(seq, long) && long <= SHORT)? {
+            let few = self.possible(end.saturating_duration_since(Instant::now()) / 4).clamp(1, SHORT);
+            if self.read_some(few, true, self.threads, |seq, long| wanted(seq, long) && long <= SHORT)? {
                 if Instant::now() > end {
                     return Ok(false);
                 }

@@ -92,7 +92,9 @@ pub(crate) struct Keeper {
 }
 impl Keeper {
     pub fn new(db: Connection, folder: &Path) -> Result<Self> {
-        let lock = File::options().create(true).append(true).open(folder.join("lock"))?;
+        // Windows locks only files that are open for reading or for all of writing.
+        let lock =
+            File::options().read(true).write(true).create(true).truncate(false).open(folder.join("lock"))?;
         Ok(Self { db, lock })
     }
 }

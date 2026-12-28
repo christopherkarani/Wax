@@ -26,14 +26,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - run: cargo test --release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: cargo test --release --no-fail-fast
 
   app:
     runs-on: macos-26
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: swift --version
       - run: app/build.sh
       - run: swift test
@@ -54,7 +54,7 @@ jobs:
           picture recall -section recall -question "when do I have to pay for the flat?"
           picture memories -section memories
           picture checks -section checks
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pictures
           path: v2/pictures
