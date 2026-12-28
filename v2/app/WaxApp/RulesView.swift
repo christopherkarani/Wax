@@ -89,7 +89,8 @@ struct SuggestionRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(memory.text ?? "").lineLimit(6).textSelection(.enabled)
+            // All of it, because the user has to know what becomes a rule.
+            Text(memory.text ?? "").textSelection(.enabled)
             HStack(spacing: 12) {
                 Text(Space.title(of: memory.space))
                 Text(memory.at, format: .dateTime.year().month().day())

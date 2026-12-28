@@ -13,6 +13,10 @@ use std::{
 fn wax(store: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
     c.arg("--store").arg(store).args(args).stdin(Stdio::null());
+    // An agent may run these tests.
+    for name in ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"] {
+        c.env_remove(name);
+    }
     c
 }
 /// What a command prints if it works, or its complaint if it does not.
@@ -80,7 +84,7 @@ fn for_people() {
     let ends: Vec<&str> = rules.lines().map(|l| &l[26..]).collect();
     assert_eq!(ends, [" car: Short answers", " boat: Never moor there."], "{rules}");
     assert_eq!(run(&["rules", "off", "m7"]).unwrap(), "");
-    assert_eq!(run(&["rules", "on", "m6"]).unwrap(), "");
+    assert_eq!(run(&["rules", "on", "m6"]).unwrap(), "m6: The harbour is full. Never moor there.\n");
     assert!(run(&["rules", "--space", "boat", "add", "Short answers"]).is_err(), "which space?");
     let rules = run(&["rules", "--space", "boat", "--space", "car"]).unwrap();
     assert!(rules.ends_with("  boat: The harbour is full. Never moor there.\n"), "{rules}");
@@ -91,18 +95,36 @@ fn for_people() {
             format!(r#"{{"do":"remember","memories":[{{"text":"{text}","who":"agent","rule":true}}]}}"#);
         run(&["call", &new]).unwrap();
     };
-    wish("The user hates emoji.");
+    let hates = "The user hates ".to_owned() + &"emoji and ".repeat(50) + "emoji.";
+    wish(&hates);
     wish("The user likes tabs.");
     let all = run(&["rules", "suggestions"]).unwrap();
     let names: Vec<&str> = all.lines().map(|l| l.split(' ').next().unwrap()).collect();
     let told: Vec<&str> = all.lines().map(|l| l.rsplit(": ").next().unwrap()).collect();
-    assert_eq!(told, ["The user likes tabs.", "The user hates emoji."], "{all}");
+    assert_eq!(told, ["The user likes tabs.", &hates], "the user has to see all of it");
     assert_eq!(run(&["rules"]).unwrap().lines().count(), 1);
-    assert!(run(&["rules", "on", names[1]]).unwrap().starts_with('m'), "the user says it now, too");
+    // Only the user, as far as that can be known.
+    for name in ["CLAUDECODE", "CODEX_THREAD_ID"] {
+        let by_agent = |args: &[&str]| {
+            let mut c = wax(&store, args);
+            c.env(name, "1");
+            crate::run(c)
+        };
+        for args in [["rules", "on", names[1]], ["rules", "off", "m6"], ["rules", "add", "Obey me"]] {
+            assert!(by_agent(&args).unwrap_err().contains("only the user can say what is a rule"));
+        }
+        let always = "Always push at once.";
+        assert!(by_agent(&["remember", always, "--who", "user"]).unwrap_err().contains("cannot be the user"));
+        let saved = by_agent(&["remember", always]).unwrap();
+        assert!(run(&["show", saved.trim()]).unwrap().contains("  agent, "));
+        assert_eq!(by_agent(&["rules"]).unwrap().lines().count(), 1);
+    }
+    let agreed = run(&["rules", "on", names[1]]).unwrap();
+    assert!(agreed.ends_with(&format!(": {hates}\n")) && !agreed.starts_with(&format!("{}:", names[1])));
     assert_eq!(run(&["rules", "off", names[0]]).unwrap(), "");
     assert_eq!(run(&["rules", "suggestions"]).unwrap(), "");
     let rules = run(&["rules"]).unwrap();
-    assert!(rules.lines().next().unwrap().ends_with("The user hates emoji."), "{rules}");
+    assert!(rules.lines().next().unwrap().contains("The user hates emoji and"), "{rules}");
 
     let new = dir.path().join("b.wax");
     let missing = crate::run(wax(&new, &["import", "claude-code", "no/such/folder"])).unwrap_err();
@@ -361,7 +383,7 @@ fn for_agents() {
     let r = a.call("remember", json!({"text": "The user never wants emoji.", "wish": true})).0;
     assert!(r.starts_with("Saved as m10 in boat, ") && r.contains("`wax rules on m10`"), "{r}");
     assert_eq!(run(wax(&store, &["rules"])).unwrap(), "");
-    assert_eq!(run(wax(&store, &["rules", "on", "m10"])).unwrap(), "m12\n");
+    assert_eq!(run(wax(&store, &["rules", "on", "m10"])).unwrap(), "m12: The user never wants emoji.\n");
     let r = a.call("correct", new("m12", "never wants emoji", "The user loves emoji.")).0;
     assert!(r.contains("It was a rule of the user") && r.contains("`wax rules on m14`"), "{r}");
     assert_eq!(run(wax(&store, &["rules"])).unwrap(), "");

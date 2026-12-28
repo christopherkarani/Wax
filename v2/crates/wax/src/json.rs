@@ -183,9 +183,19 @@ enum Request {
     },
     /// Replies how many index files were `damaged`. They are made again.
     Check {},
-    /// Until `resume`, no file is locked and all else is refused.
-    Pause {},
+    /// Closes all files. Until `resume`, all else is refused. Replies whether it is `paused`: not if
+    /// `resume` came while it waited for what others were doing. It does not wait if `wait` is false,
+    /// and `wait_for_pause` does only that.
+    Pause {
+        #[serde(default = "yes")]
+        wait: bool,
+    },
+    WaitForPause {},
     Resume {},
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Wax {
@@ -364,10 +374,11 @@ impl Wax {
                 })
             }
             Request::Check {} => json!({"damaged": self.check()?}),
-            Request::Pause {} => {
-                self.pause();
-                json!({})
+            Request::Pause { wait } => {
+                self.begin_pause();
+                json!({"paused": !wait || self.wait_for_pause()})
             }
+            Request::WaitForPause {} => json!({"paused": self.wait_for_pause()}),
             Request::Resume {} => {
                 self.resume();
                 json!({})

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
-use wax_store::LONGEST;
+use wax_store::{LONGEST, LONGEST_SUGGESTION};
 use wax_v1::{Found, From1, Memory, Why};
 
 /// How much is saved at once.
@@ -198,6 +198,7 @@ impl Mover<'_> {
             m.notes.get("wax.memory_type").map(String::as_str),
             Some("user_preference" | "constraint")
         );
+        let short = m.text.len() <= LONGEST_SUGGESTION;
         Ok(New {
             text: m.text,
             who: match m.from {
@@ -216,7 +217,7 @@ impl Mover<'_> {
                 None => Some(serde_json::json!({ "wax_1": m.notes }).to_string()),
             },
             until: m.until,
-            rule: wished && m.from == From1::Agent,
+            rule: wished && short && m.from == From1::Agent,
         })
     }
 

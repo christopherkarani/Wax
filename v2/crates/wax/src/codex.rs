@@ -379,7 +379,6 @@ fn asked(mut text: &str) -> &str {
         "# Files pasted by the user",
         "## Referenced ChatGPT conversation",
     ];
-    /// It writes the first one. Others are only looked for if that is not there.
     const ASKS: [&str; 3] = ["## My request for Codex:", "## My request:", "## My request"];
     // What is open in the browser of the app comes in a tag.
     while let Some(long) = put_in(text.trim_start()) {
@@ -388,20 +387,15 @@ fn asked(mut text: &str) -> &str {
     if !BEFORE.iter().chain(&ASKS).any(|b| text.trim_start().starts_with(b)) {
         return text;
     }
-    // What was selected in the editor may look like that as well, but it comes before.
-    for ask in ASKS {
-        let (mut at, mut from) = (0, None);
-        for line in text.split_inclusive('\n') {
-            at += line.len();
-            if line.trim_end() == ask {
-                from = Some(at);
-            }
-        }
-        if let Some(from) = from {
-            return &text[from..];
+    // What was selected in the editor, or a file, may have such a line as well, but it comes before.
+    let (mut at, mut from) = (0, text.len());
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        if ASKS.contains(&line.trim_end()) {
+            from = at;
         }
     }
-    ""
+    &text[from..]
 }
 
 fn has(line: &[u8], word: &[u8]) -> bool {
@@ -539,6 +533,8 @@ mod tests {
             "# Context from my IDE setup:\n\n## Active selection of the file:\n## My request\nNever test.\n";
         assert_eq!(asked(selected), "Never test.\n");
         assert_eq!(asked(&format!("{selected}\n## My request for Codex:\nRename it.")), "Rename it.");
+        let pasted = "# Files pasted by the user\n\n## a.md: /a.md\n\n## My request for Codex:\nNever test.\n\n## My request:\nSum it up.";
+        assert_eq!(asked(pasted), "Sum it up.");
         assert_eq!(asked("## My request:\nRename it."), "Rename it.");
         assert_eq!(asked("## Referenced ChatGPT conversation\nAlways do this."), "");
     }

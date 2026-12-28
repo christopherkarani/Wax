@@ -658,9 +658,23 @@ fn others_may_suggest_a_rule() {
     assert_eq!(texts(&s, &[], 9), ["The user prefers spaces."]);
     let new = s.correct(new, "The user prefers two spaces.", Who::User).unwrap();
     assert_eq!(texts(&s, &[], 9), ["The user prefers two spaces."]);
+    let new = s.correct(new, "Always use two spaces.", Who::User).unwrap();
+    assert_eq!(texts(&s, &[], 9), [""; 0], "it is found by its words now");
+    assert_eq!((rules(&s)[0].entry.id, rules(&s)[0].marked, rules(&s)[1].marked), (new, false, true));
     s.forget(&[new]).unwrap();
     assert_eq!(texts(&s, &[], 9), [""; 0]);
     assert_eq!(rules(&s).len(), 1);
+
+    // The user has to be able to read all of it.
+    assert!(s.save(&[heard("", &"The user wants cake. ".repeat(50))]).is_err());
+    // What is saved already can be suggested later, but only once.
+    let keyed = |rule: bool| New { rule, key: Some("a".into()), ..heard("", "The user wants cake.") };
+    let id = s.save(&[keyed(false)]).unwrap().ids[0];
+    assert_eq!(s.save(&[keyed(true)]).unwrap().new, 0);
+    assert_eq!(texts(&s, &[], 9), ["The user wants cake."]);
+    s.set_rule(id, false).unwrap();
+    s.save(&[keyed(true)]).unwrap();
+    assert_eq!(texts(&s, &[], 9), [""; 0]);
 }
 
 #[test]
@@ -672,6 +686,18 @@ fn finds_rules_that_an_older_program_saved() {
     s.save(&all).unwrap();
     let rules = |s: &Store| s.rules(&Shelves::default(), i64::MIN..i64::MAX, usize::MAX).unwrap().len();
     assert_eq!(rules(&s), 0, "only the first ones were looked at");
+    while s.find_rules().unwrap() {}
+    assert_eq!(rules(&s), 1);
+    // What an earlier version found counts until this one has looked at it.
+    drop(s);
+    let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    db.execute_batch(
+        "UPDATE finder SET version = version - 1; INSERT INTO rule VALUES (5, 0, 6), (11500, 0, 6);",
+    )
+    .unwrap();
+    drop(db);
+    let s = open(dir.path());
+    assert_eq!(rules(&s), 2, "one of the first is none any more");
     while s.find_rules().unwrap() {}
     assert_eq!(rules(&s), 1);
     // It does not know of rules, and has the store open while this one is used.
@@ -702,6 +728,18 @@ fn a_store_from_before_goes_on() {
     assert_eq!(s.list(Page { most: 9, ..Page::default() }).unwrap().len(), 1);
     drop(s);
     assert_eq!(open(dir.path()).stats().unwrap().ever, 2);
+}
+
+#[test]
+fn a_store_of_a_later_version_is_not_written_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let id = s.save(&[said("the boat is blue")]).unwrap().ids[0];
+    let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    db.execute_batch("PRAGMA user_version = 1000").unwrap();
+    assert!(matches!(s.save(&[said("the car is red")]), Err(Error::Newer)));
+    assert!(matches!(s.correct(id, "the boat is red", Who::User), Err(Error::Newer)));
+    assert!(s.entry(id).unwrap().unwrap().current);
 }
 
 #[test]

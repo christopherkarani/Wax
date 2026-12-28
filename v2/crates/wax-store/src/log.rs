@@ -22,6 +22,8 @@ const VERSION: i32 = 4;
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
 pub const LONGEST: usize = 16 << 20;
+/// The longest text that others can suggest as a rule, in bytes. The user should read all of it.
+pub const LONGEST_SUGGESTION: usize = 1000;
 
 const SCHEMA: &str = "
 -- What was said or done, in the order it reached this store. Rows are never removed.
@@ -356,6 +358,13 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Whether a later version of Wax made or changed this store.
+pub(crate) fn is_newer(c: &Connection) -> rusqlite::Result<bool> {
+    let ours: i32 = c.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    let version: i32 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    Ok(ours == APPLICATION && version > VERSION)
+}
+
 /// Makes the tables in a new file, or checks that an old one is ours. Returns the origin of what is
 /// saved from here, and what tells this file from others.
 pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> Result<(i64, String)> {
@@ -436,7 +445,8 @@ fn find_rules(t: &Transaction) -> Result<bool> {
         Some((v, _)) if v > rules::VERSION => return Ok(false),
         Some((rules::VERSION, seen)) => seen,
         _ => {
-            t.execute_batch("DELETE FROM rule; DELETE FROM finder;")?;
+            // What an earlier version found counts until this one has looked at the same entry.
+            t.execute("DELETE FROM finder", [])?;
             t.execute("INSERT INTO finder VALUES (?, 0)", [rules::VERSION])?;
             0
         }
@@ -444,6 +454,7 @@ fn find_rules(t: &Transaction) -> Result<bool> {
     let last: i64 = t.prepare_cached("SELECT ifnull(max(seq), 0) FROM log")?.query_row([], |r| r.get(0))?;
     let now = last.min(seen + LOOK);
     if now > seen {
+        t.prepare_cached("DELETE FROM rule WHERE seq > ? AND seq <= ?")?.execute([seen, now])?;
         let mut said = t.prepare_cached(
             "SELECT seq, id, text FROM log CROSS JOIN shelf USING (shelf)
              WHERE seq > ? AND seq <= ? AND kind < 2 AND who = 0 AND text IS NOT NULL AND ended IS NULL",
@@ -500,6 +511,13 @@ fn this_file(path: &Path) -> Result<String> {
     #[cfg(not(unix))]
     let number = 0;
     Ok(format!("{number}-{made}"))
+}
+
+pub(crate) fn same_file(folder: &Path, this: &str) -> Result<()> {
+    match this_file(&folder.join("log.db")) {
+        Ok(f) if f == this => Ok(()),
+        _ => Err(Error::Changed),
+    }
 }
 
 struct Record<'a> {
@@ -561,10 +579,7 @@ fn sound(text: &str) -> Result<()> {
 impl Store {
     /// What is written to a file that was deleted is lost, and nothing else would say so.
     pub(crate) fn same_file(&self) -> Result<()> {
-        match this_file(&self.folder.join("log.db")) {
-            Ok(f) if f == self.this => Ok(()),
-            _ => Err(Error::Changed),
-        }
+        same_file(&self.folder, &self.this)
     }
 
     /// Adds to the log, all or nothing. Once this returns, it is on disk.
@@ -576,9 +591,15 @@ impl Store {
         let now = now();
         let (mut ids, mut new) = (Vec::with_capacity(all.len()), 0);
         for n in all {
+            if n.rule && n.who != Who::User && n.text.len() > LONGEST_SUGGESTION {
+                return Err(Error::Invalid("a rule that is suggested can have at most 1000 bytes"));
+            }
             if let Some(key) = &n.key {
                 let mut old = t.prepare_cached("SELECT id FROM log WHERE key = ? ORDER BY seq LIMIT 1")?;
                 if let Some(id) = old.query_row([key], |r| r.get(0)).optional()? {
+                    if n.rule && n.who != Who::User {
+                        self.suggest(&t, id, now)?;
+                    }
                     ids.push(id);
                     continue;
                 }
@@ -611,6 +632,18 @@ impl Store {
         Ok(Saved { ids, new })
     }
 
+    /// Suggests something as a rule that is saved already, unless something was said about that before.
+    fn suggest(&self, t: &Transaction, id: Id, now: i64) -> Result<()> {
+        let mut find = t.prepare_cached(&format!(
+            "SELECT shelf FROM log WHERE id = ?1 AND {CURRENT}
+             AND NOT EXISTS (SELECT 1 FROM log WHERE target = ?1 AND kind = 3)"
+        ))?;
+        match find.query_row([id], |r| r.get(0)).optional()? {
+            Some(shelf) => mark(t, self.origin, now, id, shelf, SUGGESTED),
+            None => Ok(()),
+        }
+    }
+
     /// Replaces the text of a memory. The old one stays in the log, but is no longer found.
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
         sound(text)?;
@@ -629,6 +662,7 @@ impl Store {
             _ => None,
         };
         drop(is_rule);
+        let what = what.filter(|w| *w != SUGGESTED || text.len() <= LONGEST_SUGGESTION);
         let new = self.put_instead(&t, id, Some(text), who, what)?;
         done(t)?;
         Ok(new)
@@ -746,7 +780,8 @@ impl Store {
             // There are few rules. Without CROSS, SQLite goes through all of the log instead.
             let mut q = r.db.prepare_cached(&format!(
                 "SELECT rule.seq, start, end, space, thread,
-                        EXISTS (SELECT 1 FROM log AS m WHERE m.target = log.id AND m.kind = 3)
+                        ifnull((SELECT m.meta ->> '$.rule' FROM log AS m WHERE m.target = log.id AND m.kind = 3
+                                ORDER BY m.seq DESC LIMIT 1), 0)
                  FROM rule CROSS JOIN log USING (seq) CROSS JOIN shelf USING (shelf)
                  WHERE {CURRENT} AND at >= ? AND at < ? ORDER BY at DESC, rule.seq DESC, start"
             ))?;

@@ -96,11 +96,21 @@ private func temporary() -> URL {
 @Test func canBePaused() async throws {
     let wax = try await WaxStore.open(at: temporary())
     try await wax.remember("The rent is due on the first.")
-    try await wax.pause()
+    await withCheckedContinuation { paused in wax.pause { paused.resume() } }
     let error = await #expect(throws: WaxError.self) { try await wax.remember("Too late.") }
     #expect(error?.kind == .paused)
-    try await wax.resume()
+    wax.resume()
     #expect(try await wax.recall("rent").hits.count == 1)
+    // The last one counts, however quickly they follow each other.
+    for _ in 0..<200 {
+        wax.pause()
+        wax.resume()
+        _ = try await wax.stats()
+        wax.resume()
+        await withCheckedContinuation { paused in wax.pause { paused.resume() } }
+        await #expect(throws: WaxError.self) { try await wax.stats() }
+        wax.resume()
+    }
 }
 
 @Test func manyTasksAtOnce() async throws {

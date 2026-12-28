@@ -199,6 +199,11 @@ fn a_paused_store_has_nothing_locked_and_goes_on_later() {
         (0..n).map(|i| said(&format!("The {what} {i} is in room {}. ", i % 9).repeat(20))).collect()
     };
     wax.remember_all(&many(300, "parcel")).unwrap();
+    // On Linux it is easy to see which files are open, in whatever way.
+    let open = || {
+        let all = std::fs::read_dir("/proc/self/fd").into_iter().flatten().flatten();
+        all.filter_map(|f| std::fs::read_link(f.path()).ok()).filter(|f| f.starts_with(&folder)).count()
+    };
     let locked = || {
         ["lock", "lock-reading"].iter().any(|f| {
             let file = std::fs::File::options().write(true).open(folder.join(f)).unwrap();
@@ -218,6 +223,7 @@ fn a_paused_store_has_nothing_locked_and_goes_on_later() {
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         for _ in 0..100 {
             assert!(!locked());
+            assert_eq!(open(), 0);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(matches!(settling.join().unwrap(), Err(Error::Paused)));
@@ -231,6 +237,9 @@ fn a_paused_store_has_nothing_locked_and_goes_on_later() {
     drop(other);
     wax.resume();
     let ever = wax.stats().unwrap().ever;
+    if cfg!(target_os = "linux") {
+        assert!(open() > 0, "this test looks at the right files");
+    }
     assert!(wax.settle(LONG).unwrap());
     let stats = wax.stats().unwrap();
     assert_eq!((stats.ever, stats.unread, wax.trouble()), (ever, 0, None));
@@ -238,6 +247,35 @@ fn a_paused_store_has_nothing_locked_and_goes_on_later() {
         wax.recall(&Ask::new("where is my instrument?")).unwrap().hits[0].text(),
         "The violin is in the attic."
     );
+}
+
+#[test]
+fn the_last_of_pausing_and_resuming_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a.wax");
+    let wax = Wax::open(&folder, Reader::bundled()).unwrap();
+    let all: Vec<New> = (0..2000).map(|i| said(&format!("The parcel is in room {i}. ").repeat(20))).collect();
+    wax.remember_all(&all).unwrap();
+    std::thread::scope(|s| {
+        for _ in 0..20 {
+            let pausing = s.spawn(|| wax.pause());
+            wax.resume();
+            wax.begin_pause();
+            wax.resume();
+            let start = Instant::now();
+            pausing.join().unwrap();
+            wax.resume();
+            assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+            assert!(!wax.wait_for_pause() && wax.stats().is_ok());
+        }
+    });
+    // Another store in its place is not taken for this one, and none is made if it is gone.
+    assert!(wax.pause());
+    std::fs::rename(&folder, dir.path().join("b.wax")).unwrap();
+    wax.resume();
+    assert!(matches!(wax.stats(), Err(Error::Changed)) && !folder.exists());
+    drop(Wax::open(&folder, Reader::bundled()).unwrap());
+    assert!(matches!(wax.remember(said("The violin is in the attic.")), Err(Error::Changed)));
 }
 
 #[test]

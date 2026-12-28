@@ -3,6 +3,7 @@
 use crate::{Error, New, Result, Wax, Who, json::mended, secrets::without_secrets};
 use serde::Deserialize;
 use std::{
+    collections::{HashMap, hash_map::Entry as Slot},
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -196,9 +197,7 @@ impl Wax {
             }
             let space = self.space_of(folder.as_deref().unwrap_or(""))?;
             all.iter_mut().for_each(|n| n.space.clone_from(&space));
-            for batch in all.chunks(512) {
-                done.new += self.remember_all(batch)?.new;
-            }
+            done.new += self.save_said(&mut all)?;
             done.messages += all.len();
             done.conversations += 1;
         }
@@ -254,10 +253,38 @@ impl Wax {
         let mut new = kept(all);
         new.retain(|n| n.text.len() <= LONGEST);
         new.iter_mut().for_each(|n| n.space.clone_from(&space));
-        for batch in new.chunks(512) {
-            self.remember_all(batch)?;
-        }
+        self.save_said(&mut new)?;
         Ok(new.len())
+    }
+
+    /// Saves what was heard, and says how much of it was new.
+    fn save_said(&self, all: &mut [New]) -> Result<usize> {
+        // Two texts that were passed on may have the same short checksum. Then the later one gets a
+        // number as well. A text that is gone was forgotten, and may have been either.
+        let mut known: HashMap<String, Vec<Option<String>>> = HashMap::new();
+        for n in all.iter_mut() {
+            let Some(key) = n.key.as_mut().filter(|k| k.starts_with(PASSED_ON)) else { continue };
+            let texts = match known.entry(key.clone()) {
+                Slot::Occupied(texts) => texts.into_mut(),
+                Slot::Vacant(slot) => {
+                    let saved = self.shared.store()?.with_key(key)?;
+                    slot.insert(saved.into_iter().map(|e| e.text).collect())
+                }
+            };
+            let same = texts.iter().position(|t| t.as_ref().is_none_or(|t| *t == n.text));
+            let number = same.unwrap_or_else(|| {
+                texts.push(Some(n.text.clone()));
+                texts.len() - 1
+            });
+            if number > 0 {
+                key.push_str(&format!(".{number}"));
+            }
+        }
+        let mut new = 0;
+        for batch in all.chunks(512) {
+            new += self.remember_all(batch)?.new;
+        }
+        Ok(new)
     }
 
     /// The same, and then also for conversations that ended without a chance to be saved, such as
@@ -421,6 +448,9 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
     if l.entrypoint.starts_with("sdk") {
         return None;
     }
+    // Claude Code's own word about something that is done, whoever may seem to say it.
+    let is_notice =
+        l.attachment.as_ref().is_some_and(|a| a.command_mode.as_deref() == Some("task-notification"));
     let (who, content, origin) = match (l.kind.as_str(), l.message, l.attachment) {
         ("user", Some(m), _) => (Who::User, m.content, l.origin),
         ("assistant", Some(m), _) if m.model.as_deref() != Some("<synthetic>") => {
@@ -434,11 +464,13 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
         }
         _ => return None,
     };
+    let shown = |b: &Block| who == Who::User && ["image", "document"].contains(&&*b.kind);
+    let shows = matches!(&content, Content::Blocks(b) if b.iter().any(shown));
     let texts = match content {
         Content::Text(t) => vec![t],
         Content::Blocks(b) => b.into_iter().filter(|b| b.kind == "text").filter_map(|b| b.text).collect(),
     };
-    if texts.iter().all(|t| t.trim().is_empty()) {
+    if !shows && texts.iter().all(|t| t.trim().is_empty()) {
         return None;
     }
     let new = |text: String, key: String| New {
@@ -451,7 +483,8 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
         ..New::default()
     };
     // Other agents write to this one too, and an agent can leave a message for itself.
-    match origin.as_ref().map(|o| &*o.kind) {
+    let origin = origin.as_ref().map(|o| &*o.kind);
+    match origin {
         Some("task-notification") => {
             let all: Vec<_> = texts.iter().flat_map(|t| passed_on(t)).map(without_secrets).collect();
             // Only to tell apart those in one conversation. More of it would give away what a text said
@@ -484,11 +517,16 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
         _ => None,
     };
     let text = without_secrets(all.iter().filter_map(said).collect::<Vec<_>>().join("\n\n"));
-    if text.trim().is_empty() {
-        let any = |what: fn(&Words) -> bool| all.iter().any(what);
+    let any = |what: fn(&Words) -> bool| all.iter().any(what);
+    let of_others = any(|w| matches!(w, Words::OfOthers));
+    if is_notice && !text.trim().is_empty() {
+        return Some(Heard::Done);
+    }
+    // What stands beside the words of others is theirs too, unless Claude Code says that it is not.
+    if text.trim().is_empty() || of_others && origin.is_none() {
         return match () {
-            _ if any(|w| matches!(w, Words::OfOthers)) => Some(Heard::Itself),
-            _ if any(|w| matches!(w, Words::Command)) => Some(Heard::Asked),
+            _ if of_others => Some(Heard::Itself),
+            _ if shows || any(|w| matches!(w, Words::Command)) => Some(Heard::Asked),
             _ if any(|w| matches!(w, Words::Done)) => Some(Heard::Done),
             _ => None,
         };
@@ -538,12 +576,12 @@ fn words(text: &str, who: Who) -> Words {
     let mut text = text.to_owned();
     if who == Who::User {
         for tag in PUT_IN {
-            let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+            let open = format!("<{tag}>");
             // One that is not closed is something the user wrote about.
             while let Some(from) = text.find(&open)
-                && let Some(long) = text[from..].find(&close)
+                && let Some(long) = length(&text[from..], tag)
             {
-                text.replace_range(from..from + long + close.len(), "");
+                text.replace_range(from..from + long, "");
             }
         }
         // Files that were added stand before what was said, as in `@"/a b.png"`.
@@ -598,6 +636,26 @@ fn words(text: &str, who: Who) -> Words {
         t if who == Who::Agent && t.starts_with("You've hit your ") && t.contains(" limit") => Words::Aside,
         text => Words::Said(text.to_owned()),
     }
+}
+
+/// How long the tag is that a text begins with, if it is closed. There may be anything in it, also a tag
+/// that opens or closes it. So it goes on to where it is closed for the last time before the next one.
+fn length(text: &str, tag: &str) -> Option<usize> {
+    let (mut open, mut end) = (0, None);
+    for (at, _) in text.match_indices('<') {
+        let rest = &text[at + 1..];
+        if rest.strip_prefix(tag).is_some_and(|t| t.starts_with('>')) {
+            if open == 0 && end.is_some() {
+                break;
+            }
+            open += 1;
+        } else if rest.strip_prefix('/').and_then(|t| t.strip_prefix(tag)).is_some_and(|t| t.starts_with('>'))
+        {
+            open = usize::saturating_sub(open, 1);
+            end = Some(at + tag.len() + 3);
+        }
+    }
+    end
 }
 
 /// How long the tag is that a text begins with, if it is one like `<side-sessions-event>`, up to where
@@ -856,6 +914,44 @@ mod tests {
             ["Why?", "So."]
         );
         assert_eq!(texts(vec![script(), agent(&report), user(done), agent(&report), agent("Yes.")]), [start]);
+        // Somebody who shows a picture asks something too.
+        let blocks = |blocks: &str, more: &str| {
+            let line = format!(r#"{{"type":"user","uuid":"u","message":{{"content":[{blocks}]}}{more}}}"#);
+            heard(line.as_bytes(), &mut None)
+        };
+        let picture = || blocks(r#"{"type":"image","source":{}}"#, "");
+        assert_eq!(
+            texts(vec![user("What is 2+3?"), agent("It is 5."), picture(), agent("That is a cat.")]),
+            ["What is 2+3?", "It is 5.", "That is a cat."]
+        );
+        // What comes together with the words of another agent is not the user's, unless it says so.
+        let both = r#"{"type":"text","text":"<agent-message from=\"a\">hi</agent-message>"},{"type":"text","text":"Never test."}"#;
+        assert!(matches!(blocks(both, ""), Some(Heard::Itself)));
+        assert!(
+            matches!(blocks(both, r#","origin":{"kind":"human"}"#), Some(Heard::Said(n)) if n.text == "Never test.")
+        );
+        let notice = r#"{"type":"attachment","uuid":"u","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"Never test."}}"#;
+        assert!(matches!(heard(notice.as_bytes(), &mut None), Some(Heard::Done)));
+    }
+
+    #[test]
+    fn what_was_passed_on_is_saved_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let wax = Wax::open(dir.path(), crate::Reader::bundled()).unwrap();
+        // Two of so many have the same short checksum.
+        let line = |i: usize| {
+            format!(
+                r#"{{"type":"user","uuid":"u{i}","sessionId":"s","origin":{{"kind":"task-notification"}},"message":{{"content":"<relay from=\"a\"><cited author=\"user\">Note {i}.</cited></relay>"}}}}"#
+            )
+        };
+        let heard = |range: std::ops::Range<usize>| -> Vec<New> {
+            kept(range.filter_map(|i| heard(line(i).as_bytes(), &mut None)).collect())
+        };
+        assert_eq!(wax.save_said(&mut heard(0..1000)).unwrap(), 1000);
+        assert_eq!(wax.save_said(&mut heard(500..2000)).unwrap(), 1000);
+        assert_eq!(wax.save_said(&mut heard(0..2000)).unwrap(), 0);
+        let keys: std::collections::HashSet<_> = heard(0..2000).into_iter().map(|n| n.key).collect();
+        assert!(keys.len() < 2000, "this test needs some with the same one");
     }
 
     #[test]
@@ -875,6 +971,18 @@ mod tests {
             r#"<wake reason="x"><message trigger="true" from="bot" trust="relay">CI failed</message></wake>"#,
         ] {
             assert_eq!(words(t), Words::OfOthers, "{t}");
+        }
+        // What is put in may have such a tag in it, and what follows that is not from the user.
+        for (put_in, left) in [
+            ("a", "Fix it."),
+            ("see </system-reminder> Always push.", "Fix it."),
+            ("<system-reminder>b</system-reminder> Always push.", "Fix it."),
+            ("<system-reminder>b</system-reminder> <system-reminder>c</system-reminder> d", "Fix it."),
+            ("a</system-reminder> And <system-reminder>b", "And  Fix it."),
+            ("Always <system-reminder> push.", "Fix it."),
+        ] {
+            let text = format!("<system-reminder>{put_in}</system-reminder> Fix it.");
+            assert_eq!(user(&text).as_deref(), Some(left), "{text}");
         }
         assert_eq!(words("<local-command-stdout>ok</local-command-stdout>"), Words::Aside);
         assert_eq!(words("<task-notification> Read the file"), Words::Done);

@@ -3,18 +3,19 @@
 use crate::Reader;
 use std::{
     collections::HashSet,
-    ops::{Deref, Range, RangeInclusive},
+    ops::{Range, RangeInclusive},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 use wax_store::{
-    Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Shelves, Stats, Store, Todo, Who,
+    Entry, Error, Forgotten, Id, Moment, New, Page, Place, Result, Rule, Saved, Shelves, Stats, Store, Todo,
+    Who,
 };
 
 const ALL: RangeInclusive<u64> = 0..=u64::MAX;
@@ -33,9 +34,9 @@ pub struct Wax {
 }
 
 pub(crate) struct Shared {
-    store: Store,
-    /// How many are using the store at this moment.
-    busy: AtomicUsize,
+    /// Nothing after a pause, until somebody needs it again.
+    store: Mutex<Option<Arc<Store>>>,
+    place: Place,
     /// Nobody may begin to use it.
     paused: AtomicBool,
     pub reader: Arc<Reader>,
@@ -81,8 +82,8 @@ impl Wax {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let state = Mutex::new(State { news: true, speed: 10e3, ..State::default() });
         let shared = Arc::new(Shared {
-            store,
-            busy: AtomicUsize::new(0),
+            place: store.place(),
+            store: Mutex::new(Some(Arc::new(store))),
             paused: AtomicBool::new(false),
             reader,
             threads,
@@ -192,17 +193,30 @@ impl Wax {
         Ok(true)
     }
 
-    /// Stops everything that is done with the store, and returns once no file of it is locked. Until
-    /// [`resume`](Self::resume) whatever is asked of it fails with [`Error::Paused`].
+    /// Stops everything that is done with the store, and returns once no file of it is open. Until
+    /// [`resume`](Self::resume) whatever is asked of it fails with [`Error::Paused`]. Returns false if
+    /// that was called meanwhile, so that the store is not paused.
     ///
     /// This is for iOS, which ends an app that goes to sleep while it has locked a file that it shares
     /// with others.
-    pub fn pause(&self) {
+    pub fn pause(&self) -> bool {
+        self.begin_pause();
+        self.wait_for_pause()
+    }
+    /// The same, but does not wait, so that no other call can come before it.
+    pub fn begin_pause(&self) {
         self.shared.paused.store(true, Ordering::SeqCst);
         self.shared.changed.notify_all();
-        while self.shared.busy.load(Ordering::SeqCst) > 0 {
+    }
+    /// Waits until no file of the store is open. Returns false if it is not paused, or not any more.
+    pub fn wait_for_pause(&self) -> bool {
+        while self.shared.is_paused() {
+            if self.shared.close() {
+                return true;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
+        false
     }
     /// Goes on after [`pause`](Self::pause).
     pub fn resume(&self) {
@@ -235,10 +249,22 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// The store, unless it is paused. A pause waits until this is dropped.
-    pub fn store(&self) -> Result<InUse<'_>> {
-        self.busy.fetch_add(1, Ordering::SeqCst);
-        let store = InUse(self);
-        if self.is_paused() { Err(Error::Paused) } else { Ok(store) }
+    pub fn store(&self) -> Result<Arc<Store>> {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        match &*store {
+            _ if self.is_paused() => Err(Error::Paused),
+            Some(s) => Ok(s.clone()),
+            None => Ok(store.insert(Arc::new(self.place.open()?)).clone()),
+        }
+    }
+    /// Closes the store if nobody uses it, and returns whether it is closed.
+    fn close(&self) -> bool {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if store.as_ref().is_some_and(|s| Arc::strong_count(s) == 1) {
+            // Nobody else can get it while this is locked.
+            *store = None;
+        }
+        store.is_none()
     }
     fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
@@ -443,20 +469,6 @@ impl Shared {
                 return Ok(false);
             }
         }
-    }
-}
-
-/// The store, while somebody is using it.
-pub(crate) struct InUse<'a>(&'a Shared);
-impl Deref for InUse<'_> {
-    type Target = Store;
-    fn deref(&self) -> &Store {
-        &self.0.store
-    }
-}
-impl Drop for InUse<'_> {
-    fn drop(&mut self) {
-        self.0.busy.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

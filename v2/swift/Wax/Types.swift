@@ -405,7 +405,7 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
         case newer
         /// The store is not the one that was opened any more. Open it again.
         case changed
-        /// See ``WaxStore/pause()``.
+        /// See ``WaxStore/pause(then:)``.
         case paused
         case model
         case notFound = "not_found"

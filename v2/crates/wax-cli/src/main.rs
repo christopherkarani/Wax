@@ -37,9 +37,9 @@ enum What {
         /// What it belongs to, such as a project
         #[arg(long, default_value = "", hide_default_value = true)]
         space: String,
-        /// Who said it
-        #[arg(long, value_enum, default_value_t = Speaker::User)]
-        who: Speaker,
+        /// Who said it [default: user, or agent if one runs this]
+        #[arg(long, value_enum)]
+        who: Option<Speaker>,
     },
     /// Print what was said about a question, ready for an AI to read
     Recall {
@@ -89,8 +89,8 @@ enum What {
         /// All that it should say from now on
         text: String,
         /// Who says so
-        #[arg(long, value_enum, default_value_t = Speaker::User)]
-        who: Speaker,
+        #[arg(long, value_enum)]
+        who: Option<Speaker>,
     },
     /// Erase memories for good
     Forget {
@@ -437,7 +437,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
                     t.trim().to_owned()
                 }
             };
-            let id = wax.remember(New { text, space, who: who.into(), ..New::default() })?;
+            let id = wax.remember(New { text, space, who: speaker(who)?, ..New::default() })?;
             // One memory is read in no time, and is then ready for the first question.
             wax.settle(Duration::from_secs(1))?;
             writeln!(out, "{}", name::of(&wax, id)?)?;
@@ -476,12 +476,17 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             let all = wax.suggestions(&Shelves { spaces: space, ..Shelves::default() })?;
             let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
             for (e, m) in all.iter().zip(moments) {
-                let (name, text) = (name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), 200));
+                // All of it, because the user has to know what becomes a rule.
+                let (name, text) = (name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), ALL));
                 writeln!(out, "{name:<8} {}  {}: {text}", Time(m), space_of(e))?;
             }
             if all.is_empty() {
                 tell("There are no suggestions.\n");
             }
+        }
+        What::Rules { change: Some(_), .. } if is_agent() => {
+            let why = "only the user can say what is a rule, in a terminal where no agent runs commands or on the Rules page of the Wax app";
+            return Err(why.to_owned().into());
         }
         What::Rules { change: Some(Change::Add { text, space }), .. } => {
             let id = wax.remember(New { text, space, rule: true, ..New::default() })?;
@@ -489,13 +494,11 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             writeln!(out, "{}", name::of(&wax, id)?)?;
         }
         What::Rules { change: Some(Change::On { memory }), .. } => {
-            let old = name::current(&wax, &memory)?.id;
-            let id = wax.set_rule(old, true)?;
-            if id != old {
-                // Now the user says it too, which is a new memory.
-                wax.settle(Duration::from_secs(1))?;
-                writeln!(out, "{}", name::of(&wax, id)?)?;
-            }
+            let old = name::current(&wax, &memory)?;
+            // If an agent said it, the user now says it too, which is a new memory.
+            let id = wax.set_rule(old.id, true)?;
+            wax.settle(Duration::from_secs(1))?;
+            writeln!(out, "{}: {}", name::of(&wax, id)?, line(old.text.as_deref().unwrap_or(""), ALL))?;
         }
         What::Rules { change: Some(Change::Off { memory }), .. } => {
             wax.set_rule(name::current(&wax, &memory)?.id, false)?;
@@ -532,7 +535,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
         }
         What::Correct { memory, text, who } => {
             let old = name::current(&wax, &memory)?;
-            let id = wax.correct(old.id, &text, who.into())?;
+            let id = wax.correct(old.id, &text, speaker(who)?)?;
             wax.settle(Duration::from_secs(1))?;
             writeln!(out, "{}", name::of(&wax, id)?)?;
         }
@@ -688,10 +691,31 @@ fn space_of(e: &Entry) -> String {
     if e.space.is_empty() { "-".into() } else { line(&e.space, 60) }
 }
 
+/// Whether an agent runs this command, as far as that can be known. Whoever wants to can hide it.
+fn is_agent() -> bool {
+    // Claude Code sets the first one for the commands that it runs, and Codex the others.
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"].into_iter().any(set)
+}
+
+/// Who says what is saved. What the user says can be a rule, so an agent must not pass for the user.
+fn speaker(who: Option<Speaker>) -> Result<Who, String> {
+    match who {
+        Some(Speaker::User) if is_agent() => {
+            Err("an agent runs this command, so it cannot be the user who says this".into())
+        }
+        None if is_agent() => Ok(Who::Agent),
+        who => Ok(who.unwrap_or(Speaker::User).into()),
+    }
+}
+
+/// For a line with a whole text.
+const ALL: usize = usize::MAX;
+
 /// The beginning of a text, on one line and without anything that a person would not see.
 fn line(text: &str, most: usize) -> String {
     // Much more than is shown, but not a whole book.
-    let start = text.chars().take(4 * most).map(|c| if c.is_whitespace() { ' ' } else { c });
+    let start = text.chars().take(most.saturating_mul(4)).map(|c| if c.is_whitespace() { ' ' } else { c });
     let start: String = start.filter(|&c| !wax::unseen(c)).collect();
     let words: Vec<&str> = start.split_whitespace().collect();
     let mut out = words.join(" ");

@@ -220,8 +220,8 @@ public final class WaxStore: Sendable {
         return reply.damaged
     }
 
-    /// Stops all work, and returns once no file of the store is locked. Until ``resume()``, whatever is
-    /// asked of the store fails with an error of the kind ``WaxError/Kind/paused``.
+    /// Stops all work and closes every file of the store, and then calls `done`. Until ``resume()``,
+    /// whatever is asked of the store fails with an error of the kind ``WaxError/Kind/paused``.
     ///
     /// iOS ends an app that goes to sleep while it has locked a file in a folder that it shares, such as
     /// that of an app group. So pause a store there when the app goes to the background:
@@ -231,22 +231,26 @@ public final class WaxStore: Sendable {
     ///     switch scenePhase {
     ///     case .background:
     ///         let id = UIApplication.shared.beginBackgroundTask()
-    ///         Task {
-    ///             try await wax.pause()
-    ///             UIApplication.shared.endBackgroundTask(id)
-    ///         }
-    ///     case .active: Task { try await wax.resume() }
+    ///         wax.pause { Task { @MainActor in UIApplication.shared.endBackgroundTask(id) } }
+    ///     case .active: wax.resume()
     ///     default: break
     ///     }
     /// }
     /// ```
-    public func pause() async throws {
-        let _: Nothing = try await call(Plain(do: "pause"))
+    ///
+    /// Neither of the two waits for anything, so the last one that was called counts. `done` is also
+    /// called if ``resume()`` comes before everything is closed.
+    public func pause(then done: @escaping @Sendable () -> Void = {}) {
+        let _: Nothing? = try? now(Pause())
+        Self.queue.async {
+            let _: Nothing? = try? self.now(Plain(do: "wait_for_pause"))
+            done()
+        }
     }
 
-    /// Goes on after ``pause()``.
-    public func resume() async throws {
-        let _: Nothing = try await call(Plain(do: "resume"))
+    /// Goes on after ``pause(then:)``.
+    public func resume() {
+        let _: Nothing? = try? now(Plain(do: "resume"))
     }
 
     // MARK: Underneath
@@ -263,13 +267,16 @@ public final class WaxStore: Sendable {
     }
 
     private func call<T: Decodable & Sendable>(_ request: some Encodable & Sendable) async throws -> T {
-        try await Self.away {
-            let request = try JSONEncoder().encode(request)
-            let reply = request.withUnsafeBytes { bytes in
-                wax_call(self.handle.store, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
-            }
-            return try Self.result(of: reply)
+        try await Self.away { try self.now(request) }
+    }
+
+    /// For what does not wait.
+    private func now<T: Decodable>(_ request: some Encodable) throws -> T {
+        let request = try JSONEncoder().encode(request)
+        let reply = request.withUnsafeBytes { bytes in
+            wax_call(handle.store, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
         }
+        return try Self.result(of: reply)
     }
 
     private static func result<T: Decodable>(of reply: UnsafeMutablePointer<CChar>?) throws -> T {
@@ -378,6 +385,11 @@ private struct ForBrief: Encodable {
 private struct ForRules: Encodable {
     let `do` = "rules"
     let spaces: [String]
+}
+
+private struct Pause: Encodable {
+    let `do` = "pause"
+    let wait = false
 }
 
 private struct ForSuggestions: Encodable {

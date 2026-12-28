@@ -15,7 +15,9 @@ mod segments;
 mod tests;
 mod view;
 
-pub use log::{Entry, Forgotten, Id, LONGEST, Moment, New, Page, Rule, Saved, Shelves, Stats, Who};
+pub use log::{
+    Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
+};
 pub use segments::{Read, Ready, Todo};
 pub use view::View;
 
@@ -110,6 +112,23 @@ pub struct Store {
     reading: File,
 }
 
+/// Where a store is that was open before.
+pub struct Place {
+    folder: PathBuf,
+    codes: Codes,
+    patience: Duration,
+    this: String,
+}
+
+impl Place {
+    /// Opens the store again. Fails if it is gone, or if there is another one in its place.
+    pub fn open(&self) -> Result<Store> {
+        log::same_file(&self.folder, &self.this)?;
+        let store = Store::open_for(&self.folder, self.codes, self.patience)?;
+        if store.this == self.this { Ok(store) } else { Err(Error::Changed) }
+    }
+}
+
 impl Store {
     /// Opens the store in `folder`, or makes one if there is none. The folder must be a store, be
     /// empty or not exist.
@@ -166,6 +185,13 @@ impl Store {
         &self.folder
     }
 
+    /// What it takes to open this store again after it was dropped.
+    pub fn place(&self) -> Place {
+        let (folder, codes, patience, this) =
+            (self.folder.clone(), self.codes, self.patience, self.this.clone());
+        Place { folder, codes, patience, this }
+    }
+
     /// A thread that panicked while holding a connection has already rolled back what it was doing.
     fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(|e| e.into_inner())
@@ -207,7 +233,9 @@ fn begin(c: &Connection, patience: Duration) -> Result<Transaction<'_>> {
         }
     };
     c.busy_timeout(patience)?;
-    Ok(begun?)
+    let begun = begun?;
+    // A later version of Wax may have changed the store since it was opened here.
+    if log::is_newer(&begun)? { Err(Error::Newer) } else { Ok(begun) }
 }
 
 /// How long to wait for another process that is writing, unless told otherwise.
