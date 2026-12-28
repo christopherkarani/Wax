@@ -1,12 +1,15 @@
 // Files for the program, kept in a set of open files of the browser.
 //
 // A browser lets a program that does not wait for anything read and write only files that were opened
-// before. So there are always some spare ones. What a file is called stands at its beginning, and
+// before. So there are always some spare ones. What a file is called stands at its beginning, twice, and
 // after that comes what is in it.
 
-/** How much of each file is for its name. As much as a disk writes at once. */
-const HEAD = 4096;
-const MARK = 0x5741_5846_494c_4531n; // WAXFILE1
+/** How much there is for one copy of the name. A disk writes so much at once. */
+const PAGE = 4096;
+const HEAD = 2 * PAGE;
+const MARK = 0x5741_5846_494c_4532n; // WAXFILE2
+/** All but the last letter, which is another one if this version cannot read the file. */
+const KIND = MARK >> 8n;
 /** Where the length of the name is, after the mark, the checksum, the order and the time. */
 const LENGTH = 32;
 const LONGEST = 1024;
@@ -25,11 +28,19 @@ export class Trouble extends Error {
   }
 }
 
-/** The beginning of a file with this name, or of one that is spare. */
-function head(name, order, made) {
-  const bytes = new Uint8Array(HEAD);
+/** Something is wrong with a store, in the words of Wax. */
+class Damage extends Error {
+  constructor(kind, message) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+/** One page of the beginning of a file. If it has no name, the file is only used until it is closed. */
+function head({ name, order, made }) {
+  const bytes = new Uint8Array(PAGE);
   const view = new DataView(bytes.buffer);
-  const text = encoder.encode(name);
+  const text = encoder.encode(name ?? "");
   if (text.length > LONGEST) throw new Trouble("NAMETOOLONG");
   view.setBigUint64(0, MARK);
   view.setBigUint64(16, order);
@@ -40,20 +51,33 @@ function head(name, order, made) {
   return bytes;
 }
 
-/** What `head` was given, or null if the file is spare or its beginning was only half written. */
+/** What `head` was given, or null if this is something else, or damaged. */
 function readHead(bytes) {
-  const view = new DataView(bytes.buffer);
+  const view = new DataView(bytes.buffer, bytes.byteOffset);
   const length = view.getUint32(LENGTH);
-  if (view.getBigUint64(0) !== MARK || length === 0 || length > LONGEST) return null;
-  if (view.getBigUint64(8) !== sum(bytes)) return null;
-  const name = decoder.decode(bytes.subarray(LENGTH + 4, LENGTH + 4 + length));
+  if (view.getBigUint64(0) !== MARK || length > LONGEST || view.getBigUint64(8) !== sum(bytes)) return null;
+  const name = decoder.decode(bytes.subarray(LENGTH + 4, LENGTH + 4 + length)) || null;
   return { name, order: view.getBigUint64(16), made: view.getBigUint64(24) };
+}
+
+/** The newer one of the two at the beginning of a file, and whether they are not the same. */
+function readHeads(handle) {
+  const bytes = new Uint8Array(HEAD);
+  if (handle.read(bytes, { at: 0 }) !== HEAD) throw new Trouble("IO");
+  const pages = [bytes.subarray(0, PAGE), bytes.subarray(PAGE)];
+  const [one, two] = pages.map(readHead);
+  const about = one && two ? (two.order > one.order ? two : one) : (one ?? two);
+  const isOther = pages.some((page) => {
+    const mark = new DataView(page.buffer, page.byteOffset).getBigUint64(0);
+    return mark >> 8n === KIND && mark !== MARK;
+  });
+  return { about, isUneven: !one || !two || one.order !== two.order, isOther };
 }
 
 /** FNV-1a of all that counts after the checksum itself, in 64 bits. */
 function sum(bytes) {
   let hash = 0xcbf2_9ce4_8422_2325n;
-  const end = LENGTH + 4 + new DataView(bytes.buffer).getUint32(LENGTH);
+  const end = LENGTH + 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(LENGTH);
   for (let i = 16; i < end; i++) hash = BigInt.asUintN(64, (hash ^ BigInt(bytes[i])) * 0x100_0000_01b3n);
   return hash;
 }
@@ -95,6 +119,7 @@ class File {
     if (this.users > 0 || this.name !== null) return;
     // Something may have been written after it was deleted.
     trying(() => wipe(this.handle));
+    this.disk.gone.delete(this);
     this.disk.spare.push(this.handle);
   }
 }
@@ -115,19 +140,30 @@ export class Disk {
   files = new Map();
   folders = new Set([""]);
   spare = [];
+  /** Those that are deleted, but still in use. */
+  gone = new Set();
   #order = 0n;
 
   /**
    * Takes files that are open, with the methods of a `FileSystemSyncAccessHandle`. `more` opens so many
-   * new ones.
+   * new ones. Throws if there is something in a file, but nobody can say what file it is. Then it has
+   * changed nothing.
    */
   constructor(handles, more) {
     this.more = more;
-    for (const handle of handles) {
-      const bytes = new Uint8Array(HEAD);
+    const all = handles.map((handle) => {
       const size = handle.getSize();
-      const about = size >= HEAD && handle.read(bytes, { at: 0 }) === HEAD ? readHead(bytes) : null;
-      if (about === null) {
+      const { about = null, isUneven, isOther } = size < HEAD ? {} : readHeads(handle);
+      // A file gets its name before anything is written into it. So if there is no more than that, the
+      // power went meanwhile. If there is more, it must not be lost.
+      if (isOther) throw new Damage("newer", "the store was made by a newer version of Wax");
+      if (about === null && size > HEAD) {
+        throw new Damage("storage", "a file of the store is damaged at its beginning. Nothing was changed");
+      }
+      return { handle, size, about, isUneven };
+    });
+    for (const { handle, size, about, isUneven } of all) {
+      if (about === null || about.name === null) {
         this.#clear(handle);
         continue;
       }
@@ -139,7 +175,9 @@ export class Disk {
       }
       if (other) this.#clear(other.handle);
       if (about.order > this.#order) this.#order = about.order;
-      this.files.set(about.name, new File(this, handle, about, size - HEAD));
+      const file = new File(this, handle, about, size - HEAD);
+      if (isUneven) this.#mend(file);
+      this.files.set(about.name, file);
       for (let up = parent(about.name); up !== ""; up = parent(up)) this.folders.add(up);
     }
   }
@@ -159,11 +197,12 @@ export class Disk {
     const made = BigInt(Date.now()) * 1_000_000n + BigInt(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000);
     const file = new File(this, handle, { name, order: ++this.#order, made }, 0);
     try {
+      // This is on the disk before anything else is.
       this.#name(file);
-      // Otherwise the power could go, and a later file be there without an earlier one.
-      file.sync();
     } catch (error) {
       this.spare.push(handle);
+      // It may have the name by now.
+      trying(() => wipe(handle));
       throw error;
     }
     this.files.set(name, file);
@@ -180,8 +219,6 @@ export class Disk {
     Object.assign(file, { name: to, order: ++this.#order });
     try {
       this.#name(file);
-      // From here on it has the new name, whatever happens.
-      file.sync();
     } catch (error) {
       Object.assign(file, { name: from, order: before });
       throw error;
@@ -197,21 +234,45 @@ export class Disk {
     if (!file) throw new Trouble(this.folders.has(name) ? "ISDIR" : "NOENT");
     trying(() => wipe(file.handle));
     this.files.delete(name);
-    file.name = null;
-    file.size = 0;
-    if (file.users === 0) this.spare.push(file.handle);
+    Object.assign(file, { name: null, size: 0 });
+    if (file.users === 0) {
+      this.spare.push(file.handle);
+      return;
+    }
+    this.gone.add(file);
+    // Whatever is written into it from now on is of no use to anybody later.
+    this.#name(file);
   }
 
   close() {
-    for (const { handle } of this.files.values()) handle.close();
+    for (const { handle } of [...this.files.values(), ...this.gone]) handle.close();
     for (const handle of this.spare) handle.close();
     this.files.clear();
+    this.gone.clear();
     this.spare = [];
   }
 
+  /** Writes what a file is called. One copy is always whole, whenever the power goes. */
   #name(file) {
-    const bytes = head(file.name, file.order, file.made);
-    if (trying(() => file.handle.write(bytes, { at: 0 })) !== HEAD) throw new Trouble("NOSPC");
+    this.#write(file, 0);
+    // From here on it has the new name, whatever happens.
+    file.sync();
+    this.#write(file, PAGE);
+    file.sync();
+  }
+
+  /** Makes both copies of the name the same again. If that fails, one is enough. */
+  #mend(file) {
+    try {
+      this.#write(file, 0);
+      this.#write(file, PAGE);
+    } catch (error) {
+      if (!(error instanceof Trouble)) throw error;
+    }
+  }
+
+  #write(file, at) {
+    if (trying(() => file.handle.write(head(file), { at })) !== PAGE) throw new Trouble("NOSPC");
   }
 
   #clear(handle) {

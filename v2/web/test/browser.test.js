@@ -1,6 +1,9 @@
 // In a real browser: Chromium, or what `WAX_BROWSER` says, firefox or webkit.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { serve } from "../serve.js";
 
@@ -21,8 +24,18 @@ after(async () => {
 
 /** A browser of its own for this test, that knows nothing yet. */
 async function context(t, options) {
-  const context = await browser.newContext(options);
-  t.after(() => context.close());
+  if (kind !== "webkit") {
+    const context = await browser.newContext(options);
+    t.after(() => context.close());
+    return context;
+  }
+  // This one gives files only to pages whose browser has a folder.
+  const folder = mkdtempSync(join(tmpdir(), "wax-"));
+  const context = await playwright.webkit.launchPersistentContext(folder, options);
+  t.after(async () => {
+    await context.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
   return context;
 }
 
@@ -108,6 +121,32 @@ test("says what is wrong", async (t) => {
   assert.deepEqual(kinds, ["WaxError invalid", "WaxError invalid", "WaxError busy", "WaxError io", "WaxError invalid"]);
 });
 
+test("a mistake of the caller harms nothing", async (t) => {
+  const page = await tab(await context(t), "test", { memory: true });
+  const said = await page.evaluate(async () => {
+    const kind = (promise) => promise.then(() => "fine", (error) => `${error.name} ${error.kind}`);
+    await wax.remember("The cat is called Miso.");
+    const self = {};
+    self.self = self;
+    const kinds = [
+      await kind(wax.recall("cat", { limit: 5n })),
+      await kind(wax.remember("x", { meta: self })),
+      await kind(wax.remember("y", { meta: { f() {}, b: 1, a: new Proxy({ c: 2 }, {}) } })),
+      await kind(Wax.open("")),
+      await kind(Wax.open("\ud800")),
+      await kind(Wax.open("long".repeat(100))),
+      await kind(Wax.remove(5)),
+    ];
+    const memories = (await wax.memories()).map((m) => [m.text, JSON.stringify(m.meta)]);
+    await wax.close();
+    return { kinds, memories };
+  });
+  const invalid = "WaxError invalid";
+  const type = "TypeError undefined";
+  assert.deepEqual(said.kinds, [invalid, invalid, "fine", type, type, type, type]);
+  assert.deepEqual(said.memories, [["y", '{"b":1,"a":{"c":2}}'], ["The cat is called Miso.", said.memories[1][1]]]);
+});
+
 test("keeps everything until it is removed", async (t) => {
   const c = await context(t);
   const name = "Ä/b. c?";
@@ -161,6 +200,62 @@ test("several tabs have the same store", async (t) => {
   await tabs[1].evaluate(() => wax.close());
   await tabs[2].evaluate(() => wax.remember("The last one is still here."));
   assert.equal(await tabs[2].evaluate(async () => (await wax.stats()).current), 31);
+});
+
+test("goes on without a network", async (t) => {
+  const c = await context(t);
+  const first = await tab(c);
+  const second = await tab(c);
+  await first.evaluate(() => wax.remember("The cat is called Miso."));
+  await c.setOffline(true);
+  await first.close();
+  const found = await second.evaluate(async () => {
+    await wax.remember("The dog is called Bruno.");
+    return (await wax.recall("what is the name of the dog?")).hits.map((hit) => hit.text);
+  });
+  assert.deepEqual(found.sort(), ["The cat is called Miso.", "The dog is called Bruno."]);
+});
+
+test("on a phone, the tab that is seen has the store", async (t) => {
+  const c = await context(t);
+  await c.addInitScript(() => {
+    globalThis.matchMedia = () => ({ matches: true });
+    let state = "visible";
+    Object.defineProperty(document, "visibilityState", { get: () => state });
+    globalThis.see = (is) => {
+      state = is ? "visible" : "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+  });
+  const who = (page) =>
+    page.evaluate(async () => (await navigator.locks.query()).held.find((lock) => lock.name === "wax:test")?.clientId);
+  const change = async (page, before) => {
+    for (let i = 0; i < 200; i++) {
+      const now = await who(page);
+      if (now && now !== before) return now;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return assert.fail("the store stays where it is");
+  };
+  const first = await tab(c);
+  const one = await who(first);
+  const second = await tab(c);
+  assert.equal(await who(first), one, "both are seen");
+  const settled = second.evaluate(() => wax.settle());
+  const saving = second.evaluate(async () => {
+    for (let i = 0; i < 40; i++) await wax.remember(`Note ${i}`);
+  });
+  await first.evaluate(() => see(false));
+  const two = await change(first, one);
+  await Promise.all([settled, saving]);
+  await first.evaluate(() => wax.remember("The one in the background can still ask."));
+  // And back.
+  await first.evaluate(() => see(true));
+  await second.evaluate(() => see(false));
+  await change(first, two);
+  for (const page of [first, second]) assert.equal(await page.evaluate(async () => (await wax.stats()).ever), 41);
+  await second.evaluate(() => wax.close());
+  await first.evaluate(() => wax.close());
 });
 
 test("nothing that was confirmed is lost when a tab is closed", async (t) => {

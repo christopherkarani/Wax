@@ -1,4 +1,4 @@
-import { Calls, WaxError } from "./dist/calls.js";
+import { Calls, WaxError, json } from "./dist/calls.js";
 import { called } from "./name.js";
 
 export { WaxError };
@@ -18,6 +18,7 @@ export class Wax extends Calls {
   #isClosed = false;
   /** Why the worker is of no use any more, if so. */
   #broken;
+  #sees = () => this.#task("seen", isSeen()).catch(() => {});
 
   /** Use `Wax.open`, which says if the store cannot be opened. */
   constructor(name, progress) {
@@ -37,30 +38,48 @@ export class Wax extends Calls {
       for (const { reject } of this.#waiting.values()) reject(this.#broken);
       this.#waiting.clear();
     });
+    globalThis.document?.addEventListener("visibilitychange", this.#sees);
   }
 
   static async open(name, { memory = false, files, progress } = {}) {
-    if (typeof name !== "string" || name === "") throw new TypeError("a store needs a name");
+    called(name);
     const base = files && new URL(files, location.href);
     const where = Object.entries(FILES).map(([key, url]) => [key, `${base ? new URL(NAMES[key], base) : url}`]);
     const wax = new Wax(name, progress);
     try {
-      await wax.#task("begin", { name: memory ? null : name, files: Object.fromEntries(where) });
+      await wax.#task("begin", {
+        name: memory ? null : name,
+        files: Object.fromEntries(where),
+        isSeen: isSeen(),
+        isPhone: globalThis.matchMedia?.("(pointer: coarse)").matches ?? false,
+      });
     } catch (error) {
-      wax.#worker.terminate();
+      wax.#leave();
       throw error;
     }
     return wax;
   }
 
   static async remove(name) {
-    await navigator.locks.request(`wax:${name}`, { ifAvailable: true }, async (lock) => {
-      if (!lock) throw new WaxError("busy", "the store is open, here or in another tab");
+    const folder = called(name);
+    if (!navigator.locks) throw new WaxError("unsupported", "this browser has no locks, or the page is not secure");
+    // A page that was just closed may still have it for a moment.
+    const enough = new AbortController();
+    const busy = new WaxError("busy", "the store is open, here or in another tab");
+    const timer = setTimeout(() => enough.abort(busy), 1000);
+    await navigator.locks.request(`wax:${name}`, { signal: enough.signal }, async () => {
+      clearTimeout(timer);
       const top = await navigator.storage.getDirectory();
       const all = await top.getDirectoryHandle("wax", { create: true });
-      await all.removeEntry(called(name), { recursive: true }).catch((error) => {
-        if (error.name !== "NotFoundError") throw error;
-      });
+      for (let tries = 0; ; tries++) {
+        try {
+          return await all.removeEntry(folder, { recursive: true });
+        } catch (error) {
+          if (error.name === "NotFoundError") return undefined;
+          if (tries === 20) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
     });
   }
 
@@ -70,12 +89,18 @@ export class Wax extends Calls {
     // What was asked before is still done.
     while (this.#waiting.size > 0) await Promise.allSettled([...this.#waiting.values()].map((w) => w.promise));
     if (!this.#broken) await this.#task("end");
+    this.#leave();
+  }
+
+  #leave() {
+    globalThis.document?.removeEventListener("visibilitychange", this.#sees);
     this.#worker.terminate();
   }
 
   async #send(request) {
     if (this.#isClosed) throw new WaxError("invalid", "the store is closed");
-    return this.#task("ask", request);
+    const { do: what, patience } = request;
+    return this.#task("ask", { what, text: json(request), patience });
   }
 
   #task(task, value) {
@@ -87,4 +112,8 @@ export class Wax extends Calls {
     this.#worker.postMessage({ id, task, value });
     return waiting.promise;
   }
+}
+
+function isSeen() {
+  return globalThis.document?.visibilityState !== "hidden";
 }

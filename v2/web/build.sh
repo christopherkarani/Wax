@@ -32,5 +32,7 @@ cargo run --release --quiet --package wax-model --bin pack-model -- \
   ../../Sources/WaxVectorSearchE5/Resources/e5-small-v2.mlmodelc \
   ../../Sources/WaxBertTokenizer/Resources/bert_tokenizer_vocab.txt \
   ../crates/wax-model/data/e5-small-v2.lean dist/model.waxm
+# So that a page never gets a model that is not the one of its program.
+echo "export const MODEL = \"$(openssl dgst -sha256 -r dist/model.waxm | cut -d " " -f 1)\";" > dist/model.js
 cp ../node/calls.js ../node/calls.d.ts dist/
 ls -l dist

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { resolve as absolute } from "node:path";
-import { Calls, WaxError, camel } from "./calls.js";
+import { Calls, WaxError, camel, json } from "./calls.js";
 import { command } from "./command.js";
 
 export { WaxError };
@@ -22,7 +22,7 @@ class Command {
     this.#child ??= this.#start();
     const child = this.#child;
     const id = ++this.#last;
-    const line = `${JSON.stringify({ ...request, call: id })}\n`;
+    const line = `${json({ ...request, call: id })}\n`;
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { resolve, reject, child });
       this.#hold(child, true);

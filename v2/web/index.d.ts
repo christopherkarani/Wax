@@ -10,8 +10,8 @@ export interface Options {
    */
   files?: string | URL;
   /**
-   * Called while the model is loaded, which is 34 MB the first time. `total` is null if the server does not
-   * say how much it is.
+   * Called while the model is loaded, which is 34 MB the first time, and nothing later. `total` is null if
+   * the server does not say how much it is.
    */
   progress?: (done: { loaded: number; total: number | null }) => void;
 }
@@ -31,7 +31,8 @@ export class Wax extends Calls {
 
   /**
    * Opens the store with this name, or makes one if there is none. It belongs to the origin of the page,
-   * and every tab of it can have the same one open.
+   * and every tab of it can have the same one open. A name is a text of at most 255 letters, or fewer
+   * if it has others than those of English.
    */
   static open(name: string, options?: Options): Promise<Wax>;
   /** Deletes a store and all that is in it, for good. No tab may have it open. */

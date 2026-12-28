@@ -2,6 +2,7 @@
 //
 // A browser lets only one page open these files. When a program is open in several tabs, the first one
 // has the store, and does what the others ask. Once it is closed, another one takes over.
+import { MODEL } from "./dist/model.js";
 import { Disk, inMemory } from "./disk.js";
 import { called } from "./name.js";
 import { Program } from "./program.js";
@@ -27,43 +28,53 @@ class Refusal extends Error {
   }
 }
 
+/** The store was closed before it could do what it was asked for, so somebody else has to. */
+class Closed extends Error {}
+
 /** One store, with its files and the program. */
 class Store {
   #name;
-  #sources;
+  #parts;
   #disk;
   #program;
   /** What was asked is done one after the other. */
   #turn = Promise.resolve();
   #timer;
   #isClosed = false;
+  #wasOpen = false;
 
   /** Without a name, everything is gone when it is closed. */
-  constructor(name, sources) {
+  constructor(name, parts) {
     this.#name = name;
-    this.#sources = sources;
+    this.#parts = parts;
   }
 
   open() {
     return this.#next(() => this.#start());
   }
 
-  /** `begins` is called when nobody but this can say any more whether it was done. */
-  async call(request, begins = () => {}) {
-    const ask = (request) =>
+  /**
+   * `text` is the request as JSON, and the rest is what matters here of what is in it. `begins` is called when
+   * nobody but this can say any more whether it was done.
+   */
+  async call({ what, text, patience }, begins = () => {}) {
+    const ask = (text) =>
       this.#next(async () => {
+        if (this.#isClosed) throw new Closed();
         if (!this.#program) await this.#start();
+        // If there were too few files the last time, there may be more now.
+        await this.#refill();
         begins();
-        const reply = this.#ask(request);
-        await this.#disk?.refill();
+        const reply = this.#ask(text);
+        await this.#refill();
         return reply;
       });
-    if (request.do !== "settle") return ask(request);
+    if (what !== "settle") return ask(text);
     // In parts, so that others get their turn.
-    const end = performance.now() + (request.patience ?? 0);
+    const end = performance.now() + patience;
     for (;;) {
       const left = Math.max(0, end - performance.now());
-      const reply = await ask({ do: "settle", patience: Math.floor(Math.min(MOMENT, left)) });
+      const reply = await ask(settle(Math.min(MOMENT, left)));
       if (reply.error || reply.ok.settled || left === 0) return reply;
     }
   }
@@ -80,8 +91,16 @@ class Store {
     return done;
   }
 
+  /** What was done stays done if there can be no more files, and most of what is asked needs none. */
+  async #refill() {
+    await this.#disk?.refill().catch(() => {});
+  }
+
   async #start() {
-    const { code, model } = await this.#sources();
+    if (this.#name === null && this.#wasOpen) {
+      throw new Refusal("ended", "something was wrong in Wax itself, and what was only in memory is gone");
+    }
+    const [code, model] = await Promise.all([this.#parts.code(), this.#parts.model()]);
     this.#disk = this.#name === null ? new Disk([], inMemory) : await open(this.#name);
     try {
       await this.#disk.refill();
@@ -92,6 +111,7 @@ class Store {
       this.#stop();
       throw error;
     }
+    this.#wasOpen = true;
     this.#later(0);
   }
 
@@ -106,14 +126,14 @@ class Store {
     }
   }
 
-  #ask(request) {
+  #ask(text) {
     try {
-      return this.#program.call(request);
+      return this.#program.call(text);
     } catch (error) {
       // Such as no memory left. What was saved is safe, and the next request starts anew.
       this.#program = undefined;
       this.#stop();
-      return { error: { kind: "mistake", message: `something is wrong in Wax itself; please report it: ${error}` } };
+      return { error: { kind: "internal", message: `something is wrong in Wax itself; please report it: ${error}` } };
     } finally {
       // Often the next request comes right after this one, and that should not have to wait.
       this.#later(PAUSE);
@@ -128,14 +148,18 @@ class Store {
       () =>
         this.#next(async () => {
           if (this.#isClosed || !this.#program) return;
-          const reply = this.#ask({ do: "settle", patience: MOMENT });
-          await this.#disk?.refill();
+          const reply = this.#ask(settle(MOMENT));
+          await this.#refill();
           // If a request is waiting, it goes first.
           this.#later(reply.ok?.settled === false ? 0 : OFTEN);
         }),
       time,
     );
   }
+}
+
+function settle(patience) {
+  return JSON.stringify({ do: "settle", patience: Math.floor(patience) });
 }
 
 /** The folder in the browser where the files of a store are. */
@@ -176,7 +200,13 @@ async function open(name) {
   };
   const create = () => place.getFileHandle(`${++last}`, { create: true });
   const more = async (count) => all(await Promise.all(Array.from({ length: count }, create)));
-  return new Disk(await all(files), more);
+  const handles = await all(files);
+  try {
+    return new Disk(handles, more);
+  } catch (error) {
+    for (const handle of handles) handle.close();
+    throw error;
+  }
 }
 
 const me = crypto.randomUUID();
@@ -189,32 +219,43 @@ let isHere = false;
 let line;
 let lock;
 const leaving = new AbortController();
+/** Lets go of the store. */
 let left = () => {};
+/** Settled once this page has let go of the lock, and does not want it any more. */
+let released;
+/** Whether somebody sees the page, and whether it is on a phone or a tablet. */
+let isSeen;
+let isPhone;
 
-async function begin({ name, files }) {
-  const sources = () => load(files);
-  if (name === null) {
-    store = new Store(null, sources);
+async function begin(given) {
+  ({ isSeen, isPhone } = given);
+  const parts = new Parts(given.files);
+  if (given.name === null) {
+    store = new Store(null, parts);
     await store.open();
     isHere = true;
     return;
   }
   if (!navigator.locks) throw new Refusal("unsupported", "this browser has no locks, or the page is not secure");
-  lock = `wax:${name}`;
+  lock = `wax:${given.name}`;
   line = new BroadcastChannel(lock);
   line.addEventListener("message", ({ data }) => hear(data));
-  const take = () => host(name, sources);
+  const take = () => host(given.name, parts);
   // Either the store is here once this is over, or another page has it.
   const isFree = await new Promise((resolve, reject) => {
-    const first = navigator.locks.request(lock, { ifAvailable: true }, async (free) => {
+    released = navigator.locks.request(lock, { ifAvailable: true }, async (free) => {
       if (!free) return resolve(false);
       const over = await take();
       resolve(true);
       await over.promise;
     });
-    first.catch(reject);
+    released.catch(reject);
   });
-  if (!isFree) queue(take);
+  released = released.then(() => queue(take));
+  if (isFree) return;
+  want();
+  // To have it at hand. If it cannot be loaded now, it is tried again when it is needed.
+  parts.code().catch(() => {});
 }
 
 /** Waits until the page that has the store is gone, and takes over. */
@@ -234,11 +275,15 @@ async function queue(take) {
 }
 
 /** Opens the store here. The lock is to be kept until what this gives back is over. */
-async function host(name, sources) {
-  store = new Store(name, sources);
+async function host(name, parts) {
+  store = new Store(name, parts);
   await store.open();
+  if (leaving.signal.aborted) {
+    await store.close();
+    return {};
+  }
   isHere = true;
-  line.postMessage({ here: me });
+  line.postMessage({ here: true });
   again();
   const promise = new Promise((resolve) => {
     left = resolve;
@@ -246,10 +291,30 @@ async function host(name, sources) {
   return { promise };
 }
 
+/**
+ * A phone stops pages that nobody sees, and then nobody else could get at the store. So the page that is
+ * seen asks for it, and gets it from one that is not.
+ */
+function want() {
+  if (isPhone && isSeen && !isHere) line?.postMessage({ wants: true });
+}
+
+function seen(value) {
+  isSeen = value;
+  if (isSeen) want();
+  else if (isHere) line?.postMessage({ unseen: true });
+}
+
+async function handOver() {
+  isHere = false;
+  await store.close();
+  left();
+}
+
 /** Asks for what is waiting once more, because whoever was asked is gone. */
 function again() {
   for (const [id, one] of waiting) {
-    if (!one.begun || HARMLESS.has(one.request.do)) {
+    if (!one.begun || HARMLESS.has(one.request.what)) {
       one.begun = false;
       send(id, one);
     } else {
@@ -275,6 +340,7 @@ function send(id, one) {
     return;
   }
   const answer = (what) => (value) => {
+    if (value instanceof Closed) return;
     waiting.delete(id);
     what(value);
   };
@@ -284,8 +350,10 @@ function send(id, one) {
 /** What others have asked. They do so again when a page takes over, and it may have heard them already. */
 const heard = new Set();
 
-function hear({ here, from, to, id, request, begun, reply }) {
+function hear({ here, wants, unseen, from, to, id, request, begun, reply }) {
   if (here) again();
+  if (here || unseen) want();
+  if (wants && isHere && !isSeen) handOver();
   if (to === me && waiting.has(id)) {
     const one = waiting.get(id);
     if (begun) one.begun = true;
@@ -300,7 +368,8 @@ function hear({ here, from, to, id, request, begun, reply }) {
     const answer = (more) => line.postMessage({ to: from, id, ...more });
     store.call(request, () => answer({ begun: true })).then(
       (reply) => answer({ reply }),
-      (error) => answer({ reply: refusal(error) }),
+      // Whoever asked does so again when another page has the store.
+      (error) => error instanceof Closed || answer({ reply: refusal(error) }),
     );
   }
 }
@@ -311,21 +380,54 @@ async function end() {
   await store?.close();
   line?.close();
   left();
+  await released;
 }
 
-async function load({ wasm, relaxed, model }) {
-  const get = async (url) => {
-    const reply = await fetch(url);
-    if (!reply.ok) throw new Refusal("io", `${url} cannot be loaded: ${reply.status}`);
-    return reply;
-  };
-  const code = async () => {
+/** What Wax is made of: the program and the model. */
+class Parts {
+  #urls;
+  #code;
+
+  constructor(urls) {
+    this.#urls = urls;
+  }
+
+  /**
+   * The compiled program. It is kept, because by the time that this page takes over, there may be no
+   * network, or a newer version that does not fit the rest of the page.
+   */
+  code() {
+    this.#code ??= this.#compile().catch((error) => {
+      this.#code = undefined;
+      throw error;
+    });
+    return this.#code;
+  }
+
+  async #compile() {
+    const { wasm, relaxed } = this.#urls;
     const reply = await get(WebAssembly.validate(RELAXED) ? relaxed : wasm);
     return WebAssembly.compile(await reply.arrayBuffer());
-  };
-  // By far the largest part, so this is what the page can show.
-  const file = async () => {
-    const reply = await get(model);
+  }
+
+  /** The bytes of the model. It is large, so the browser keeps it for all pages of this origin. */
+  async model() {
+    const place = `https://wax.invalid/${MODEL}`;
+    // There is no such thing in some private windows.
+    const cache = await globalThis.caches?.open("wax").catch(() => undefined);
+    const kept = await cache?.match(place).catch(() => undefined);
+    if (kept) return kept.arrayBuffer();
+    const model = await this.#load();
+    const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", model));
+    if (Array.from(sum, (byte) => byte.toString(16).padStart(2, "0")).join("") !== MODEL) {
+      throw new Refusal("io", `${this.#urls.model} is not what this version of Wax needs. Load the page again`);
+    }
+    cache?.put(place, new Response(model)).catch(() => {});
+    return model;
+  }
+
+  async #load() {
+    const reply = await get(this.#urls.model);
     const size = reply.headers.has("content-encoding") ? 0 : Number(reply.headers.get("content-length"));
     const parts = [];
     let loaded = 0;
@@ -341,9 +443,13 @@ async function load({ wasm, relaxed, model }) {
     const [one, two] = new Uint8Array(await all.slice(0, 2).arrayBuffer());
     if (one !== 0x1f || two !== 0x8b) return all.arrayBuffer();
     return new Response(all.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-  };
-  const [program, bytes] = await Promise.all([code(), file()]);
-  return { code: program, model: bytes };
+  }
+}
+
+async function get(url) {
+  const reply = await fetch(url);
+  if (!reply.ok) throw new Refusal("io", `${url} cannot be loaded: ${reply.status}`);
+  return reply;
 }
 
 /** A program with one of the instructions that some browsers do not have: (i8x16.relaxed_swizzle ...) */
@@ -357,7 +463,7 @@ function refusal(error) {
   return { error: { kind, message: error.message ?? `${error}` } };
 }
 
-const tasks = { begin, end, ask };
+const tasks = { begin, end, ask, seen };
 
 addEventListener("message", async ({ data: { id, task, value } }) => {
   let reply;

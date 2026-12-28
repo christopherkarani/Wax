@@ -114,7 +114,7 @@ impl Wax {
                     nap();
                     continue;
                 }
-                Err(Error::Paused) if Instant::now() >= end => return Ok(before),
+                Err(Error::Paused) if Instant::now() >= end => return before.map_or(Ok(None), counted),
                 Err(Error::Folder(..)) if !hurry && patience.is_worth_it(self)? => continue,
                 Ok(Some(done)) => done,
                 other => return other,

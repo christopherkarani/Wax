@@ -36,7 +36,9 @@ export class System {
   /** What to give to the program. Its `memory` has to be set once it is there. */
   imports() {
     const names = Object.getOwnPropertyNames(System.prototype).filter((name) => /^[a-z]+_/.test(name));
-    const wasi = names.map((name) => [name, (...given) => this.#answer(() => this[name](...given))]);
+    // None of the numbers is below zero, but JavaScript is given those above 2 GB as if they were.
+    const plain = (given) => given.map((one) => (typeof one === "number" ? one >>> 0 : one));
+    const wasi = names.map((name) => [name, (...given) => this.#answer(() => this[name](...plain(given)))]);
     // How far the clocks here are ahead of UTC, in seconds.
     const ahead = (at) => Math.round(-new Date(at * 1000).getTimezoneOffset() * 60) || 0;
     return { wasi_snapshot_preview1: Object.fromEntries(wasi), wax: { ahead } };

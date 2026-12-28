@@ -33,11 +33,11 @@ export class Program {
   }
 
   /**
-   * Gives back the reply, as an object. If this throws, the program is broken and has to be started
-   * again.
+   * Takes a request as JSON, and gives back the reply as an object. If this throws, the program is broken
+   * and has to be started again.
    */
   call(request) {
-    this.#ask(JSON.stringify(request));
+    this.#ask(request);
     return this.#read(this.#do.wax_call());
   }
 

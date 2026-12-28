@@ -10,6 +10,15 @@ export class WaxError extends Error {
   }
 }
 
+/** A request as JSON. */
+export function json(request) {
+  try {
+    return JSON.stringify(request);
+  } catch (error) {
+    throw new WaxError("invalid", `this has something that cannot be saved: ${error.message}`);
+  }
+}
+
 /** What can be asked of a store, wherever it is. */
 export class Calls {
   #send;

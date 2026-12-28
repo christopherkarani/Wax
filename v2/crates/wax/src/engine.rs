@@ -207,6 +207,13 @@ impl Wax {
     /// Waits until the model has read everything that was saved so far and the index is tidy, or
     /// until the time is up. Returns whether it got there.
     pub fn settle(&self, most: Duration) -> Result<bool> {
+        let done = self.settle_some(most);
+        if ALONE {
+            self.shared.state().trouble = done.as_ref().err().map(Error::to_string);
+        }
+        done
+    }
+    fn settle_some(&self, most: Duration) -> Result<bool> {
         let end = Instant::now() + most;
         let late = || Instant::now() > end;
         if ALONE {

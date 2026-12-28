@@ -19,8 +19,8 @@ conversations and is not shared with other devices.
 ## Good to know
 
 - The page loads 1.8 MB of program (packed) and 34 MB of model, once. `Wax.open` takes a `progress`
-  function to show it. After that the browser has them.
-- It works in Chrome and Edge 102, Firefox 111 and Safari 16.4, or later ones. The page has to come from
+  function to show it. After that the browser has the model, and an open page needs no network any more.
+- It needs Chrome or Edge 108, Firefox 113 or Safari 16.4, or a later one. The page has to come from
   `https` or from `localhost`.
 - Everything runs in a worker, so the page stays quick. The model reads new texts when nothing else is
   asked. On an ordinary computer a question takes about 20 ms, and a new text about 20 ms for every ten
@@ -29,6 +29,8 @@ conversations and is not shared with other devices.
 - Several tabs can have the same store open. One of them has the files, and the others ask it. If it is
   closed in the middle of something that changes the store, the promise of whoever asked for that can
   fail with the kind `ended`, because nobody can say whether it was done.
+- Phones stop tabs that nobody sees. So there the store moves to the tab that is seen. If a tab is stopped
+  before it could let go of the store, the others wait until it goes on or is closed.
 - A store belongs to the origin of the page. A browser may delete it when the disk is full, and Safari
   does when nobody has used the page for seven days. Ask for
   [`navigator.storage.persist()`](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist)
