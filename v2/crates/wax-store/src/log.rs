@@ -2,16 +2,17 @@
 
 use crate::{Error, Result, Store};
 use rusqlite::{
-    Connection, OptionalExtension, Row, Transaction,
+    Connection, ErrorCode, OptionalExtension, Row, Transaction,
     TransactionBehavior::Immediate,
     params,
     types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef},
 };
 use std::{
+    cmp::Reverse,
     fmt,
     path::Path,
     str::FromStr,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
@@ -31,7 +32,7 @@ CREATE TABLE log (
   shelf   INTEGER NOT NULL REFERENCES shelf,
   at      INTEGER NOT NULL,         -- when it was said, in milliseconds since 1970
   saved   INTEGER NOT NULL,         -- when it was saved
-  key     TEXT UNIQUE,              -- the caller's own name for it, so that nothing is saved twice
+  key     TEXT,                     -- the caller's own name for it, so that nothing is saved twice
   meta    TEXT,                     -- the caller's own notes, as JSON
   text    TEXT,                     -- gone once forgotten
   ended   INTEGER                   -- the seq of what replaced it or had it forgotten
@@ -41,9 +42,15 @@ CREATE INDEX log_ended ON log (ended) WHERE ended IS NOT NULL;
 CREATE INDEX log_shelf ON log (shelf, seq);
 CREATE INDEX log_at ON log (at);
 CREATE INDEX log_target ON log (target) WHERE target IS NOT NULL;
+-- Not unique, because two copies of a store may each have saved it before they are merged.
+CREATE INDEX log_key ON log (key) WHERE key IS NOT NULL;
 
--- The copies of this store that things were saved in. The first is this one.
-CREATE TABLE origin (origin INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE);
+-- The copies of this store that things were saved in.
+CREATE TABLE origin (
+  origin INTEGER PRIMARY KEY,
+  id     BLOB NOT NULL UNIQUE,
+  file   TEXT                       -- tells this copy's own file from a copy of it
+);
 
 -- Where things belong: a space, such as a project; a thread, such as one conversation; and who.
 CREATE TABLE shelf (
@@ -51,8 +58,16 @@ CREATE TABLE shelf (
   space  TEXT NOT NULL,
   thread TEXT NOT NULL,
   who    INTEGER NOT NULL,          -- 0 the user, 1 an agent, 2 a tool, 3 a document
+  ever    INTEGER NOT NULL DEFAULT 0, -- how many entries were saved on it
+  current INTEGER NOT NULL DEFAULT 0, -- and how many can still be found
   UNIQUE (space, thread, who)
 );
+CREATE TRIGGER entry_saved AFTER INSERT ON log WHEN new.kind < 2 BEGIN
+  UPDATE shelf SET ever = ever + 1, current = current + (new.ended IS NULL) WHERE shelf = new.shelf;
+END;
+CREATE TRIGGER entry_ended AFTER UPDATE OF ended ON log WHEN old.ended IS NULL AND new.ended IS NOT NULL BEGIN
+  UPDATE shelf SET current = current - 1 WHERE shelf = new.shelf;
+END;
 
 -- Everything below is made from the log and can be made again.
 
@@ -74,7 +89,8 @@ CREATE TABLE segment (
   first INTEGER NOT NULL,           -- the entries it covers; no two segments overlap
   last  INTEGER NOT NULL
 );
--- Forgotten, but perhaps still in a segment. 0 stands for SQLite's own journal.
+-- Forgotten, but perhaps still in a segment. A number below 0 means that something forgotten may
+-- still be in SQLite's own journal or in a file that is no longer in use.
 CREATE TABLE purge (seq INTEGER PRIMARY KEY);
 -- What made the codes in pending and in the segments.
 CREATE TABLE made (version INTEGER NOT NULL, model INTEGER NOT NULL);
@@ -226,6 +242,16 @@ pub struct Page<'a> {
     pub most: usize,
 }
 
+/// Where to look. An empty list, or `None`, does not limit anything.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shelves {
+    pub spaces: Vec<String>,
+    pub who: Vec<Who>,
+    pub thread: Option<String>,
+    /// A conversation to leave out, such as the present one, which the agent has in front of it.
+    pub not_thread: Option<String>,
+}
+
 const ENTRY: &str = "SELECT log.seq, id, text, who, space, thread, at, saved, key, meta, kind, target, ended
   FROM log JOIN shelf USING (shelf)";
 
@@ -250,26 +276,60 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// Makes the tables in a new file, or checks that an old one is ours.
-pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<()> {
-    let number = |c: &Connection, name: &str| c.pragma_query_value(None, name, |r| r.get::<_, i32>(0));
-    c.pragma_update(None, "journal_mode", "WAL")?;
-    // Another process may be making the same store at this moment, so look again under the lock.
-    let t = c.transaction_with_behavior(Immediate)?;
-    let (app, version) = (number(&t, "application_id")?, number(&t, "user_version")?);
-    let tables: i64 = t.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-    match (app, version) {
-        (0, 0) if tables == 0 => {
-            t.execute_batch(SCHEMA)?;
-            t.execute("INSERT INTO origin VALUES (1, ?)", [Id::new(now())])?;
-            t.pragma_update(None, "application_id", APPLICATION)?;
-            t.pragma_update(None, "user_version", VERSION)?;
+/// Makes the tables in a new file, or checks that an old one is ours. Returns the origin of what is
+/// saved from here.
+pub(crate) fn prepare(c: &mut Connection, folder: &Path) -> Result<i64> {
+    let ours = |c: &Connection| -> Result<bool> {
+        let number = |name: &str| c.pragma_query_value(None, name, |r| r.get::<_, i32>(0));
+        let tables: i64 = c.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+        match (number("application_id")?, number("user_version")?) {
+            (0, 0) if tables == 0 => Ok(false),
+            (APPLICATION, VERSION) => Ok(true),
+            (APPLICATION, v) if v > VERSION => Err(Error::Newer),
+            _ => Err(Error::NotAStore(folder.into())),
         }
-        (APPLICATION, VERSION) => {}
-        (APPLICATION, v) if v > VERSION => return Err(Error::Newer),
-        _ => return Err(Error::NotAStore(folder.into())),
+    };
+    // Before anything is changed.
+    ours(c)?;
+    let end = Instant::now() + crate::PATIENCE;
+    while let Err(e) = c.pragma_update(None, "journal_mode", "WAL") {
+        // SQLite does not wait by itself here, when another process is making the same store.
+        if e.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) || Instant::now() > end {
+            return Err(e.into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    Ok(t.commit()?)
+    // Look again under the lock.
+    let t = c.transaction_with_behavior(Immediate)?;
+    if !ours(&t)? {
+        t.execute_batch(SCHEMA)?;
+        t.pragma_update(None, "application_id", APPLICATION)?;
+        t.pragma_update(None, "user_version", VERSION)?;
+    }
+    // Whoever copies a store and saves to both copies must not end up with two entries of one
+    // origin that have the same number.
+    let file = this_file(&folder.join("log.db"))?;
+    let known = t.query_row("SELECT origin FROM origin WHERE file = ?", [&file], |r| r.get(0)).optional()?;
+    let origin = match known {
+        Some(o) => o,
+        None => {
+            t.execute("INSERT INTO origin (id, file) VALUES (?, ?)", params![Id::new(now()), file])?;
+            t.last_insert_rowid()
+        }
+    };
+    t.commit()?;
+    Ok(origin)
+}
+
+/// Something that stays the same while a file is written or renamed, but differs for a copy.
+fn this_file(path: &Path) -> Result<String> {
+    let m = std::fs::metadata(path)?;
+    let made = m.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    let number = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let number = 0;
+    Ok(format!("{number}-{made}"))
 }
 
 struct Record<'a> {
@@ -282,13 +342,13 @@ struct Record<'a> {
     text: Option<&'a str>,
 }
 
-fn write(t: &Transaction, now: i64, r: Record) -> Result<(u64, Id)> {
+fn write(t: &Transaction, origin: i64, now: i64, r: Record) -> Result<(u64, Id)> {
     let id = Id::new(now);
     t.prepare_cached(
         "INSERT INTO log (id, origin, n, kind, target, shelf, at, saved, key, meta, text)
-         VALUES (?1, 1, (SELECT ifnull(max(n), 0) + 1 FROM log WHERE origin = 1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?1, ?2, (SELECT ifnull(max(n), 0) + 1 FROM log WHERE origin = ?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
-    .execute(params![id, r.kind, r.target, r.shelf, r.at, now, r.key, r.meta, r.text])?;
+    .execute(params![id, origin, r.kind, r.target, r.shelf, r.at, now, r.key, r.meta, r.text])?;
     let seq = t.last_insert_rowid() as u64;
     if r.text.is_some() {
         t.prepare_cached("INSERT INTO todo VALUES (?)")?.execute([seq])?;
@@ -325,7 +385,7 @@ impl Store {
         let mut ids = Vec::with_capacity(all.len());
         for n in all {
             if let Some(key) = &n.key {
-                let mut old = t.prepare_cached("SELECT id FROM log WHERE key = ?")?;
+                let mut old = t.prepare_cached("SELECT id FROM log WHERE key = ? ORDER BY seq LIMIT 1")?;
                 if let Some(id) = old.query_row([key], |r| r.get(0)).optional()? {
                     ids.push(id);
                     continue;
@@ -342,7 +402,7 @@ impl Store {
                 meta,
                 text: Some(&n.text),
             };
-            ids.push(write(&t, now, r)?.1);
+            ids.push(write(&t, self.origin, now, r)?.1);
         }
         t.commit()?;
         Ok(ids)
@@ -368,7 +428,7 @@ impl Store {
             meta: meta.as_deref(),
             text: Some(text),
         };
-        let (new, new_id) = write(&t, now, r)?;
+        let (new, new_id) = write(&t, self.origin, now, r)?;
         t.execute("UPDATE log SET ended = ? WHERE seq = ?", [new, seq])?;
         t.execute("DELETE FROM todo WHERE seq = ?", [seq])?;
         t.commit()?;
@@ -399,7 +459,7 @@ impl Store {
                         meta: None,
                         text: None,
                     };
-                    let (by, _) = write(&t, now, r)?;
+                    let (by, _) = write(&t, self.origin, now, r)?;
                     t.prepare_cached("UPDATE log SET text = NULL, meta = NULL, ended = ? WHERE seq = ?")?
                         .execute([by, seq])?;
                     for clear in ["DELETE FROM todo WHERE seq = ?", "DELETE FROM pending WHERE seq = ?"] {
@@ -415,12 +475,14 @@ impl Store {
                     return Err(Error::NotFound(id));
                 }
             }
+            // A mark of its own, so that cleaning up after another forget does not remove it.
             if !erased.is_empty() {
-                t.execute("INSERT OR IGNORE INTO purge VALUES (0)", [])?;
+                t.execute("INSERT INTO purge SELECT -max(seq) FROM log", [])?;
             }
             t.commit()?;
         }
-        let complete = self.purge()?;
+        // The text is gone from the log. If cleaning up fails, it is tried again later.
+        let complete = self.purge().unwrap_or(false);
         Ok(Forgotten { ids: erased, complete })
     }
 
@@ -455,21 +517,62 @@ impl Store {
     /// The newest entries first.
     pub fn list(&self, p: Page) -> Result<Vec<Entry>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached(&format!(
-            "{ENTRY} WHERE kind < 2 AND log.seq < ?1 AND (?2 OR ended IS NULL) AND (?3 IS NULL OR space = ?3)
-             ORDER BY log.seq DESC LIMIT ?4"
-        ))?;
         let before = p.before.map_or(i64::MAX, |b| b.min(i64::MAX as u64) as i64);
-        let rows = q.query_map(params![before, p.ended, p.space, p.most as i64], entry)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let most = i64::try_from(p.most).unwrap_or(i64::MAX);
+        let get = |limit: &str, value: &dyn ToSql| -> Result<Vec<Entry>> {
+            let mut q = r.db.prepare_cached(&format!(
+                "{ENTRY} WHERE kind < 2 AND log.seq < ?1 AND (?2 OR ended IS NULL) AND {limit}
+                 ORDER BY log.seq DESC LIMIT ?3"
+            ))?;
+            Ok(q.query_map(params![before, p.ended, most, value], entry)?.collect::<rusqlite::Result<_>>()?)
+        };
+        let Some(space) = p.space else { return get("?4 IS NULL", &None::<i64>) };
+        let mut q = r.db.prepare_cached("SELECT shelf FROM shelf WHERE space = ?")?;
+        let shelves = q.query_map([space], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        if shelves.len() > 64 {
+            // A space with many conversations is likely to be found all along the log.
+            return get("space = ?4", &space);
+        }
+        let mut all = Vec::new();
+        for s in shelves {
+            all.extend(get("log.shelf = ?4", &s)?);
+        }
+        all.sort_unstable_by_key(|e| Reverse(e.seq));
+        all.truncate(p.most);
+        Ok(all)
+    }
+
+    /// The shelves that fit, one bit each, as a search wants them. `None` means all.
+    pub fn shelves(&self, want: &Shelves) -> Result<Option<Vec<u64>>> {
+        if *want == Shelves::default() {
+            return Ok(None);
+        }
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT shelf, space, thread, who FROM shelf")?;
+        let mut rows = q.query([])?;
+        let mut bits = Vec::new();
+        while let Some(r) = rows.next()? {
+            let shelf: usize = r.get(0)?;
+            let (space, thread): (String, String) = (r.get(1)?, r.get(2)?);
+            if (want.spaces.is_empty() || want.spaces.contains(&space))
+                && (want.who.is_empty() || want.who.contains(&Who::from_number(r.get(3)?)))
+                && want.thread.as_deref().is_none_or(|t| t == thread)
+                && want.not_thread.as_deref().is_none_or(|t| t != thread)
+            {
+                if bits.len() <= shelf / 64 {
+                    bits.resize(shelf / 64 + 1, 0);
+                }
+                bits[shelf / 64] |= 1 << (shelf % 64);
+            }
+        }
+        Ok(Some(bits))
     }
 
     /// The spaces in use and how many memories each holds, the largest first.
     pub fn spaces(&self) -> Result<Vec<(String, u64)>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached(
-            "SELECT space, count(*) FROM log JOIN shelf USING (shelf) WHERE ended IS NULL AND kind < 2
-             GROUP BY space ORDER BY 2 DESC, 1",
+            "SELECT space, sum(current) FROM shelf GROUP BY space HAVING sum(current) > 0 ORDER BY 2 DESC, 1",
         )?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -478,9 +581,9 @@ impl Store {
     pub fn stats(&self) -> Result<Stats> {
         let r = self.reader();
         let s = r.db.query_row(
-            "SELECT (SELECT count(*) FROM log WHERE kind < 2 AND ended IS NULL),
-                    (SELECT count(*) FROM log WHERE kind < 2),
-                    (SELECT count(DISTINCT space) FROM shelf),
+            "SELECT (SELECT ifnull(sum(current), 0) FROM shelf),
+                    (SELECT ifnull(sum(ever), 0) FROM shelf),
+                    (SELECT count(DISTINCT space) FROM shelf WHERE current > 0),
                     (SELECT count(*) FROM todo),
                     (SELECT count(*) FROM segment)",
             [],

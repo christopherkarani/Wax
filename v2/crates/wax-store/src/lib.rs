@@ -15,7 +15,7 @@ mod segments;
 mod tests;
 mod view;
 
-pub use log::{Entry, Forgotten, Id, New, Page, Stats, Who};
+pub use log::{Entry, Forgotten, Id, New, Page, Shelves, Stats, Who};
 pub use segments::{Ready, Todo};
 pub use view::View;
 
@@ -39,6 +39,8 @@ pub enum Error {
     Changed,
     /// No such memory, or it has already been replaced or forgotten.
     NotFound(Id),
+    /// The model file cannot be used, and why.
+    Model(String),
     /// What was asked for makes no sense, and why.
     Invalid(&'static str),
 }
@@ -53,6 +55,7 @@ impl fmt::Display for Error {
             Self::NotFound(id) => {
                 write!(f, "there is no memory {id}, or it was already replaced or forgotten")
             }
+            Self::Model(why) => write!(f, "{why}"),
             Self::Invalid(why) => write!(f, "{why}"),
         }
     }
@@ -84,37 +87,50 @@ pub struct Codes {
 pub struct Store {
     folder: PathBuf,
     codes: Codes,
+    /// Which origin the entries saved here have.
+    origin: i64,
     writer: Mutex<Connection>,
     reader: Mutex<view::Reader>,
-    /// For upkeep of the index, which takes longer. One thread does it at a time.
-    keeper: Mutex<Connection>,
+    keeper: Mutex<segments::Keeper>,
 }
 
 impl Store {
-    /// Opens the store in `folder`, or makes one if there is none.
+    /// Opens the store in `folder`, or makes one if there is none. The folder must be a store, be
+    /// empty or not exist.
     pub fn open(folder: &Path, codes: Codes) -> Result<Self> {
-        if folder.exists() && !folder.is_dir() {
-            return Err(Error::NotAStore(folder.into()));
-        }
-        std::fs::create_dir_all(folder.join("index"))?;
+        let not_a_store = || Error::NotAStore(folder.into());
         let file = folder.join("log.db");
-        let prepared = connect(&file).and_then(|mut c| log::prepare(&mut c, folder).map(|()| c));
-        let writer = prepared.map_err(|e| match e {
-            Error::Sqlite(e) if e.sqlite_error_code() == Some(NotADatabase) => {
-                Error::NotAStore(folder.into())
+        if !file.exists() {
+            if folder.exists() && !folder.is_dir() {
+                return Err(not_a_store());
             }
+            std::fs::create_dir_all(folder)?;
+            for f in std::fs::read_dir(folder)? {
+                let name = f?.file_name();
+                // Another process may have begun to make the store just now.
+                if !name.as_encoded_bytes().starts_with(b".") && !file.exists() {
+                    return Err(not_a_store());
+                }
+            }
+        }
+        let prepared = connect(&file).and_then(|mut c| {
+            let origin = log::prepare(&mut c, folder)?;
+            Ok((c, origin))
+        });
+        let (writer, origin) = prepared.map_err(|e| match e {
+            Error::Sqlite(e) if e.sqlite_error_code() == Some(NotADatabase) => not_a_store(),
             e => e,
         })?;
-        let reader = view::Reader::new(connect(&file)?);
+        std::fs::create_dir_all(folder.join("index"))?;
         let store = Self {
             folder: folder.into(),
             codes,
+            origin,
             writer: Mutex::new(writer),
-            reader: Mutex::new(reader),
-            keeper: Mutex::new(connect(&file)?),
+            reader: Mutex::new(view::Reader::new(connect(&file)?)),
+            keeper: Mutex::new(segments::Keeper::new(connect(&file)?, folder)?),
         };
         store.adopt()?;
-        store.sweep()?;
         Ok(store)
     }
 
@@ -126,7 +142,7 @@ impl Store {
     fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn keeper(&self) -> MutexGuard<'_, Connection> {
+    fn keeper(&self) -> MutexGuard<'_, segments::Keeper> {
         self.keeper.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn reader(&self) -> MutexGuard<'_, view::Reader> {
@@ -141,9 +157,10 @@ fn connect(file: &Path) -> Result<Connection> {
     let c = Connection::open(file)?;
     // Another process may be writing. Writes are short, so waiting is nearly always enough.
     c.busy_timeout(PATIENCE)?;
-    // A save is on disk before it is confirmed.
+    // A save is on disk before it is confirmed. On Apple's systems that takes one more setting,
+    // because there an ordinary sync leaves it in the drive's own memory.
     c.pragma_update(None, "synchronous", "FULL")?;
-    c.pragma_update(None, "checkpoint_fullfsync", true)?;
+    c.pragma_update(None, "fullfsync", true)?;
     // Text that is forgotten is overwritten, not just marked as free.
     c.pragma_update(None, "secure_delete", true)?;
     c.pragma_update(None, "foreign_keys", true)?;

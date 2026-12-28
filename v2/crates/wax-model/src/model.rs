@@ -13,7 +13,7 @@ pub enum Role {
 
 /// Has to change whenever this code would make other codes from the same model file: when text is
 /// split, centred or turned differently.
-const READING: u64 = 1;
+pub const READING: u32 = 1;
 
 /// The most word pieces that fit beside the marks the model needs around them.
 pub const MAX_PIECES: usize = MAX_LEN - LEAD - 1;
@@ -74,7 +74,7 @@ impl Model {
             lean_whole: f.array::<f32>("lean.whole", DIM)?.to_vec(),
             turn: Turn::new(),
             // Mixed, so that a new way of reading counts as a new model.
-            id: (f.id() ^ READING).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            id: (f.id() ^ READING as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
             tokenizer,
         })
     }

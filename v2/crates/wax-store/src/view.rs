@@ -2,7 +2,7 @@
 
 use crate::{
     Error, Result, Store,
-    segments::{ROW, Row},
+    segments::{Broken, ROW, Row},
 };
 use rusqlite::{Connection, Transaction};
 use std::{
@@ -94,18 +94,17 @@ pub(crate) fn open_segment(path: &Path) -> Result<std::result::Result<Segment, D
 impl Store {
     /// The index as it is now, with everything the model has read, by any process.
     pub fn view(&self) -> Result<Arc<View>> {
-        // A segment that cannot be opened is taken out, and its entries are read again.
+        // What cannot be used is taken out, and its entries are read again.
         for _ in 0..100 {
             match self.look()? {
                 Ok(view) => return Ok(view),
-                Err(damaged) => self.rebuild(&damaged)?,
+                Err(broken) => self.rebuild(&broken)?,
             }
         }
         Err(Error::Invalid("the index files cannot be read, even new ones"))
     }
 
-    /// `Err` holds the name of a segment that cannot be used.
-    fn look(&self) -> Result<std::result::Result<Arc<View>, String>> {
+    fn look(&self) -> Result<std::result::Result<Arc<View>, Broken>> {
         let mut r = self.reader();
         let version = r.db.pragma_query_value(None, "data_version", |x| x.get(0))?;
         if r.known.version == Some(version) {
@@ -116,8 +115,8 @@ impl Store {
         // One transaction, so that everything is from the same moment.
         let t = r.db.transaction()?;
         self.same_codes(&t)?;
-        if let Err(damaged) = self.learn(&mut known, &t)? {
-            return Ok(Err(damaged));
+        if let Err(broken) = self.learn(&mut known, &t)? {
+            return Ok(Err(broken));
         }
         t.commit()?;
         known.version = Some(version);
@@ -126,7 +125,7 @@ impl Store {
         Ok(Ok(view))
     }
 
-    fn learn(&self, k: &mut Known, t: &Transaction) -> Result<std::result::Result<(), String>> {
+    fn learn(&self, k: &mut Known, t: &Transaction) -> Result<std::result::Result<(), Broken>> {
         let mut news = Vec::new();
         let mut q = t.prepare_cached("SELECT ended, seq FROM log WHERE ended > ? ORDER BY ended")?;
         let mut rows = q.query([k.ended_to])?;
@@ -142,6 +141,9 @@ impl Store {
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
             let (file, first, last): (String, u64, u64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            if segments.last().is_some_and(|s| s.last >= first) {
+                return Ok(Err(Broken::Segment(file)));
+            }
             let (mut loaded, gone): (Arc<Loaded>, Vec<u64>) =
                 match k.view.segments.iter().find(|s| s.file == file) {
                     Some(s) => {
@@ -154,7 +156,7 @@ impl Store {
                             let l = Loaded { file, first, last, segment, gone: Gone::default() };
                             (Arc::new(l), k.ended.range(first..=last).copied().collect())
                         }
-                        _ => return Ok(Err(file)),
+                        _ => return Ok(Err(Broken::Segment(file))),
                     },
                 };
             if !gone.is_empty() {
@@ -170,7 +172,10 @@ impl Store {
         let mut rows = q.query([k.rows_to])?;
         while let Some(row) = rows.next()? {
             k.rows_to = row.get(0)?;
-            let row = Row::read(row)?;
+            let row = match Row::read(row)? {
+                Ok(row) => row,
+                Err(broken) => return Ok(Err(broken)),
+            };
             k.rows.insert((row.seq, k.rows_to), row);
         }
         // Rows known from before may have gone into a segment, and even come out of it again as new

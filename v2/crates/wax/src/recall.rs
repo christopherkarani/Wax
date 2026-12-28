@@ -1,0 +1,158 @@
+//! Asking the store something.
+
+use crate::Wax;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
+use wax_core::index::{Asked, Filter, Limits, search};
+use wax_store::{Entry, Result, Shelves};
+
+/// A question, and where to look for what it is about.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub question: String,
+    pub shelves: Shelves,
+    /// The earliest time, and the first time that is too late, in milliseconds since 1970.
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    /// The most memories to give back.
+    pub limit: usize,
+    /// How long to wait for the model to read what was only just saved.
+    pub patience: Duration,
+    /// Say why each memory was found.
+    pub explain: bool,
+}
+impl Ask {
+    pub fn new(question: impl Into<String>) -> Self {
+        Self {
+            question: question.into(),
+            shelves: Shelves::default(),
+            since: None,
+            until: None,
+            limit: 10,
+            patience: Duration::from_secs(2),
+            explain: false,
+        }
+    }
+}
+
+/// One memory that fits.
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub entry: Entry,
+    /// 1 would be every word of the question found with exactly its meaning.
+    pub score: f32,
+    /// The part of the text that fits best, in bytes. The whole text, unless it is long.
+    pub passage: Range<usize>,
+    /// Empty unless the question asked to explain.
+    pub why: Vec<Why>,
+}
+impl Hit {
+    /// The part of the text that fits best.
+    pub fn text(&self) -> &str {
+        self.entry.text.as_deref().and_then(|t| t.get(self.passage.clone())).unwrap_or("")
+    }
+}
+
+/// How one word piece of the question was matched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Why {
+    /// Where the piece is in the question, in bytes.
+    pub asked: Range<usize>,
+    /// Where the piece closest to it is in the text, in bytes.
+    pub found: Range<usize>,
+    /// How close the two are, up to 1.
+    pub similarity: f32,
+    /// How much of the score hangs on this piece. All of them add up to 1.
+    pub share: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Answer {
+    /// The best first.
+    pub hits: Vec<Hit>,
+    /// False if something that was saved just before could not be looked at in time.
+    pub complete: bool,
+    /// How many passages were searched.
+    pub passages: usize,
+    pub took: Took,
+}
+
+/// Where the time went.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Took {
+    /// Waiting for new memories to be read.
+    pub waiting: Duration,
+    /// Reading the question.
+    pub reading: Duration,
+    pub searching: Duration,
+    /// Getting the texts.
+    pub fetching: Duration,
+}
+
+impl Wax {
+    /// Finds the memories that fit a question.
+    pub fn recall(&self, ask: &Ask) -> Result<Answer> {
+        let s = &self.shared;
+        let mut took = Took::default();
+        let mut clock = Instant::now();
+        let mut lap = || {
+            let now = Instant::now();
+            now - std::mem::replace(&mut clock, now)
+        };
+        // Very long texts come later. Waiting for them would take minutes.
+        let complete = s.catch_up(1 << 16, Instant::now() + ask.patience)?;
+        took.waiting = lap();
+        let (pieces, question) = s.reader.question(&ask.question);
+        took.reading = lap();
+
+        let view = s.store.view()?;
+        let parts = view.parts();
+        let shelves = s.store.shelves(&ask.shelves)?;
+        let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
+        let limits = Limits { threads: s.threads, ..Limits::default() };
+        let asked = Asked::new(&parts, &question);
+        let mut found = asked.as_ref().map_or(Vec::new(), |a| search(&parts, a, &filter, limits));
+        took.searching = lap();
+
+        // A little more than asked for, in case some are forgotten at this very moment.
+        found.truncate(ask.limit.saturating_add(8));
+        let entries = s.store.entries(&found.iter().map(|f| f.entry).collect::<Vec<_>>())?;
+        let mut entries = entries.into_iter().filter(|e| e.current).peekable();
+        let mut hits = Vec::new();
+        for f in found {
+            let Some(entry) = entries.next_if(|e| e.seq == f.entry) else { continue };
+            if hits.len() == ask.limit {
+                break;
+            }
+            let segment = parts[f.part as usize].segment;
+            let p = segment.passage(f.passage as usize);
+            let long = entry.text.as_ref().map_or(0, |t| t.len());
+            let alone = segment.find(f.entry).len() == 1;
+            let passage = if alone { 0..long } else { p.start as usize..p.end as usize };
+            let why = match &asked {
+                Some(a) if ask.explain => {
+                    let text = entry.text.as_deref().unwrap_or("");
+                    // Cutting is quick, and gives back where each piece was.
+                    let there = s.reader.passages(text).into_iter().find(|c| c[0].start == p.start);
+                    let found = a.explain(segment, f.passage as usize);
+                    let one = |(q, m): (&wax_model::Piece, wax_core::index::Match)| {
+                        let t = there.as_ref()?.get(m.piece)?;
+                        Some(Why {
+                            asked: q.start as usize..q.end as usize,
+                            found: t.start as usize..t.end as usize,
+                            similarity: m.similarity,
+                            share: m.share,
+                        })
+                    };
+                    pieces.iter().zip(found).filter_map(one).collect()
+                }
+                _ => Vec::new(),
+            };
+            hits.push(Hit { entry, score: f.score, passage, why });
+        }
+        took.fetching = lap();
+        Ok(Answer { hits, complete, passages: view.passages(), took })
+    }
+}

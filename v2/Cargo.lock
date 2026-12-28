@@ -316,8 +316,10 @@ name = "wax"
 version = "2.0.0-alpha.1"
 dependencies = [
  "serde_json",
+ "tempfile",
  "wax-core",
  "wax-model",
+ "wax-store",
 ]
 
 [[package]]

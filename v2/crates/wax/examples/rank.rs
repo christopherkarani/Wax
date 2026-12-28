@@ -12,13 +12,14 @@ use std::{
     sync::{Arc, atomic::*},
     time::Instant,
 };
-use wax::reader::{Reader, Ready};
+use wax::reader::Reader;
 use wax_core::{
     index::{Asked, Filter, Gone, Limits, Part, search},
     passage::Cut,
     segment::{Aligned, Passage, Segment},
 };
 use wax_model::{Meaning, Model};
+use wax_store::Ready;
 
 fn each<T: Send + Default + Clone>(n: usize, f: impl Fn(usize, &mut Meaning) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
@@ -67,7 +68,7 @@ fn main() {
     let spent = t0.elapsed().as_secs_f64();
     eprintln!("{} texts, {pieces} word pieces, {:.0} a second", texts.len(), pieces as f64 / spent);
 
-    let lines = each(jobs.len(), |i, m| {
+    let lines = each(jobs.len(), |i, _| {
         let docs = jobs[i]["docs"].as_array().unwrap();
         let passages: Vec<Passage> = docs
             .iter()
@@ -75,8 +76,8 @@ fn main() {
             .flat_map(|(entry, d)| ready[known[d["text"].as_str().unwrap()]].iter().map(move |r| (entry, r)))
             .map(|(entry, r)| Passage {
                 entry: entry as u64,
-                start: r.span.start,
-                end: r.span.end,
+                start: r.start,
+                end: r.end,
                 shelf: 0,
                 at: 0,
                 vector: r.vector,
@@ -84,14 +85,14 @@ fn main() {
                 codes: &r.codes,
             })
             .collect();
-        let data = Segment::build(&passages, reader.model().tokenizer.len(), reader.model().id());
+        let data = Segment::build(&passages, reader.codes().vocabulary, reader.codes().model);
         let segment = Segment::open(Arc::new(Aligned::new(&data))).unwrap();
         let parts = [Part { segment: &segment, gone: &Gone::default() }];
         let one = [json!({"qid": jobs[i]["qid"], "query": jobs[i]["query"]})];
         let questions = jobs[i]["queries"].as_array().map_or(&one[..], |q| q);
         let mut out = String::new();
         for q in questions {
-            let asked = reader.question(q["query"].as_str().unwrap(), m);
+            let asked = reader.question(q["query"].as_str().unwrap()).1;
             let asked = Asked::new(&parts, &asked);
             let found = asked.map(|a| search(&parts, &a, &Filter::default(), Limits::default()));
             let ranked: Vec<&Value> = found.iter().flatten().map(|f| &docs[f.entry as usize]["id"]).collect();

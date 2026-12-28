@@ -1,21 +1,24 @@
 //! Keeping the index in step with the log.
 //!
 //! What was saved waits in `todo` until the model has read it, then in `pending` until there is
-//! enough for a segment. Small segments are merged into larger ones. Every step is one transaction
-//! that starts by checking that nothing it was based on has changed, so any number of processes can
-//! do this at once, and a process may be killed at any point.
+//! enough for a segment. Small segments are merged into larger ones. One process at a time does
+//! this, but others save, correct, forget and read meanwhile, and any process may be killed at any
+//! point. So a new segment file is entered in one transaction, which first checks that nothing it
+//! was based on has changed, and files that are not entered are removed.
 
 use crate::{
     Error, Result, Store,
     view::{Loaded, open_segment},
 };
-use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, TransactionBehavior::Immediate, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, ToSql, Transaction, TransactionBehavior::Immediate, params,
+};
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::Write,
     path::Path,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant},
 };
 use wax_core::{
     code::Code,
@@ -24,9 +27,11 @@ use wax_core::{
 
 /// How many passages wait before they are put in a segment.
 const SMALL: usize = if cfg!(test) { 16 } else { 1 << 10 };
-/// Segments of at least this many passages are not merged further. Forgetting something has to
-/// write its segment again, so this keeps that quick.
-const LARGE: usize = if cfg!(test) { 256 } else { 1 << 16 };
+/// Segments of at least this many passages are not merged further, so none is more than twice as
+/// large. Forgetting something has to write its segment again, so this keeps that quick.
+const LARGE: usize = if cfg!(test) { 256 } else { 1 << 14 };
+/// How long forgetting something may take to clean up before it is left for later.
+const PURGE: Duration = Duration::from_secs(10);
 /// How many segments of about one size there may be before they are merged.
 const STEP: usize = 8;
 
@@ -71,21 +76,42 @@ fn bytes_of(codes: &[Code]) -> Vec<u8> {
 pub(crate) const ROW: &str = "SELECT row, pending.seq, start, end, vector, pieces, codes, shelf, at
   FROM pending JOIN log USING (seq)";
 
+/// Part of the index that cannot be used and has to be made again.
+#[derive(Debug)]
+pub(crate) enum Broken {
+    Segment(String),
+    /// What is pending of an entry.
+    Entry(u64),
+}
+
+/// The connection for upkeep of the index, and the file that is locked meanwhile, so that only one
+/// process does it at a time. The system unlocks it when a process ends, however it ends.
+pub(crate) struct Keeper {
+    db: Connection,
+    lock: File,
+}
+impl Keeper {
+    pub fn new(db: Connection, folder: &Path) -> Result<Self> {
+        let lock = File::options().create(true).append(true).open(folder.join("lock"))?;
+        Ok(Self { db, lock })
+    }
+}
+
 impl Row {
-    pub fn read(r: &rusqlite::Row) -> Result<Self> {
-        let blob =
-            |i: usize| r.get_ref(i)?.as_blob().map_err(|_| Error::Invalid("the index holds something odd"));
+    pub fn read(r: &rusqlite::Row) -> Result<std::result::Result<Self, Broken>> {
+        let seq = r.get(1)?;
+        let (vector, pieces, codes): (Vec<u8>, Vec<u8>, Vec<u8>) = (r.get(4)?, r.get(5)?, r.get(6)?);
         let ready = Ready {
             start: r.get(2)?,
             end: r.get(3)?,
-            vector: codes_from(blob(4)?).first().copied().unwrap_or_default(),
-            pieces: blob(5)?.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
-            codes: codes_from(blob(6)?),
+            vector: codes_from(&vector).first().copied().unwrap_or_default(),
+            pieces: pieces.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
+            codes: codes_from(&codes),
         };
         if ready.pieces.len() != ready.codes.len() {
-            return Err(Error::Invalid("the index holds something odd"));
+            return Ok(Err(Broken::Entry(seq)));
         }
-        Ok(Self { seq: r.get(1)?, ready, shelf: r.get(7)?, at: r.get(8)? })
+        Ok(Ok(Self { seq, ready, shelf: r.get(7)?, at: r.get(8)? }))
     }
     pub fn passage(&self) -> Passage<'_> {
         Passage {
@@ -114,18 +140,27 @@ fn made(c: &Connection) -> Result<Option<(u32, u64)>> {
 }
 
 impl Store {
-    /// The oldest entries that the model has not read yet, up to about `bytes` of text.
-    pub fn todo(&self, bytes: usize) -> Result<Vec<Todo>> {
+    /// The oldest entries that the model has not read yet, up to about `bytes` of text in all.
+    /// Leaves out those that `take` says no to, given the place in the log and the length.
+    pub fn todo(&self, bytes: usize, take: impl Fn(u64, usize) -> bool) -> Result<Vec<Todo>> {
         let r = self.reader();
-        let mut q = r.db.prepare_cached("SELECT seq, text FROM todo JOIN log USING (seq) ORDER BY seq")?;
+        let mut q = r
+            .db
+            .prepare_cached("SELECT seq, octet_length(text) FROM todo JOIN log USING (seq) ORDER BY seq")?;
+        let mut text = r.db.prepare_cached("SELECT text FROM log WHERE seq = ? AND text IS NOT NULL")?;
         let mut rows = q.query([])?;
         let (mut all, mut size) = (Vec::new(), 0);
         while size < bytes
             && let Some(r) = rows.next()?
         {
-            let text: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
-            size += text.len();
-            all.push(Todo { seq: r.get(0)?, text });
+            let (seq, long) = (r.get(0)?, r.get::<_, Option<usize>>(1)?.unwrap_or(0));
+            if take(seq, long) {
+                size += long;
+                all.push(Todo {
+                    seq,
+                    text: text.query_row([seq], |r| r.get(0)).optional()?.unwrap_or_default(),
+                });
+            }
         }
         Ok(all)
     }
@@ -133,6 +168,9 @@ impl Store {
     /// Records what the model made of some entries. Ones that another process did first, or that
     /// were replaced or forgotten meanwhile, are left out.
     pub fn done(&self, all: &[(u64, Vec<Ready>)]) -> Result<()> {
+        if all.iter().flat_map(|a| &a.1).any(|p| p.pieces.len() != p.codes.len()) {
+            return Err(Error::Invalid("every word piece needs a code"));
+        }
         let mut c = self.writer();
         let t = c.transaction_with_behavior(Immediate)?;
         self.same_codes(&t)?;
@@ -158,42 +196,89 @@ impl Store {
         Ok(t.commit()?)
     }
 
+    /// Runs `f` while no other process does upkeep. `None` if another does and `wait` is false.
+    fn keep<T>(&self, wait: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<Option<T>> {
+        let k = &mut *self.keeper();
+        if wait {
+            k.lock.lock()?;
+        } else {
+            match k.lock.try_lock() {
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                locked => locked.map_err(std::io::Error::from)?,
+            }
+        }
+        let done = f(&mut k.db);
+        k.lock.unlock()?;
+        done.map(Some)
+    }
+
     /// Does one piece of upkeep, if any is due, and says whether it did. Call it again until it
     /// has nothing to do.
     pub fn tidy(&self) -> Result<bool> {
-        let c = &mut self.keeper();
-        Ok(self.purge_some(c)? || self.settle(c)? || self.merge(c)?)
+        let done = self.keep(false, |c| Ok(self.purge_some(c)? || self.settle(c)? || self.merge(c)?))?;
+        Ok(done.unwrap_or(false))
     }
 
-    /// Makes sure that nothing forgotten is left in the index or in SQLite's journal. Returns
-    /// whether that worked.
+    /// Makes sure that nothing forgotten is left in any file of the store. Returns whether that
+    /// worked. If not, [`tidy`](Self::tidy) tries again.
     pub(crate) fn purge(&self) -> Result<bool> {
-        let c = &mut self.keeper();
-        while self.purge_some(c)? {}
-        Ok(!c.prepare_cached("SELECT 1 FROM purge")?.exists([])?)
+        let end = Instant::now() + PURGE;
+        loop {
+            let left = self.keep(true, |c| {
+                while self.purge_some(c)? && Instant::now() < end {}
+                Ok(c.prepare_cached("SELECT 1 FROM purge")?.exists([])?)
+            })?;
+            if left == Some(false) {
+                return Ok(true);
+            }
+            if Instant::now() > end {
+                return Ok(false);
+            }
+            // Another program is reading, and will be done in a moment.
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn purge_some(&self, c: &mut Connection) -> Result<bool> {
-        let due: Option<u64> = c.query_row("SELECT max(seq) FROM purge", [], |r| r.get(0))?;
+        let due: Option<i64> = c.query_row("SELECT max(seq) FROM purge", [], |r| r.get(0))?;
         let Some(due) = due else { return Ok(false) };
-        if due == 0 {
-            // Other programs that are reading at this moment get a second to finish.
-            c.busy_timeout(Duration::from_secs(1))?;
-            let busy = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
-            c.busy_timeout(crate::PATIENCE)?;
-            if busy? != 0 {
-                return Ok(false);
-            }
-        } else {
-            let view = self.view()?;
+        // This also closes files that are no longer in use, which Windows wants before they go.
+        let view = self.view()?;
+        if due > 0 {
+            let due = due as u64;
             let holds = view.segments.iter().find(|s| (s.first..=s.last).contains(&due));
             if let Some(s) = holds.filter(|s| !s.segment.find(due).is_empty()) {
                 self.replace(c, std::slice::from_ref(s))?;
-                return Ok(true);
+            } else {
+                c.execute("DELETE FROM purge WHERE seq = ?", [due])?;
+            }
+            return Ok(true);
+        }
+        // No segment in use holds anything forgotten. That leaves old files and the journal.
+        let first_mark: i64 = c.query_row("SELECT min(seq) FROM purge", [], |r| r.get(0))?;
+        if !self.sweep(c)? || !empty_journal(c)? {
+            return Ok(false);
+        }
+        // Marks made since then are lower.
+        c.execute("DELETE FROM purge WHERE seq BETWEEN ? AND -1", [first_mark])?;
+        Ok(true)
+    }
+
+    /// Removes index files that are not in use, such as those of a process that was killed. Only
+    /// for the one that does upkeep. Returns whether none is left.
+    fn sweep(&self, c: &Connection) -> Result<bool> {
+        let mut clean = true;
+        for f in fs::read_dir(self.folder.join("index"))? {
+            let f = f?;
+            let name = f.file_name().to_string_lossy().into_owned();
+            let ours = name.strip_suffix(".seg").or(name.strip_suffix(".part"));
+            if ours.is_some_and(|n| n.len() == 24 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+                && !c.prepare_cached("SELECT 1 FROM segment WHERE file = ?")?.exists([&name])?
+            {
+                clean &= remove(&f.path());
             }
         }
-        c.execute("DELETE FROM purge WHERE seq = ?", [due])?;
-        Ok(true)
+        Ok(clean)
     }
 
     /// Puts what is pending into a segment, once there is enough.
@@ -216,7 +301,13 @@ impl Store {
             let mut q = t.prepare_cached(&sql)?;
             let mut found = q.query([end])?;
             while let Some(r) = found.next()? {
-                let row = Row::read(r)?;
+                let row = match Row::read(r)? {
+                    Ok(row) => row,
+                    Err(broken) => {
+                        self.rebuild(&broken)?;
+                        return Ok(true);
+                    }
+                };
                 if rows.len() >= LARGE && rows[rows.len() - 1].seq != row.seq {
                     last = row.seq - 1;
                     break;
@@ -233,11 +324,7 @@ impl Store {
         }
         let passages: Vec<Passage> = rows.iter().map(Row::passage).collect();
         self.enter(c, &passages, first, last, ended_then, |t| {
-            // Another process may have done the same.
-            let there =
-                "SELECT count(*) FROM pending JOIN log USING (seq) WHERE pending.seq <= ? AND ended IS NULL";
-            let same = t.query_row(there, [last], |r| r.get::<_, usize>(0))? == rows.len();
-            Ok(same && t.execute("DELETE FROM pending WHERE seq <= ?", [last])? > 0)
+            Ok(t.execute("DELETE FROM pending WHERE seq <= ?", [last])? > 0)
         })
     }
 
@@ -274,13 +361,13 @@ impl Store {
         for s in &old {
             // Never carry damage over into a new file that then looks sound.
             if s.segment.check().is_err() {
-                self.rebuild(&s.file)?;
+                self.rebuild(&Broken::Segment(s.file.clone()))?;
                 return Ok(true);
             }
             passages
                 .extend((0..s.segment.len()).filter(|&i| !s.gone.contains(i)).map(|i| s.segment.passage(i)));
         }
-        let done = self.enter(c, &passages, first, last, ended_then, |t| {
+        self.enter(c, &passages, first, last, ended_then, |t| {
             // The new segment covers all between them, so there must be nothing between that is
             // still on its way, from a segment that was taken out.
             let between = "SELECT EXISTS (SELECT 1 FROM todo WHERE seq BETWEEN ?1 AND ?2)
@@ -295,11 +382,7 @@ impl Store {
             }
             t.execute("DELETE FROM purge WHERE seq BETWEEN ? AND ?", params![first, last])?;
             Ok(true)
-        })?;
-        if done {
-            old.iter().for_each(|s| remove(&self.folder.join("index").join(&s.file)));
-        }
-        Ok(done)
+        })
     }
 
     /// Writes a segment file and enters it, if `check` agrees that all is still as it was. `check`
@@ -313,51 +396,65 @@ impl Store {
         ended_then: u64,
         check: impl FnOnce(&Transaction) -> Result<bool>,
     ) -> Result<bool> {
-        let index = self.folder.join("index");
         let mut name = [0u8; 12];
         getrandom::fill(&mut name).expect("the system gives random numbers");
         let file: String = name.iter().map(|b| format!("{b:02x}")).collect::<String>() + ".seg";
-        let path = index.join(&file);
-        if !passages.is_empty() {
-            let part = path.with_extension("part");
-            let mut f = File::create(&part)?;
-            f.write_all(&Segment::build(passages, self.codes.vocabulary, self.codes.model))?;
-            f.sync_all()?;
-            fs::rename(&part, &path)?;
-            sync_folder(&index)?;
-        }
-        let entered = || -> Result<bool> {
+        let entered = (|| -> Result<bool> {
+            if !passages.is_empty() {
+                let index = self.folder.join("index");
+                let part = index.join(&file).with_extension("part");
+                let mut f = File::create(&part)?;
+                f.write_all(&Segment::build(passages, self.codes.vocabulary, self.codes.model))?;
+                f.sync_all()?;
+                fs::rename(&part, index.join(&file))?;
+                sync_folder(&index)?;
+            }
             let t = c.transaction_with_behavior(Immediate)?;
             self.same_codes(&t)?;
-            if ended(&t)? != ended_then || !check(&t)? {
+            // What was only corrected since is taken out when the segment is opened.
+            let forgotten =
+                "SELECT EXISTS (SELECT 1 FROM log WHERE ended > ? AND seq BETWEEN ? AND ? AND text IS NULL)";
+            if t.query_row(forgotten, params![ended_then, first, last], |r| r.get(0))? || !check(&t)? {
                 return Ok(false);
             }
             if !passages.is_empty() {
+                // Entries of a damaged segment may have been read again and settled since.
+                let overlaps = "SELECT EXISTS (SELECT 1 FROM segment WHERE first <= ? AND last >= ?)";
+                if t.query_row(overlaps, params![last, first], |r| r.get(0))? {
+                    return Ok(false);
+                }
                 t.execute("INSERT INTO segment VALUES (?, ?, ?)", params![file, first, last])?;
             }
             t.commit()?;
             Ok(true)
-        };
-        let entered = entered();
-        if !matches!(entered, Ok(true)) {
-            remove(&path);
-        }
-        entered
+        })();
+        // Whatever is not in use now: the new file if it was not entered, or else what it replaces.
+        let swept = self.view().and_then(|_| self.sweep(c));
+        let entered = entered?;
+        swept?;
+        Ok(entered)
     }
 
-    /// Takes a segment out and has its entries read again.
-    pub(crate) fn rebuild(&self, file: &str) -> Result<()> {
+    /// Takes out what cannot be used and has its entries read again.
+    pub(crate) fn rebuild(&self, broken: &Broken) -> Result<()> {
         let mut c = self.writer();
         let t = c.transaction_with_behavior(Immediate)?;
-        t.execute(
-            "INSERT OR IGNORE INTO todo SELECT seq FROM log JOIN segment ON seq BETWEEN first AND last
-             WHERE file = ? AND text IS NOT NULL AND ended IS NULL",
-            [file],
-        )?;
-        t.execute("DELETE FROM segment WHERE file = ?", [file])?;
-        t.commit()?;
-        remove(&self.folder.join("index").join(file));
-        Ok(())
+        match broken {
+            Broken::Segment(file) => {
+                t.execute(
+                    "INSERT OR IGNORE INTO todo SELECT seq FROM log JOIN segment ON seq BETWEEN first AND last
+                     WHERE file = ? AND text IS NOT NULL AND ended IS NULL",
+                    [file],
+                )?;
+                t.execute("DELETE FROM segment WHERE file = ?", [file])?;
+            }
+            Broken::Entry(seq) => {
+                if t.execute("DELETE FROM pending WHERE seq = ?", [seq])? > 0 {
+                    t.execute("INSERT OR IGNORE INTO todo VALUES (?)", [seq])?;
+                }
+            }
+        }
+        Ok(t.commit()?)
     }
 
     /// Reads every segment in full, and has the damaged ones made again. Returns how many were.
@@ -367,7 +464,7 @@ impl Store {
             // The file, not the open copy, which may be from before the damage.
             let sound = open_segment(&self.folder.join("index").join(&s.file))?.and_then(|s| s.check());
             if sound.is_err() && self.view()?.segments.iter().any(|now| now.file == s.file) {
-                self.rebuild(&s.file)?;
+                self.rebuild(&Broken::Segment(s.file.clone()))?;
                 bad += 1;
             }
         }
@@ -401,35 +498,32 @@ impl Store {
     pub(crate) fn same_codes(&self, c: &Connection) -> Result<()> {
         if made(c)? == Some((self.codes.version, self.codes.model)) { Ok(()) } else { Err(Error::Changed) }
     }
+}
 
-    /// Removes files that a process left behind when it was killed.
-    pub(crate) fn sweep(&self) -> Result<()> {
-        const OLD: Duration = Duration::from_secs(3600);
-        for f in fs::read_dir(self.folder.join("index"))? {
-            let f = f?;
-            let name = f.file_name().to_string_lossy().into_owned();
-            let ours = name.ends_with(".seg") || name.ends_with(".part");
-            // Another process may be about to enter a new one.
-            let age = f
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|m| SystemTime::now().duration_since(m).ok());
-            if ours && age.is_some_and(|a| a > OLD) {
-                let used =
-                    self.writer().prepare_cached("SELECT 1 FROM segment WHERE file = ?")?.exists([&name])?;
-                if !used {
-                    remove(&f.path());
-                }
-            }
-        }
-        Ok(())
+/// Returns whether the file is gone. On Windows it cannot go while a program has it open.
+fn remove(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(()) => true,
     }
 }
 
-/// A file that cannot be removed now, because a program on Windows has it open, is swept up later.
-fn remove(path: &Path) {
-    let _ = fs::remove_file(path);
+/// Puts everything in SQLite's journal in its place and empties it. Returns false if another
+/// program is reading what is still in there.
+fn empty_journal(c: &Connection) -> Result<bool> {
+    // First without keeping anyone from saving. Only if that did it all is the rest quick.
+    let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?));
+    let (busy, there, moved) = c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], row)?;
+    if busy != 0 || moved < there {
+        return Ok(false);
+    }
+    c.busy_timeout(Duration::from_millis(50))?;
+    let emptied = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], row);
+    c.busy_timeout(crate::PATIENCE)?;
+    match emptied {
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(false),
+        emptied => Ok(emptied?.0 == 0),
+    }
 }
 
 /// So that the new name survives a power cut. Windows has no need of it, and no way to do it.

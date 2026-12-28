@@ -11,12 +11,9 @@ repository.workspace = true
 wax-core = { path = "../wax-core" }
 getrandom = "0.4"
 memmap2 = "0.9"
-rusqlite = { version = "0.44", default-features = false, features = ["cache", "fallible_uint"] }
-
-# Apple's systems come with SQLite. A second copy inside an app that also uses the system's would
-# clash with it, so Wax brings its own only elsewhere.
-[target.'cfg(not(target_vendor = "apple"))'.dependencies]
-rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+# Its own copy on every system. Older ones, such as those that come with some systems, can damage a
+# database that several connections write to at once (fixed in SQLite 3.51.3).
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 
 [lints]
 workspace = true

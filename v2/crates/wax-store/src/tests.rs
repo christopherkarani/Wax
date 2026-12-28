@@ -40,7 +40,7 @@ fn read(text: &str) -> Vec<Ready> {
 }
 fn read_all(s: &Store) -> Result<()> {
     loop {
-        let todo = s.todo(2000)?;
+        let todo = s.todo(2000, |_, _| true)?;
         if todo.is_empty() {
             return Ok(());
         }
@@ -154,12 +154,12 @@ fn saving_correcting_and_forgetting() {
 #[test]
 fn forgotten_text_is_nowhere_on_disk() {
     let dir = tempfile::tempdir().unwrap();
-    let s = open(dir.path());
     let other = open(dir.path());
     let secret = "swordfish zanzibar quicksilver marmalade";
     let codes: Vec<u8> = word("quicksilver").1.iter().flat_map(|w| w.to_le_bytes()).collect();
     // Found in the queue, in the pending rows and in a segment, in turn.
-    for stage in 0..3 {
+    for stage in [0, 2, 1] {
+        let s = open(dir.path());
         for i in 0..40 {
             s.save(&[said(format!("filler number {i} of stage {stage}"))]).unwrap();
         }
@@ -177,6 +177,26 @@ fn forgotten_text_is_nowhere_on_disk() {
         assert!(!holds(&all, b"zanzibar") && !holds(&all, &codes), "stage {stage}");
         settle(&s);
         assert!(!holds(&on_disk(dir.path()), &codes));
+        drop(s);
+        // A file left behind by a program that was killed, and all of the files after the model
+        // has changed, are not in use, but still have to go.
+        let index = dir.path().join("index");
+        let s = open(dir.path());
+        let id = s.save(&[said(secret)]).unwrap()[0];
+        for i in 0..20 {
+            s.save(&[said(format!("more filler {i}"))]).unwrap();
+        }
+        settle(&s);
+        let file = std::fs::read_dir(&index).unwrap().last().unwrap().unwrap().path();
+        std::fs::copy(&file, index.join("0123456789abcdef01234567.part")).unwrap();
+        let newer = Codes { version: 2 + stage, ..CODES };
+        let s = if stage == 1 { Store::open(dir.path(), newer).unwrap() } else { s };
+        assert!(s.forget(&[id]).unwrap().complete);
+        let all = on_disk(dir.path());
+        assert!(!holds(&all, b"zanzibar") && !holds(&all, &codes), "stage {stage}");
+        if stage == 1 {
+            break;
+        }
         assert_eq!(find(&other.view().unwrap().parts(), "zanzibar"), find_in_log(&s, "zanzibar"));
     }
 }
@@ -210,7 +230,7 @@ fn the_index_always_agrees_with_the_log() {
                 }
                 60..80 => {
                     // The other program may read the same ones, or read later ones first.
-                    let mut todo = s.todo(1 + r.below(300)).unwrap();
+                    let mut todo = s.todo(1 + r.below(300), |_, _| true).unwrap();
                     if r.below(3) == 0 {
                         todo.drain(..todo.len() / 2);
                     }
@@ -291,6 +311,8 @@ fn a_new_model_makes_the_index_again() {
     assert_eq!((new.stats().unwrap().unread, new.view().unwrap().passages()), (103, 0));
     assert!(matches!(old.view(), Err(Error::Changed)));
     assert!(matches!(old.done(&[(1, vec![])]), Err(Error::Changed)));
+    let bad = Ready { codes: vec![], ..read("one")[0].clone() };
+    assert!(matches!(new.done(&[(1, vec![bad])]), Err(Error::Invalid(_))));
     assert!(matches!(Store::open(dir.path(), CODES), Err(Error::Newer)));
     settle(&new);
     assert_eq!(find(&new.view().unwrap().parts(), "thing"), find_in_log(&new, "thing"));
@@ -305,15 +327,140 @@ fn what_is_not_a_store_is_left_alone() {
     let odd = dir.path().join("odd");
     std::fs::create_dir(&odd).unwrap();
     std::fs::write(odd.join("log.db"), "this is not a database, it is only a text file").unwrap();
-    assert!(matches!(Store::open(&odd, CODES), Err(Error::NotAStore(_))));
-    assert!(std::fs::read(odd.join("log.db")).unwrap().starts_with(b"this is"));
     let other = dir.path().join("other");
     std::fs::create_dir(&other).unwrap();
-    rusqlite::Connection::open(other.join("log.db"))
-        .unwrap()
-        .execute_batch("CREATE TABLE notes (a)")
-        .unwrap();
-    assert!(matches!(Store::open(&other, CODES), Err(Error::NotAStore(_))));
+    let db = rusqlite::Connection::open(other.join("log.db")).unwrap();
+    db.execute_batch("CREATE TABLE notes (a)").unwrap();
+    drop(db);
+    for folder in [&odd, &other, &dir.path().to_path_buf()] {
+        let before = on_disk(folder);
+        assert!(matches!(Store::open(folder, CODES), Err(Error::NotAStore(_))));
+        assert!(on_disk(folder) == before, "{folder:?} has changed");
+    }
+}
+
+#[test]
+fn many_can_make_one_store_at_once() {
+    for _ in 0..30 {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("new");
+        std::thread::scope(|s| {
+            for i in 0..6 {
+                let folder = &folder;
+                s.spawn(move || open(folder).save(&[said(format!("from {i}"))]).unwrap());
+            }
+        });
+        let s = open(&folder);
+        assert_eq!(s.stats().unwrap().current, 6);
+        let origins: i64 = s.reader().db.query_row("SELECT count(*) FROM origin", [], |r| r.get(0)).unwrap();
+        assert_eq!(origins, 1);
+    }
+}
+
+#[test]
+fn a_copy_of_a_store_numbers_its_own_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    open(&a).save(&[said("one"), said("two")]).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    std::fs::copy(a.join("log.db"), b.join("log.db")).unwrap();
+    std::fs::rename(&a, dir.path().join("moved")).unwrap();
+    let names = |folder: &Path| -> Vec<(Id, i64)> {
+        let s = open(folder);
+        s.save(&[said("three")]).unwrap();
+        let r = s.reader();
+        let sql = "SELECT origin.id, n FROM log JOIN origin USING (origin) ORDER BY seq";
+        let mut q = r.db.prepare(sql).unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|x| x.unwrap()).collect()
+    };
+    let (moved, copy) = (names(&dir.path().join("moved")), names(&b));
+    assert_eq!(moved[..2], copy[..2]);
+    assert_eq!((moved[2].0, moved[2].1, copy[2].1), (moved[0].0, 3, 1));
+    assert_ne!(copy[2].0, moved[2].0);
+}
+
+#[test]
+fn listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let mut r = Rng(3);
+    for i in 0..600 {
+        // One space with few conversations and one with many.
+        let space = if i % 3 == 0 { "few" } else { "many" };
+        let thread = format!("t{}", r.below(if i % 3 == 0 { 5 } else { 90 }));
+        s.save(&[New { space: space.into(), thread, ..said(format!("item {i}")) }]).unwrap();
+    }
+    let all = s.list(Page { most: 1000, ..Page::default() }).unwrap();
+    s.forget(&[all[5].id, all[6].id, all[7].id]).unwrap();
+    s.correct(all[8].id, "changed", Who::User).unwrap();
+    let all = s.list(Page { most: 1000, ended: true, ..Page::default() }).unwrap();
+    assert!(all.len() == 601 && all.is_sorted_by(|a, b| a.seq > b.seq));
+    for space in [None, Some("few"), Some("many"), Some("none")] {
+        for (before, ended, most) in [(None, false, 1000), (Some(300), true, 7), (Some(599), false, 11)] {
+            let want = all.iter().filter(|e| {
+                space.is_none_or(|s| s == e.space) && before.is_none_or(|b| e.seq < b) && (ended || e.current)
+            });
+            let want: Vec<&Entry> = want.take(most).collect();
+            let got = s.list(Page { space, before, ended, most }).unwrap();
+            assert_eq!(got.iter().collect::<Vec<_>>(), want);
+        }
+    }
+    let counts: BTreeMap<String, u64> = s.spaces().unwrap().into_iter().collect();
+    for (space, n) in &counts {
+        assert_eq!(*n as usize, all.iter().filter(|e| e.current && e.space == *space).count());
+    }
+    let stats = s.stats().unwrap();
+    assert_eq!((stats.current, stats.ever, stats.spaces), (counts.values().sum(), 601, 2));
+}
+
+/// Several threads, each with its own handle, do everything at once, while one deletes files.
+#[test]
+fn everything_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    open(dir.path());
+    let end = Instant::now() + Duration::from_secs(8);
+    std::thread::scope(|scope| {
+        for i in 0..5 {
+            let folder = dir.path();
+            scope.spawn(move || {
+                let (s, mut r, mut mine) = (open(folder), Rng(i), Vec::new());
+                while Instant::now() < end {
+                    match r.below(12) {
+                        0..5 => mine.extend(s.save(&[said(format!("w{} by w{i}", r.below(50)))]).unwrap()),
+                        5 if !mine.is_empty() => {
+                            let at = r.below(mine.len());
+                            let text = format!("w{} changed", r.below(50));
+                            mine[at] = s.correct(mine[at], &text, Who::User).unwrap();
+                        }
+                        6 if !mine.is_empty() => {
+                            let id = mine.swap_remove(r.below(mine.len()));
+                            s.forget(&[id]).unwrap();
+                        }
+                        7 | 8 => read_all(&s).unwrap(),
+                        9 => _ = s.tidy().unwrap(),
+                        10 => _ = s.view().unwrap(),
+                        _ if i == 0 && r.below(4) == 0 => {
+                            let index = std::fs::read_dir(folder.join("index")).unwrap();
+                            let files: Vec<PathBuf> = index.map(|f| f.unwrap().path()).collect();
+                            let files: Vec<_> =
+                                files.iter().filter(|f| f.extension().is_some_and(|e| e == "seg")).collect();
+                            if !files.is_empty() {
+                                let _ = std::fs::remove_file(files[r.below(files.len())]);
+                            }
+                            s.check().unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+    let s = open(dir.path());
+    s.check().unwrap();
+    settle(&s);
+    for q in ["w1 by", "w2 changed", "w30 w3"] {
+        assert_eq!(find(&s.view().unwrap().parts(), q), find_in_log(&s, q));
+    }
 }
 
 /// Not a test of its own: the program that the next two tests start and kill.
