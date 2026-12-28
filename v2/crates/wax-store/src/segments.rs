@@ -315,7 +315,14 @@ impl Store {
 
     /// Runs `f` while no other process does upkeep. `None` if another does and `wait` is false.
     fn keep<T>(&self, wait: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<Option<T>> {
-        let k = &mut *self.keeper();
+        let mut keeper = match self.keeper.try_lock() {
+            // Another thread does.
+            Err(std::sync::TryLockError::WouldBlock) if !wait => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Ok(k) => k,
+            Err(_) => self.keeper(),
+        };
+        let k = &mut *keeper;
         if wait {
             k.lock.lock()?;
         } else {
@@ -354,6 +361,15 @@ impl Store {
             // Another program is reading, and will be done in a moment.
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The same, but without waiting for anyone, and only for as long as `go` says yes.
+    pub(crate) fn purge_now(&self, go: &dyn Fn() -> bool) -> Result<bool> {
+        let left = self.keep(false, |c| {
+            while go() && self.purge_some(c)? {}
+            Ok(c.prepare_cached("SELECT 1 FROM purge")?.exists([])?)
+        })?;
+        Ok(left == Some(false))
     }
 
     fn purge_some(&self, c: &mut Connection) -> Result<bool> {

@@ -60,13 +60,35 @@ impl Wax {
     /// there. Whoever is in a `hurry` does not wait for files that a service has yet to bring.
     pub fn sync(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
         let end = Instant::now() + most;
+        let nap = || std::thread::sleep(Duration::from_millis(50));
+        let mut before: Option<Synced> = None;
         loop {
             // Another program may be at it. It may not have seen what was saved last.
-            match self.shared.sync(hurry, Some(end)) {
-                Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
-                Err(Error::Paused) if Instant::now() >= end => return Ok(None),
-                done => return done,
+            let mut done = match self.shared.sync(Some(end)) {
+                Ok(None) if Instant::now() < end => {
+                    nap();
+                    continue;
+                }
+                Err(Error::Paused) if Instant::now() >= end => return Ok(before),
+                Ok(Some(done)) => done,
+                other => return other,
+            };
+            if let Some(b) = &before {
+                (done.new, done.sent, done.erased) =
+                    (done.new + b.new, done.sent + b.sent, done.erased + b.erased);
             }
+            // The service may bring more. If it cannot, that ends soon as well.
+            let stuck = before.as_ref().is_some_and(|b| b.unreadable == done.unreadable);
+            if hurry || done.unreadable == 0 || stuck {
+                return Ok(Some(done));
+            }
+            while self.shared.store()?.is_waiting() {
+                if Instant::now() >= end || self.shared.is_paused() {
+                    return Ok(Some(done));
+                }
+                nap();
+            }
+            before = Some(done);
         }
     }
 

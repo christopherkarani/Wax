@@ -348,7 +348,10 @@ impl Server {
                     0 | 1 => String::new(),
                     n => format!(" and what it said before ({} older)", n - 1),
                 };
-                Ok(format!("Erased {}{older}.", name::Name(old.seq)))
+                let shared = wax.sharing().is_ok_and(|s| s.is_some());
+                let others =
+                    if shared { " The user's other devices erase it when they next share." } else { "" };
+                Ok(format!("Erased {}{older}.{others}", name::Name(old.seq)))
             }
         }
     }

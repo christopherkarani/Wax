@@ -67,7 +67,8 @@ struct ContentView: View {
                 """
                 “\((memory.text ?? "").prefix(200))”
 
-                It and every older version of it are erased from the store. This cannot be undone.
+                It and every older version of it are erased from the store, and from your other devices if you share it \
+                with them. This cannot be undone.
                 """)
         }
         .alert("That did not work", isPresented: isThere(\.problem, and: model.sheet == nil)) {

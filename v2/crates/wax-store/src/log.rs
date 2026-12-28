@@ -17,7 +17,7 @@ use std::{
 use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 6;
+const VERSION: i32 = 7;
 /// How many entries to look through for rules at once. This takes about a tenth of a second.
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
@@ -122,20 +122,18 @@ CREATE TABLE shared (
   code  BLOB NOT NULL,              -- what it takes to read the files in it
   name  TEXT NOT NULL               -- what the user calls this device
 );
--- The files in it that this copy has merged, and which part of the log each holds.
+-- The files in it that this copy has merged, and which entries of the log each holds.
 CREATE TABLE shared_file (
   file  BLOB PRIMARY KEY,
   size  INTEGER NOT NULL,
   own   INTEGER NOT NULL            -- written by this copy
 ) WITHOUT ROWID;
 CREATE TABLE shared_lines (
-  file   BLOB NOT NULL REFERENCES shared_file ON DELETE CASCADE,
-  origin INTEGER NOT NULL REFERENCES origin,
-  first  INTEGER NOT NULL,
-  last   INTEGER NOT NULL,
-  PRIMARY KEY (file, origin, first)
+  file  BLOB NOT NULL REFERENCES shared_file ON DELETE CASCADE,
+  first INTEGER NOT NULL,           -- from this `seq` to the other
+  last  INTEGER NOT NULL,
+  PRIMARY KEY (file, first)
 ) WITHOUT ROWID;
-CREATE INDEX shared_origin ON shared_lines (origin, last);
 -- Forgotten, but its text may still be in one of those files.
 CREATE TABLE shared_text (seq INTEGER PRIMARY KEY);
 ";
@@ -160,6 +158,11 @@ const SINCE: [&str; VERSION as usize - 1] = [
        PRIMARY KEY (file, origin, first)) WITHOUT ROWID;
      CREATE INDEX shared_origin ON shared_lines (origin, last);
      CREATE TABLE shared_text (seq INTEGER PRIMARY KEY);",
+    // What the shared files hold was noted in another way, so they are all read again.
+    "DROP TABLE shared_lines;
+     DELETE FROM shared_file;
+     CREATE TABLE shared_lines (file BLOB NOT NULL REFERENCES shared_file ON DELETE CASCADE,
+       first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (file, first)) WITHOUT ROWID;",
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort
@@ -183,6 +186,10 @@ impl Id {
     /// When it was made, in milliseconds since 1970.
     pub(crate) fn time(&self) -> i64 {
         self.0[..6].iter().fold(0, |t, &b| t << 8 | b as i64)
+    }
+    /// Whether it is from before the year 6000 or so. Then there is room for later ones.
+    pub(crate) fn is_sound(&self) -> bool {
+        self.0[0] < 0x80
     }
 }
 impl fmt::Display for Id {
@@ -524,7 +531,8 @@ pub(crate) fn done(t: Transaction) -> Result<()> {
 /// Whether the user said of an entry that it is a rule, or that it is none.
 pub(crate) fn marked(t: &Transaction, id: Id) -> Result<Option<bool>> {
     let mut q = t.prepare_cached(
-        "SELECT meta ->> '$.rule' FROM log WHERE target = ? AND kind = 3 ORDER BY id DESC LIMIT 1",
+        "SELECT CASE json_type(meta, '$.rule') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END
+         FROM log WHERE target = ? AND kind = 3 ORDER BY id DESC LIMIT 1",
     )?;
     Ok(q.query_row([id], |r| r.get(0)).optional()?.flatten())
 }

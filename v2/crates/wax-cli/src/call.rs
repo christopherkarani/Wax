@@ -1,5 +1,6 @@
 //! Requests of another program, line by line: how the libraries for other languages use Wax.
 
+use crate::is_agent;
 use serde_json::Value;
 use std::{
     io::{self, BufRead, Write},
@@ -13,6 +14,26 @@ use wax::{
 
 /// How many requests are worked on at the same time.
 const AT_ONCE: usize = 8;
+
+/// Answers one request. With whom the memories are shared is for the user to say, so an agent cannot change
+/// that in this way either, or learn what it takes to read them.
+pub fn answer(wax: &Wax, request: &str) -> String {
+    let what = if is_agent() { object(request).ok() } else { None };
+    match what.as_ref().and_then(|r| r.get("do")?.as_str()) {
+        Some("share" | "join_sharing" | "remove_device" | "stop_sharing") => failure(&Error::Invalid(
+            "an agent runs this program, and only the user can decide with whom memories are shared",
+        ))
+        .to_string(),
+        Some("sharing") => {
+            let mut reply: Value = serde_json::from_str(&wax.call(request)).unwrap_or_default();
+            if let Some(code) = reply.pointer_mut("/ok/sharing/code") {
+                *code = Value::Null;
+            }
+            reply.to_string()
+        }
+        _ => wax.call(request),
+    }
+}
 
 /// Answers each line of `lines` with one line. Requests with a `call` in them, which may be anything, are
 /// answered as soon as they are done, with the same `call`, and the others one after the other.
@@ -34,7 +55,7 @@ pub fn serve(wax: &Wax, lines: impl BufRead, out: impl Write + Send) -> io::Resu
                     // Not in the condition of the loop, which would hold the lock until it is done.
                     let next = take.lock().unwrap_or_else(|e| e.into_inner()).recv();
                     let Ok((call, request)) = next else { return };
-                    let reply = wax.call(&request);
+                    let reply = answer(wax, &request);
                     // If nobody listens any more, reading the next line ends it.
                     let _ = say(&format!("{{\"call\":{call},{}", &reply[1..]));
                 }
@@ -55,7 +76,7 @@ pub fn serve(wax: &Wax, lines: impl BufRead, out: impl Write + Send) -> io::Resu
                     let call = request.remove("call").unwrap_or_default();
                     let _ = give.send((call, Value::Object(request).to_string()));
                 }
-                _ => say(&wax.call(line))?,
+                _ => say(&answer(wax, line))?,
             }
         }
         Ok(())

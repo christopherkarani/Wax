@@ -146,8 +146,11 @@ export interface Device {
 /** How a store is shared with other devices. */
 export interface Sharing {
   folder: string;
-  /** What another device needs to join. Whoever has it and the folder can read the memories. */
-  code: string;
+  /**
+   * What another device needs to join. Whoever has it and the folder can read the memories. Null if Claude
+   * Code or Codex runs this program: an agent must neither see it nor change what is shared.
+   */
+  code: string | null;
   /** What this device is called. */
   name: string;
   /** As far as is known here, this one first. */

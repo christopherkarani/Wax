@@ -122,6 +122,7 @@ struct DevicesView: View {
                     "Sent \($0.sent.formatted()), got \($0.new.formatted())"
                         + ($0.erased > 0 ? ", erased \($0.erased.formatted())" : "")
                         + ($0.waiting > 0 ? ". \($0.waiting.formatted()) files are still on their way" : "")
+                        + ($0.isClean ? "" : ". Something that you had it forget may still be in the folder")
                 } ?? "There is more to share. It goes on by itself."
             }
             await look()

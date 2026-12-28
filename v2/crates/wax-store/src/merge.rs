@@ -10,10 +10,15 @@
 //! - If copies have saved something under the same key, it is one memory: the first of them, unless one
 //!   was corrected.
 //! - Of what the user said about whether something is a rule, the last word counts.
+//!
+//! The origin of a line and its number there say how far a copy has come. A store that was set back to an
+//! earlier state, such as with a snapshot of the whole computer, or a cloned disk, gives a number a second
+//! time. Then the same one of the two lines keeps it everywhere, and the other gets a [place of its
+//! own](place). What a line *is* goes by its id alone.
 
 use crate::{
     Id, LONGEST, Result, Store, Who,
-    log::{Version, clean_later, erase, marked, note_rules, now, origin, shelf, versions},
+    log::{Version, clean_later, erase, marked, new_origin, note_rules, now, origin, shelf, versions},
     ranges::Ranges,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -73,6 +78,10 @@ impl Line {
     pub fn has_text(&self) -> bool {
         self.is_memory() && (self.text.is_some() || self.meta.is_some())
     }
+    /// About how many bytes it takes in a file.
+    pub fn bytes(&self) -> usize {
+        300 + [&self.key, &self.meta, &self.text].into_iter().flatten().map(String::len).sum::<usize>()
+    }
     /// Takes that out.
     pub fn strip(&mut self) {
         (self.text, self.meta) = (None, None);
@@ -80,18 +89,20 @@ impl Line {
     /// Whether this version of Wax can have written it. If not, nothing must be made of it.
     pub fn is_sound(&self) -> bool {
         let text = |t: &String| !t.trim().is_empty() && t.len() <= LONGEST;
+        let ids = [Some(self.origin), Some(self.id), self.target];
         (0..=3).contains(&self.kind)
             && (0..=3).contains(&self.who)
             && self.n > 0
-            && self.n <= i64::MAX as u64
+            && self.n < 1 << 53
+            && ids.iter().flatten().all(Id::is_sound)
             && self.target.is_some() == (self.kind > 0)
             && self.text.as_ref().is_none_or(|t| self.is_memory() && text(t))
-            && self.meta.as_ref().is_none_or(|m| serde_json::from_str::<serde::de::IgnoredAny>(m).is_ok())
+            && self.meta.as_ref().is_none_or(|m| serde_json::from_str::<serde_json::Value>(m).is_ok())
     }
 }
 
 /// What came of merging.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Merged {
     /// Memories that were not here, and can be found now.
     pub new: usize,
@@ -99,53 +110,37 @@ pub(crate) struct Merged {
     pub erased: usize,
     /// Lines that were not here, about memories or not.
     pub new_lines: usize,
-    /// Lines that could not be put in, because another one has their number.
-    pub left_out: usize,
+    /// Where all of the lines are in the log now.
+    pub seqs: Ranges,
 }
 
 /// Puts lines of other copies into the log. They have to be [sound](Line::is_sound).
 pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merged> {
     let mut done = Merged::default();
+    let own = "SELECT id FROM origin WHERE origin = ?";
+    let mut own: Option<Id> = match origin(t, this)? {
+        Some(o) => t.prepare_cached(own)?.query_row([o], |r| r.get(0)).optional()?,
+        None => None,
+    };
     for l in lines {
-        let from = origin_of(t, l.origin)?;
-        let taken = "SELECT seq FROM log WHERE origin = ? AND n = ?";
-        let taken: Option<u64> =
-            t.prepare_cached(taken)?.query_row(params![from, l.n], |r| r.get(0)).optional()?;
-        let find = "SELECT seq, kind < 2 AND text IS NULL, origin.id FROM log JOIN origin USING (origin)
-                    WHERE log.id = ?";
-        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
-        let known: Option<(u64, bool, Id)> = t.prepare_cached(find)?.query_row([l.id], row).optional()?;
-        if let Some((seq, erased, before)) = known {
+        let find = "SELECT seq, kind < 2 AND text IS NULL FROM log WHERE id = ?";
+        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?));
+        let known: Option<(u64, bool)> = t.prepare_cached(find)?.query_row([l.id], row).optional()?;
+        if let Some((seq, erased)) = known {
             if erased && l.has_text() {
                 // The other copy did not know, and has shared the text.
                 note_text(t, seq)?;
             }
-            // It was given another number since. The later one counts.
-            if taken.is_none() && l.origin > before {
-                t.prepare_cached("UPDATE log SET origin = ?, n = ? WHERE seq = ?")?
-                    .execute(params![from, l.n, seq])?;
-            }
+            done.seqs.add(seq..=seq);
             continue;
         }
-        if let Some(seq) = taken {
-            // This store was set back to how it was some time ago, such as with a snapshot of the whole
-            // computer, and has given the same numbers again since.
-            let ours = "SELECT 1 FROM origin WHERE origin = ? AND file = ?";
-            if !t.prepare_cached(ours)?.exists(params![from, this])? {
-                // Another one was. It gives its new entries other numbers once it notices.
-                done.left_out += 1;
-                continue;
-            }
-            let to = match origin(t, this)? {
-                Some(o) if o != from => o,
-                _ => crate::log::new_origin(t, this)?,
-            };
-            t.prepare_cached(
-                "UPDATE log SET origin = ?1, n = (SELECT ifnull(max(n), 0) + 1 FROM log WHERE origin = ?1)
-                 WHERE seq = ?2",
-            )?
-            .execute(params![to, seq])?;
+        if own == Some(l.origin) {
+            // It was saved here, and then this store was set back to how it was before. Or there is a
+            // clone. What is saved from now on must not get the same numbers again.
+            new_origin(t, this)?;
+            own = None;
         }
+        let (from, n) = place(t, l)?;
         let shelf = shelf(t, &l.space, &l.thread, Who::from_number(l.who))?;
         // Without the text, until it is clear that nobody has forgotten it.
         t.prepare_cached(
@@ -155,7 +150,7 @@ pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merg
         .execute(params![
             l.id,
             from,
-            l.n,
+            n,
             l.kind,
             l.target,
             shelf,
@@ -167,6 +162,7 @@ pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merg
         ])?;
         done.new_lines += 1;
         let seq = t.last_insert_rowid() as u64;
+        done.seqs.add(seq..=seq);
         match (l.kind, l.target) {
             (2, Some(target)) => {
                 for v in versions(t, target)?.iter().filter(|v| v.text) {
@@ -182,6 +178,39 @@ pub(crate) fn merge(t: &Transaction, this: &str, lines: &[&Line]) -> Result<Merg
         clean_later(t)?;
     }
     Ok(done)
+}
+
+/// Finds an origin and a number for a line that is not here yet: those that it comes with, or, if
+/// another line keeps those, the number 1 of an origin that has the id of the line itself.
+///
+/// All copies have to agree on which of the two moves. It is one that forgets something, if there is one,
+/// and else the later one. A copy that has not heard of it then seems to be behind, and never the other way
+/// round.
+fn place(t: &Transaction, l: &Line) -> Result<(i64, u64)> {
+    let there = |origin: i64, n: u64| -> Result<Option<(u64, Id, i64)>> {
+        let mut q = t.prepare_cached("SELECT seq, id, kind FROM log WHERE origin = ? AND n = ?")?;
+        Ok(q.query_row(params![origin, n], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?)
+    };
+    let from = origin_of(t, l.origin)?;
+    let Some((seq, id, kind)) = there(from, l.n)? else { return Ok((from, l.n)) };
+    let rank = |id: Id, kind: i64| (l.n != 1 || id != l.origin, kind == 2, id);
+    let (found, mut moves) = if rank(l.id, l.kind) < rank(id, kind) {
+        ((from, l.n), Some((seq, id)))
+    } else {
+        let own = origin_of(t, l.id)?;
+        ((own, 1), there(own, 1)?.map(|(seq, id, _)| (seq, id)))
+    };
+    let mut put = t.prepare_cached("UPDATE log SET origin = ?, n = ? WHERE seq = ?")?;
+    while let Some((seq, id)) = moves {
+        let own = origin_of(t, id)?;
+        // Nobody but a forger puts another line there, but then that one has to move as well.
+        moves = there(own, 1)?.map(|(seq, id, _)| (seq, id));
+        if let Some((other, _)) = moves {
+            put.execute(params![own, -(other as i64), other])?;
+        }
+        put.execute(params![own, 1, seq])?;
+    }
+    Ok(found)
 }
 
 /// Finds the place of a memory that has just come among the versions of it that are here.
@@ -270,61 +299,67 @@ impl Store {
         Ok(held)
     }
 
-    /// Lines of one origin, in order, until they have about this many bytes.
-    pub(crate) fn lines(&self, origin: Id, range: RangeInclusive<u64>, bytes: usize) -> Result<Vec<Line>> {
+    /// Entries of the log as lines, in order, until they have about this many bytes, and the `seq` of the
+    /// last one.
+    pub(crate) fn lines(&self, seqs: RangeInclusive<u64>, bytes: usize) -> Result<(Vec<Line>, u64)> {
         let r = self.reader();
         // What is over is not to go anywhere, even if nobody has erased it yet.
         let mut q = r.db.prepare_cached(
-            "SELECT n, log.id, kind, target, space, thread, who, at, saved, key, meta, text, until,
-                    kind < 2 AND ifnull(until <= ?4, false)
-             FROM log JOIN shelf USING (shelf)
-             WHERE origin = (SELECT origin FROM origin WHERE id = ?1) AND n BETWEEN ?2 AND ?3 ORDER BY n",
+            "SELECT seq, origin.id, n, log.id, kind, target, space, thread, who, at, saved, key, meta, text, until,
+                    kind < 2 AND ifnull(until <= ?3, false)
+             FROM log CROSS JOIN shelf USING (shelf) CROSS JOIN origin USING (origin)
+             WHERE seq BETWEEN ?1 AND ?2 ORDER BY seq",
         )?;
-        let mut rows = q.query(params![origin, range.start(), range.end(), now()])?;
-        let (mut all, mut size) = (Vec::new(), 0);
-        while size < bytes
-            && let Some(r) = rows.next()?
-        {
+        let mut rows = q.query(params![seqs.start(), seqs.end(), now()])?;
+        let (mut all, mut size, mut last) = (Vec::new(), 0, *seqs.end());
+        while let Some(r) = rows.next()? {
             let mut l = Line {
-                origin,
-                n: r.get(0)?,
-                id: r.get(1)?,
-                kind: r.get(2)?,
-                target: r.get(3)?,
-                space: r.get(4)?,
-                thread: r.get(5)?,
-                who: r.get(6)?,
-                at: r.get(7)?,
-                saved: r.get(8)?,
-                key: r.get(9)?,
-                meta: r.get(10)?,
-                text: r.get(11)?,
-                until: r.get(12)?,
+                origin: r.get(1)?,
+                n: r.get(2)?,
+                id: r.get(3)?,
+                kind: r.get(4)?,
+                target: r.get(5)?,
+                space: r.get(6)?,
+                thread: r.get(7)?,
+                who: r.get(8)?,
+                at: r.get(9)?,
+                saved: r.get(10)?,
+                key: r.get(11)?,
+                meta: r.get(12)?,
+                text: r.get(13)?,
+                until: r.get(14)?,
             };
-            if r.get(13)? {
+            if r.get(15)? {
                 l.strip();
             }
-            size += 300 + [&l.key, &l.meta, &l.text].into_iter().flatten().map(String::len).sum::<usize>();
+            size += l.bytes();
             all.push(l);
+            if size >= bytes {
+                last = r.get(0)?;
+                break;
+            }
         }
-        Ok(all)
+        Ok((all, last))
     }
 
-    /// How many of these lines are memories, and how many say to forget one.
+    /// How many of these lines are memories, and how many have to do with forgetting one. That takes the
+    /// line that says so, and those of what is forgotten, which tell what else is a version of it.
     pub(crate) fn count(&self, lines: &BTreeMap<Id, Ranges>) -> Result<(u64, u64)> {
         let r = self.reader();
         let mut q = r.db.prepare_cached(
-            "SELECT count(*) FILTER (WHERE kind < 2 AND text IS NOT NULL), count(*) FILTER (WHERE kind = 2) FROM log
+            "SELECT count(*) FILTER (WHERE kind < 2 AND text IS NOT NULL), count(*) FILTER (WHERE kind = 2),
+                    count(*) FILTER (WHERE kind < 2 AND text IS NULL)
+             FROM log
              WHERE origin = (SELECT origin FROM origin WHERE id = ?) AND n BETWEEN ? AND ?",
         )?;
-        let (mut memories, mut forgets) = (0, 0);
+        let (mut memories, mut forgets, mut forgotten) = (0, 0, 0);
         for (origin, ranges) in lines {
             for r in ranges.iter() {
-                let row = |r: &Row| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?));
-                let (m, f) = q.query_row(params![origin, r.start(), r.end()], row)?;
-                (memories, forgets) = (memories + m, forgets + f);
+                let row = |r: &Row| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, u64>(2)?));
+                let (m, f, g) = q.query_row(params![origin, r.start(), r.end()], row)?;
+                (memories, forgets, forgotten) = (memories + m, forgets + f, forgotten + g);
             }
         }
-        Ok((memories, forgets))
+        Ok((memories, forgets.max(forgotten)))
     }
 }

@@ -668,7 +668,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
                 return Err(why.collect::<Vec<_>>().join("\n").into());
             }
         }
-        What::Call { request: Some(r) } => writeln!(out, "{}", wax.call(&r))?,
+        What::Call { request: Some(r) } => writeln!(out, "{}", call::answer(&wax, &r))?,
         What::Call { request: None } => call::serve(&wax, io::stdin().lock(), out)?,
         What::Mcp { .. } | What::Hook { .. } | What::Connect { .. } | What::Disconnect { .. } => {
             unreachable!()

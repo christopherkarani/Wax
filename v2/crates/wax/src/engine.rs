@@ -285,7 +285,7 @@ impl Shared {
         }
         store.is_none()
     }
-    fn is_paused(&self) -> bool {
+    pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
     }
     /// Whether to put down what takes long.
@@ -312,9 +312,9 @@ impl Shared {
     }
 
     /// Shares what is new, for as long as there is time.
-    pub fn sync(&self, hurry: bool, end: Option<Instant>) -> Result<Option<Synced>> {
+    pub fn sync(&self, end: Option<Instant>) -> Result<Option<Synced>> {
         let go = || !self.stops() && end.is_none_or(|e| Instant::now() < e);
-        let done = self.store()?.sync(hurry, &go)?;
+        let done = self.store()?.sync(&go)?;
         if let Some(d) = &done {
             let mut s = self.state();
             s.sharing_trouble = None;
@@ -333,7 +333,7 @@ impl Shared {
         let done = self
             .store()
             .and_then(|s| Ok(s.sharing()?.is_some() && s.has_news()?))
-            .and_then(|due| if due { self.sync(false, None).map(|_| ()) } else { Ok(()) });
+            .and_then(|due| if due { self.sync(None).map(|_| ()) } else { Ok(()) });
         // Whether all that was there is here now, and the other way round.
         let is_done = done.is_ok()
             && self.store().and_then(|s| Ok(s.sharing()?.is_some() && !s.has_news()?)).unwrap_or(false);

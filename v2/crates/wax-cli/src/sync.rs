@@ -126,7 +126,12 @@ pub fn after_forgetting(wax: &Wax, out: &mut impl Write) -> Outcome {
         )?);
     };
     if !done.clean {
-        writeln!(out, "It is still in the shared folder. Wax tries again later.")?;
+        let still = if done.unreadable + done.waiting == 0 {
+            "It is still in the shared folder."
+        } else {
+            "It may still be in the shared folder, where some files cannot be read yet."
+        };
+        writeln!(out, "{still} Wax tries again later.")?;
     }
     let left: Vec<String> =
         done.devices.iter().filter(|d| d.to_forget > 0).map(|d| line(&d.name, 40)).collect();

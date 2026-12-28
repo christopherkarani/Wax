@@ -1062,6 +1062,22 @@ fn several_devices_remember_the_same() {
     {
         assert!(agent(no).unwrap_err().contains("only the user can decide"), "{no:?}");
     }
+    // Nor by the way that programs use.
+    let ask = |request: Value| -> Value {
+        serde_json::from_str(&agent(&["call", &request.to_string()]).unwrap()).unwrap()
+    };
+    for no in [
+        json!({"do": "share", "folder": at, "name": "x"}),
+        json!({"do": "join_sharing", "folder": at, "code": code, "name": "x"}),
+        json!({"do": "remove_device", "id": "x"}),
+        json!({"do": "stop_sharing"}),
+    ] {
+        let why = ask(no)["error"]["message"].to_string();
+        assert!(why.contains("only the user can decide"), "{why}");
+    }
+    let sharing = ask(json!({"do": "sharing"}));
+    assert_eq!(sharing["ok"]["sharing"]["name"], "Mac");
+    assert!(sharing["ok"]["sharing"]["code"].is_null() && !sharing.to_string().contains(code.trim()));
 
     // What one forgets goes everywhere, and whoever forgets it hears who has yet to follow.
     let told = on(&mac, &["forget", "m1", "--yes"]).unwrap();
