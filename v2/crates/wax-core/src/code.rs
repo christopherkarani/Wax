@@ -149,7 +149,27 @@ impl Counter for Plain {
             }
             total
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+        // SAFETY: the program is made for these instructions, and both sides are 48 bytes.
+        unsafe {
+            use std::arch::wasm32::*;
+            let c: *const v128 = c.as_ptr().cast();
+            let mut total = u32x4_splat(0);
+            for i in 0..3 {
+                let word = v128_load(c.add(i));
+                // As above.
+                let mut sum = u8x16_splat(0);
+                for plane in p.planes.iter().rev() {
+                    let differ =
+                        u8x16_popcnt(v128_xor(v128_load(plane.as_ptr().cast::<v128>().add(i)), word));
+                    sum = u8x16_add(u8x16_add(sum, sum), differ);
+                }
+                total = u32x4_add(total, u32x4_extadd_pairwise_u16x8(u16x8_extadd_pairwise_u8x16(sum)));
+            }
+            let two = u64x2_add(u64x2_extend_low_u32x4(total), u64x2_extend_high_u32x4(total));
+            (u64x2_extract_lane::<0>(two) + u64x2_extract_lane::<1>(two)) as u32
+        }
+        #[cfg(not(any(target_arch = "aarch64", all(target_family = "wasm", target_feature = "simd128"))))]
         p.distance(c)
     }
 }

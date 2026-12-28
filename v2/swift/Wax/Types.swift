@@ -449,7 +449,7 @@ public struct Device: Decodable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// What came of sharing what is new.
+/// What came of sharing what is new since this was last asked, whether by itself or not.
 public struct Synced: Decodable, Hashable, Sendable {
     /// Memories that came from other devices.
     public let new: Int

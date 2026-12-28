@@ -42,11 +42,12 @@ those of LongMemEval that is 7.6 GB, and 1.6 million passages. On the same machi
 
 | | 246,595 messages | A million |
 | --- | --- | --- |
-| Search everywhere, p50 and p95 | 9 and 14 ms | 16 and 23 ms |
-| The same with reading the question | 17 and 27 ms | 23 and 37 ms |
-| Brief from one of 2,000 projects | | 19 and 24 ms |
-| Save | | 0.4 and 0.9 ms |
-| Open and first question | | 34 ms |
+| Search everywhere, p50 and p95 | 9 and 14 ms | 14 and 19 ms |
+| The same with reading the question | 17 and 27 ms | 21 and 31 ms |
+| Brief from everywhere, with reading the question | | 42 and 56 ms |
+| Brief from one of 2,000 projects | | 20 and 31 ms |
+| Save | | 0.2 and 1.4 ms |
+| Open and first question | | 30 ms |
 | Forget one for good | | 0.5 s |
 
 Right after a restart, with nothing of it in memory yet (`echo 3 > /proc/sys/vm/drop_caches`), the first

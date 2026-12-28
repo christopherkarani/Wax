@@ -1,0 +1,13 @@
+<!doctype html>
+<title>Saves without a pause</title>
+<script type="module">
+  import { Wax } from "../index.js";
+
+  const round = location.hash.slice(1);
+  const wax = await Wax.open("demo checks");
+  for (let i = 0; ; i++) {
+    const texts = Array.from({ length: 1 + (i % 3) }, (_, k) => `Round ${round}, save ${i}, part ${k}`);
+    await wax.rememberAll(texts);
+    parent.postMessage({ confirmed: texts }, "*");
+  }
+</script>

@@ -24,13 +24,13 @@ use crate::{
     Error, Id, Result, Store, begin, log,
     merge::{Line, merge},
     ranges::Ranges,
-    segments::{lock, sync_folder},
+    segments::{Lock, sync_folder},
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs::{self, File, TryLockError},
+    fs::{self, File},
     io::{ErrorKind, Write},
     ops::Bound,
     path::{Path, PathBuf},
@@ -419,10 +419,10 @@ fn write(path: &Path, what: &[u8]) -> Result<()> {
 
 /// Locked by the one program that syncs. Closing the file is not enough to let go of it: a program that
 /// this one is just starting has it open too, for a moment.
-struct Syncing(File);
+struct Syncing(Lock);
 impl Drop for Syncing {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        let _ = self.0.give_back();
     }
 }
 
@@ -510,8 +510,8 @@ impl Store {
         let before = self.shared_folder()?;
         self.change(unshare)?;
         // Another program may be syncing, and notices soon.
-        let syncing = Syncing(lock(&self.folder.join("lock-sync"))?);
-        syncing.0.lock()?;
+        let syncing = Syncing(Lock::open(&self.folder.join("lock-sync"))?);
+        syncing.0.take()?;
         // If the folder is out of reach, the others can still take this device off their list.
         if let Some((s, id)) = before
             && let Ok(folder) = Folder::open(&s.folder, id, &s.code)
@@ -591,10 +591,9 @@ impl Store {
         if log::is_newer(&self.reader().db)? {
             return Err(Error::Newer);
         }
-        let syncing = Syncing(lock(&self.folder.join("lock-sync"))?);
-        match syncing.0.try_lock() {
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            locked => locked.map_err(std::io::Error::from)?,
+        let syncing = Syncing(Lock::open(&self.folder.join("lock-sync"))?);
+        if !syncing.0.try_take()? {
+            return Ok(None);
         }
         let (s, id) = self.shared_folder()?.ok_or(NOT_SHARED)?;
         let folder = Folder::open(&s.folder, id, &s.code)?;
@@ -603,31 +602,24 @@ impl Store {
         let done = Synced::default();
         let mut sync =
             Sync { store: self, folder, id, go, done, there: BTreeSet::new(), last: None, unread: None };
-        let devices = sync.folder.devices()?;
-        sync.fetch()?;
-        let before = self.last()?;
-        sync.publish(&devices)?;
-        sync.tidy()?;
-        sync.done.clean = sync.scrub()?;
-        sync.pack()?;
-        let told = sync.say_what_is_here(&s.name, &devices)?;
-        sync.done.devices = self.compare(sync.folder.devices()?)?;
-        // Files that are damaged for good do not change that. Another look now and then is enough.
-        let clean = sync.done.clean || !sync.done.damaged.is_empty();
-        let mut files = sync.folder.list("log")?;
-        // Others may have written some meanwhile that nobody has looked at here.
-        let known = sync.files()?;
-        files.retain(|f| sync.there.contains(f) || known.contains_key(f));
-        let seen = (told && sync.done.unreadable == 0 && sync.done.waiting == 0 && clean).then_some((
-            before,
-            files,
-            log::now(),
-        ));
-        if seen.is_none() {
-            sync.folder.bring()?;
+        let done = sync.run(&s.name);
+        // Even if something went wrong after that.
+        let mut tally = self.tally();
+        for (all, more) in tally.iter_mut().zip([sync.done.new, sync.done.sent, sync.done.erased]) {
+            *all += more;
         }
-        *self.synced.lock().unwrap_or_else(|e| e.into_inner()) = seen;
+        drop(tally);
+        done?;
         Ok(Some(sync.done))
+    }
+
+    /// How many memories came, were sent and were erased by all that [`sync`](Self::sync) did since this was last
+    /// asked, in any thread.
+    pub fn synced_since(&self) -> [usize; 3] {
+        std::mem::take(&mut *self.tally())
+    }
+    fn tally(&self) -> MutexGuard<'_, [usize; 3]> {
+        self.tally.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether the last sync got everything done. If not, there is no point in trying again at once.
@@ -684,6 +676,34 @@ struct Sync<'a> {
 }
 
 impl Sync<'_> {
+    fn run(&mut self, name: &str) -> Result<()> {
+        let devices = self.folder.devices()?;
+        self.fetch()?;
+        let before = self.store.last()?;
+        self.publish(&devices)?;
+        self.tidy()?;
+        self.done.clean = self.scrub()?;
+        self.pack()?;
+        let told = self.say_what_is_here(name, &devices)?;
+        self.done.devices = self.store.compare(self.folder.devices()?)?;
+        // Files that are damaged for good do not change that. Another look now and then is enough.
+        let clean = self.done.clean || !self.done.damaged.is_empty();
+        let mut files = self.folder.list("log")?;
+        // Others may have written some meanwhile that nobody has looked at here.
+        let known = self.files()?;
+        files.retain(|f| self.there.contains(f) || known.contains_key(f));
+        let seen = (told && self.done.unreadable == 0 && self.done.waiting == 0 && clean).then_some((
+            before,
+            files,
+            log::now(),
+        ));
+        if seen.is_none() {
+            self.folder.bring()?;
+        }
+        *self.store.synced.lock().unwrap_or_else(|e| e.into_inner()) = seen;
+        Ok(())
+    }
+
     fn go(&self) -> Result<()> {
         if !(self.go)() {
             return Err(Error::Paused);

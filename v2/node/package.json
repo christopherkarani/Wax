@@ -21,6 +21,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "calls.js",
+    "calls.d.ts",
     "command.js",
     "bin"
   ],

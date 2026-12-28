@@ -42,6 +42,24 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: python3 bench/run.py locomo
 
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: |
+          rustup target add wasm32-wasip1
+          sudo apt-get update -q
+          sudo apt-get install -yq clang llvm wasi-libc
+      - run: web/build.sh
+      - run: cd web && node --test test/crash.test.js
+      - run: cd web && npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium firefox webkit
+      - run: cd web && WAX_BROWSER=chromium node --test test/browser.test.js
+      - run: cd web && WAX_BROWSER=firefox node --test test/browser.test.js
+        if: always()
+      - run: cd web && WAX_BROWSER=webkit node --test test/browser.test.js
+        if: always()
+
   # Everything on the Mac in one job, because there are few of these computers.
   mac:
     runs-on: macos-26

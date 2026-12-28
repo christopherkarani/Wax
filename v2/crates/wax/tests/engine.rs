@@ -901,6 +901,9 @@ fn shares_by_itself_what_is_new() {
         all.iter().any(|e| e.text.as_deref() == Some(text))
     };
     assert!(soon(|| has(&phone, "The boat is called Seabird.")));
+    // Whoever asks is told what came all the same, once.
+    assert_eq!(phone.sync(LONG, false).unwrap().unwrap().new, 1);
+    assert_eq!(phone.sync(LONG, false).unwrap().unwrap().new, 0);
     let id = phone.remember(said("The harbour closes at ten.")).unwrap();
     assert!(soon(|| has(&mac, "The harbour closes at ten.")));
     let ask = Ask { patience: LONG, ..Ask::new("until when is the port open?") };

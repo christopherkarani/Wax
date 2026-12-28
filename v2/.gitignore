@@ -7,3 +7,5 @@
 /python/dist/
 /node/dist/
 __pycache__/
+/web/dist/
+/web/node_modules/

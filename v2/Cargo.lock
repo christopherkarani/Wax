@@ -823,6 +823,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wax-web"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "wax",
+]
+
+[[package]]
 name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

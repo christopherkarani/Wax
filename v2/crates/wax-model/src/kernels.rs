@@ -341,6 +341,125 @@ pub mod arm {
     }
 }
 
+/// Which instructions there are is settled when a program for a browser is made, not when it runs.
+#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+pub mod wasm {
+    use super::{Kernel, TR, WR};
+    use std::arch::wasm32::*;
+
+    pub struct Simd128;
+
+    type Four = [v128; 4];
+
+    macro_rules! each {
+        ($f:ident, $($a:ident),+) => { [$f($($a[0]),+), $f($($a[1]),+), $f($($a[2]),+), $f($($a[3]),+)] };
+    }
+
+    #[inline(always)]
+    fn total(a: v128) -> i32 {
+        let two = i32x4_add(a, i32x4_shuffle::<2, 3, 0, 1>(a, a));
+        i32x4_extract_lane::<0>(two) + i32x4_extract_lane::<1>(two)
+    }
+
+    impl Kernel for Simd128 {
+        type F = Four;
+
+        ops! {
+            splat(v: f32) -> Four = [f32x4_splat(v); 4];
+            load(v: &[f32; 16]) -> Four = {
+                let p: *const v128 = v.as_ptr().cast();
+                [v128_load(p), v128_load(p.add(1)), v128_load(p.add(2)), v128_load(p.add(3))]
+            };
+            store(v: Four, to: &mut [f32; 16]) -> () = for i in 0..4 {
+                v128_store(to.as_mut_ptr().cast::<v128>().add(i), v[i]);
+            };
+            add(a: Four, b: Four) -> Four = each!(f32x4_add, a, b);
+            sub(a: Four, b: Four) -> Four = each!(f32x4_sub, a, b);
+            mul(a: Four, b: Four) -> Four = each!(f32x4_mul, a, b);
+            div(a: Four, b: Four) -> Four = each!(f32x4_div, a, b);
+            // `pmax(b, a)` is `if b < a { a } else { b }`.
+            max(a: Four, b: Four) -> Four = each!(f32x4_pmax, b, a);
+            if_negative(x: Four, yes: Four, no: Four) -> Four = {
+                let zero = f32x4_splat(0.0);
+                let one = |x, yes, no| v128_bitselect(yes, no, f32x4_lt(x, zero));
+                each!(one, x, yes, no)
+            };
+            power_of_two(n: Four) -> Four = {
+                let one = |n| i32x4_shl(i32x4_add(n, i32x4_splat(127)), 23);
+                each!(one, n)
+            };
+        }
+
+        #[cfg(target_feature = "relaxed-simd")]
+        #[inline(always)]
+        unsafe fn dot(x: [*const u8; TR], w: [*const i8; WR], n: usize) -> [[i32; WR]; TR] {
+            // SAFETY: the caller promises `n` readable bytes.
+            unsafe {
+                let whole = n & !15;
+                let mut out = [[0i32; WR]; TR];
+                for (x, out) in x.into_iter().zip(&mut out) {
+                    // The instruction gives the same everywhere only if one side is below 128. So the last
+                    // bit of each byte is counted by itself, and the others twice.
+                    let (mut high, mut low) = ([i32x4_splat(0); WR], [i32x4_splat(0); WR]);
+                    let mut i = 0;
+                    while i < whole {
+                        let x = v128_load(x.add(i).cast());
+                        let (h, l) = (u8x16_shr(x, 1), v128_and(x, u8x16_splat(1)));
+                        for r in 0..WR {
+                            let w = v128_load(w[r].add(i).cast());
+                            high[r] = i32x4_relaxed_dot_i8x16_i7x16_add(w, h, high[r]);
+                            low[r] = i32x4_relaxed_dot_i8x16_i7x16_add(w, l, low[r]);
+                        }
+                        i += 16;
+                    }
+                    for r in 0..WR {
+                        out[r] = total(i32x4_add(i32x4_add(high[r], high[r]), low[r]));
+                        for j in whole..n {
+                            out[r] += *x.add(j) as i32 * *w[r].add(j) as i32;
+                        }
+                    }
+                }
+                out
+            }
+        }
+
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        #[inline(always)]
+        unsafe fn dot(x: [*const u8; TR], w: [*const i8; WR], n: usize) -> [[i32; WR]; TR] {
+            // SAFETY: the caller promises `n` readable bytes.
+            unsafe {
+                let mut acc = [[i32x4_splat(0); WR]; TR];
+                let whole = n & !7;
+                // Two rows of tokens at a time, because a processor may have only 16 places for this.
+                for (x, acc) in x.as_chunks::<2>().0.iter().zip(acc.as_chunks_mut::<2>().0) {
+                    let mut sums = *acc;
+                    let mut i = 0;
+                    while i < whole {
+                        let xs = x.map(|x| i16x8_load_extend_u8x8(x.add(i)));
+                        for r in 0..WR {
+                            let w = i16x8_load_extend_i8x8(w[r].add(i));
+                            sums[0][r] = i32x4_add(sums[0][r], i32x4_dot_i16x8(xs[0], w));
+                            sums[1][r] = i32x4_add(sums[1][r], i32x4_dot_i16x8(xs[1], w));
+                        }
+                        i += 8;
+                    }
+                    *acc = sums;
+                }
+                let mut out = [[0i32; WR]; TR];
+                for t in 0..TR {
+                    for r in 0..WR {
+                        out[t][r] = total(acc[t][r]);
+                        for j in whole..n {
+                            out[t][r] += *x[t].add(j) as i32 * *w[r].add(j) as i32;
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
 /// `c[0] + c[1] x + c[2] x^2 ...`
 #[inline(always)]
 unsafe fn polynomial<K: Kernel, const N: usize>(x: K::F, c: [f32; N]) -> K::F {
@@ -497,6 +616,8 @@ mod tests {
                 if std::arch::is_aarch64_feature_detected!("dotprod") {
                     $check::<arm::DotProd>();
                 }
+                #[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+                $check::<wasm::Simd128>();
             }
         };
     }

@@ -9,6 +9,8 @@
 //!
 //! [segments]: wax_core::segment
 
+#[cfg(target_family = "wasm")]
+mod local_time;
 mod log;
 mod merge;
 mod ranges;
@@ -39,7 +41,7 @@ use std::{
     fmt,
     fs::File,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, TryLockError},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -118,9 +120,10 @@ pub struct Store {
     reader: Mutex<view::Reader>,
     keeper: Mutex<segments::Keeper>,
     /// Locked by the one program that reads new texts in the background.
-    reading: File,
+    reading: segments::Lock,
     /// What there was when this last synced: how far the log went, the files in the folder, and when.
     synced: Mutex<Option<(u64, BTreeSet<Id>, i64)>>,
+    tally: Arc<Mutex<[usize; 3]>>,
 }
 
 /// Where a store is that was open before.
@@ -129,13 +132,15 @@ pub struct Place {
     codes: Codes,
     patience: Duration,
     this: String,
+    tally: Arc<Mutex<[usize; 3]>>,
 }
 
 impl Place {
     /// Opens the store again. Fails if it is gone, or if there is another one in its place.
     pub fn open(&self) -> Result<Store> {
         log::same_file(&self.folder, &self.this)?;
-        let store = Store::open_for(&self.folder, self.codes, self.patience)?;
+        let mut store = Store::open_for(&self.folder, self.codes, self.patience)?;
+        store.tally = self.tally.clone();
         if store.this == self.this { Ok(store) } else { Err(Error::Changed) }
     }
 }
@@ -185,8 +190,9 @@ impl Store {
             writer: Mutex::new(writer),
             reader: Mutex::new(view::Reader::new(connect(&file, patience)?)),
             keeper: Mutex::new(segments::Keeper::new(connect(&file, patience)?, folder)?),
-            reading: segments::lock(&folder.join("lock-reading"))?,
+            reading: segments::Lock::open(&folder.join("lock-reading"))?,
             synced: Mutex::new(None),
+            tally: Arc::default(),
         };
         store.adopt()?;
         Ok(store)
@@ -198,9 +204,8 @@ impl Store {
 
     /// What it takes to open this store again after it was dropped.
     pub fn place(&self) -> Place {
-        let (folder, codes, patience, this) =
-            (self.folder.clone(), self.codes, self.patience, self.this.clone());
-        Place { folder, codes, patience, this }
+        let (folder, this, tally) = (self.folder.clone(), self.this.clone(), self.tally.clone());
+        Place { folder, codes: self.codes, patience: self.patience, this, tally }
     }
 
     /// A thread that panicked while holding a connection has already rolled back what it was doing.
@@ -285,6 +290,11 @@ fn connect(file: &Path, patience: Duration) -> Result<Connection> {
     // Text that is forgotten is overwritten, not just marked as free.
     c.pragma_update(None, "secure_delete", true)?;
     c.pragma_update(None, "foreign_keys", true)?;
+    // The other journal, which `log::prepare` asks for, needs memory that connections share, and in a
+    // browser there is none. This one keeps readers out while something is written, but there is only
+    // one thread anyway.
+    #[cfg(target_family = "wasm")]
+    c.pragma_update(None, "journal_mode", "TRUNCATE")?;
     c.set_prepared_statement_cache_capacity(64);
     Ok(c)
 }

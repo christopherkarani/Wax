@@ -26,6 +26,9 @@ const ALL: RangeInclusive<u64> = 0..=u64::MAX;
 const BATCH: usize = 1 << 15;
 /// Text that a search reads itself at once, and a text that others do not have to wait for.
 const SHORT: usize = 1 << 14;
+/// In a browser there is one thread and one program. What is done in the background elsewhere is done
+/// there by [`Wax::settle`], which is to be called whenever there is time.
+const ALONE: bool = cfg!(target_family = "wasm");
 
 /// An open store of memories. Any number of threads may use it at once, and so may other programs.
 ///
@@ -113,11 +116,12 @@ impl Wax {
             changed: Condvar::new(),
             closing: AtomicBool::new(false),
         });
-        let worker = std::thread::Builder::new().name("wax".into()).spawn({
+        let work = || {
             let shared = shared.clone();
-            move || shared.work()
-        })?;
-        Ok(Self { shared, worker: Some(worker) })
+            std::thread::Builder::new().name("wax".into()).spawn(move || shared.work())
+        };
+        let worker = if ALONE { None } else { Some(work()?) };
+        Ok(Self { shared, worker })
     }
 
     /// Saves one memory. It is on disk when this returns.
@@ -204,11 +208,19 @@ impl Wax {
     /// until the time is up. Returns whether it got there.
     pub fn settle(&self, most: Duration) -> Result<bool> {
         let end = Instant::now() + most;
+        let late = || Instant::now() > end;
+        if ALONE {
+            while self.shared.store()?.expire()? || self.shared.store()?.find_rules()? {
+                if late() {
+                    return Ok(false);
+                }
+            }
+        }
         if !self.shared.read_all(end)? {
             return Ok(false);
         }
         while self.shared.store()?.tidy()? {
-            if Instant::now() > end {
+            if late() {
                 return Ok(false);
             }
         }
@@ -450,7 +462,9 @@ impl Shared {
         })?;
         let Some(mine) = mine else { return Ok(false) };
         let start = Instant::now();
-        let read = self.reader.read(&mine.todo, threads, || self.stops());
+        // Nobody else can go on with something else meanwhile if there is only one thread.
+        let late = || ALONE && end.is_some_and(|e| Instant::now() > e);
+        let read = self.reader.read(&mine.todo, threads, || self.stops() || late());
         let passages = read.iter().flat_map(|r| &r.read.passages);
         let size: usize = passages.map(|p| (p.end - p.start) as usize).sum();
         {
@@ -482,14 +496,22 @@ impl Shared {
             if self.store()?.unread(range.clone(), 1, false, |_, _| true)? == 0 {
                 return Ok(true);
             }
-            if !self.wait(finished, end) {
+            let left = end.saturating_duration_since(Instant::now());
+            if ALONE && !left.is_zero() {
+                let some = self.possible(left).clamp(1, BATCH);
+                self.read_some(range.clone(), some, false, self.threads, Some(end), |_| true)?;
+            } else if !self.wait(finished, end) {
                 return Ok(false);
             }
         }
     }
 
-    /// Waits a moment for others to read something. Returns false once it is too late.
+    /// Waits a moment for others to read something. Returns false once it is too late, or if there is
+    /// nobody else.
     fn wait(&self, finished: u64, end: Instant) -> bool {
+        if ALONE {
+            return false;
+        }
         let left = end.saturating_duration_since(Instant::now());
         let mut s = self.state();
         if s.taken.is_empty() {

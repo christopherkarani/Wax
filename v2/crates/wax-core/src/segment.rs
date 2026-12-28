@@ -7,7 +7,7 @@ use crate::{
     checksum,
     code::{BITS, Code},
 };
-use std::{fmt, ops::Range, sync::Arc};
+use std::{fmt, fs::File, io::Read, ops::Range, sync::Arc};
 
 /// Passages per block of the word list. Whole blocks that cannot win are skipped.
 pub(crate) const BLOCK: usize = 64;
@@ -81,6 +81,17 @@ impl Aligned {
             c.0[..b.len()].copy_from_slice(b);
         }
         Self { chunks, len: b.len() }
+    }
+
+    /// Everything in a file that was just opened.
+    pub fn read(mut file: File) -> std::io::Result<Self> {
+        let len = usize::try_from(file.metadata()?.len()).map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        let mut chunks: Vec<Chunk> = Vec::new();
+        chunks.try_reserve_exact(len.div_ceil(ALIGN))?;
+        chunks.resize(len.div_ceil(ALIGN), Chunk([0; ALIGN]));
+        // SAFETY: as in `as_ref`, and any bytes are a valid `Chunk`.
+        file.read_exact(unsafe { std::slice::from_raw_parts_mut(chunks.as_mut_ptr().cast(), len) })?;
+        Ok(Self { chunks, len })
     }
 }
 impl AsRef<[u8]> for Aligned {

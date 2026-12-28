@@ -12,7 +12,7 @@ use crate::{
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, ToSql, Transaction, params};
 use std::{
-    fs::{self, File, TryLockError},
+    fs::{self, File},
     io::Write,
     ops::RangeInclusive,
     path::Path,
@@ -110,25 +110,58 @@ pub(crate) enum Broken {
 /// process does it at a time. The system unlocks it when a process ends, however it ends.
 pub(crate) struct Keeper {
     db: Connection,
-    lock: File,
+    lock: Lock,
 }
 impl Keeper {
     pub fn new(db: Connection, folder: &Path) -> Result<Self> {
-        Ok(Self { db, lock: lock(&folder.join("lock"))? })
+        Ok(Self { db, lock: Lock::open(&folder.join("lock"))? })
     }
 }
 
-/// Opens a file that is there only to be locked.
-pub(crate) fn lock(file: &Path) -> Result<File> {
-    // Windows locks only files that are open for reading or for all of writing.
-    Ok(File::options().read(true).write(true).create(true).truncate(false).open(file)?)
+/// A file that is there only to be locked.
+pub(crate) struct Lock(#[cfg_attr(target_family = "wasm", expect(dead_code))] File);
+impl Lock {
+    pub fn open(file: &Path) -> Result<Self> {
+        // Windows locks only files that are open for reading or for all of writing.
+        Ok(Self(File::options().read(true).write(true).create(true).truncate(false).open(file)?))
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+impl Lock {
+    /// Waits for whoever has it.
+    pub fn take(&self) -> Result<()> {
+        Ok(self.0.lock()?)
+    }
+    /// Returns whether it was free.
+    pub fn try_take(&self) -> Result<bool> {
+        match self.0.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            locked => Ok(locked.map(|()| true).map_err(std::io::Error::from)?),
+        }
+    }
+    pub fn give_back(&self) -> Result<()> {
+        Ok(self.0.unlock()?)
+    }
+}
+/// In a browser nothing can lock a file. Whoever opens the store there sees to it that nobody else does.
+#[cfg(target_family = "wasm")]
+impl Lock {
+    pub fn take(&self) -> Result<()> {
+        Ok(())
+    }
+    pub fn try_take(&self) -> Result<bool> {
+        Ok(true)
+    }
+    pub fn give_back(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// While this is there, no other program reads new texts in the background.
-pub struct Reading<'a>(&'a File);
+pub struct Reading<'a>(&'a Lock);
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        let _ = self.0.give_back();
     }
 }
 
@@ -248,11 +281,7 @@ impl Store {
     /// Keeps all other programs from reading new texts in the background until the result is
     /// dropped, so that they do not all read the same ones. `None` if one of them is at it.
     pub fn reading(&self) -> Result<Option<Reading<'_>>> {
-        match self.reading.try_lock() {
-            Ok(()) => Ok(Some(Reading(&self.reading))),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(e.into()),
-        }
+        Ok(self.reading.try_take()?.then(|| Reading(&self.reading)))
     }
 
     /// The place in the log of the newest entry.
@@ -324,15 +353,12 @@ impl Store {
         };
         let k = &mut *keeper;
         if wait {
-            k.lock.lock()?;
-        } else {
-            match k.lock.try_lock() {
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                locked => locked.map_err(std::io::Error::from)?,
-            }
+            k.lock.take()?;
+        } else if !k.lock.try_take()? {
+            return Ok(None);
         }
         let done = f(&mut k.db);
-        k.lock.unlock()?;
+        k.lock.give_back()?;
         done.map(Some)
     }
 

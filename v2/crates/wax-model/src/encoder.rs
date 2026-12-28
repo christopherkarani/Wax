@@ -59,6 +59,8 @@ pub enum Isa {
     Avx512Vnni,
     #[cfg(target_arch = "aarch64")]
     DotProd,
+    #[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+    Simd128,
 }
 
 impl Isa {
@@ -83,6 +85,8 @@ impl Isa {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
             all.push(Isa::DotProd);
         }
+        #[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+        all.push(Isa::Simd128);
         all
     }
 }
@@ -171,6 +175,8 @@ impl Encoder {
                 Isa::Avx512Vnni => self.forward_avx512(ids, s, out),
                 #[cfg(target_arch = "aarch64")]
                 Isa::DotProd => self.forward::<kernels::arm::DotProd>(ids, s, out),
+                #[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+                Isa::Simd128 => self.forward::<kernels::wasm::Simd128>(ids, s, out),
             }
         }
     }

@@ -93,14 +93,23 @@ impl Wax {
 
     /// Shares what is new now, and for as long as `most`. Then `None`, and the next time goes on from
     /// there. Whoever is in a `hurry` does not wait for files that a service has yet to bring.
+    ///
+    /// The numbers are of all that was shared since this last returned some, by itself or not. Otherwise
+    /// they would depend on who was quicker.
     pub fn sync(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
         let end = Instant::now() + most;
         let nap = || std::thread::sleep(Duration::from_millis(50));
         let mut before: Option<Synced> = None;
         let mut patience = Patience::new(end);
+        let counted = |mut done: Synced| {
+            if let Ok(store) = self.shared.store() {
+                [done.new, done.sent, done.erased] = store.synced_since();
+            }
+            Ok(Some(done))
+        };
         loop {
             // Another program may be at it. It may not have seen what was saved last.
-            let mut done = match self.shared.sync(Some(end)) {
+            let done = match self.shared.sync(Some(end)) {
                 Ok(None) if Instant::now() < end => {
                     nap();
                     continue;
@@ -110,18 +119,14 @@ impl Wax {
                 Ok(Some(done)) => done,
                 other => return other,
             };
-            if let Some(b) = &before {
-                (done.new, done.sent, done.erased) =
-                    (done.new + b.new, done.sent + b.sent, done.erased + b.erased);
-            }
             // The service may bring more. If it cannot, that ends soon as well.
             let stuck = before.as_ref().is_some_and(|b| b.unreadable == done.unreadable);
             if hurry || done.unreadable == 0 || stuck {
-                return Ok(Some(done));
+                return counted(done);
             }
             while patience.is_worth_it(self)? {}
             if self.shared.store()?.is_waiting() || Instant::now() >= end {
-                return Ok(Some(done));
+                return counted(done);
             }
             before = Some(done);
         }

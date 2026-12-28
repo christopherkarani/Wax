@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wax in your browser</title>
+<meta name="claude:search" content="A page to try Wax, a memory for AI agents, inside a web browser. Save sentences, ask questions in other words, see what a language model would get to read, and run checks. Everything stays in the browser.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wide">
+    <h1>Wax in your browser</h1>
+    <p id="state" role="status">Starting…</p>
+    <progress id="progress" max="1" value="0" hidden></progress>
+    <form id="ask">
+      <label for="question">Ask in your own words</label>
+      <div class="row">
+        <input id="question" autocomplete="off" placeholder="when do I have to pay for the flat?" required>
+        <button>Ask</button>
+      </div>
+    </form>
+    <p id="tries" class="chips"></p>
+  </div>
+</header>
+
+<main class="wide">
+  <section id="answers">
+    <h2>What it finds</h2>
+    <p id="took" class="quiet">Ask something, or start with 40 made-up memories.</p>
+    <p><button id="fill" class="plain" type="button">Save 40 examples</button></p>
+    <ol id="hits"></ol>
+    <details>
+      <summary>What a language model would get to read</summary>
+      <pre id="brief">Ask something first.</pre>
+    </details>
+  </section>
+
+  <section>
+    <h2>Save something</h2>
+    <form id="save">
+      <label for="text">It is on the disk of this device once it appears below. Nothing is sent anywhere.</label>
+      <textarea id="text" rows="3" placeholder="The spare key is under the blue flower pot." required></textarea>
+      <div class="row">
+        <select id="who" aria-label="Who said it">
+          <option value="user">I said it</option>
+          <option value="agent">An agent said it</option>
+        </select>
+        <button>Save</button>
+      </div>
+    </form>
+    <h2>Rules it found</h2>
+    <p class="quiet">What you ask for from now on, such as “always answer in French”. Every brief begins with these.</p>
+    <ul id="rules"></ul>
+    <h2 id="count">Memories</h2>
+    <ul id="memories"></ul>
+  </section>
+</main>
+
+<section id="checks">
+  <div class="wide">
+    <h2>Checks</h2>
+    <p>They use stores of their own and leave your memories alone. All of them take about a minute.</p>
+    <p><button id="run" type="button">Run the checks</button></p>
+    <ul id="results"></ul>
+  </div>
+</section>
+<script type="module" src="demo.js"></script>
+</body>
+</html>

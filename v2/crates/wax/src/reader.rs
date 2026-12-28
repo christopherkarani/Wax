@@ -43,6 +43,12 @@ impl Reader {
         Ok(Arc::new(Self::new(model, Cut::default())))
     }
 
+    /// Uses a model file that is in memory in place, if it starts on a 64-byte boundary.
+    pub fn from_static(file: &'static [u8]) -> wax_store::Result<Arc<Self>> {
+        let model = wax_model::ModelFile::from_static(file).and_then(|f| Model::load(&f));
+        Ok(Arc::new(Self::new(model.map_err(|e| Error::Model(e.to_string()))?, Cut::default())))
+    }
+
     /// The model that is part of this program, loaded once.
     #[cfg(feature = "bundled-model")]
     pub fn bundled() -> Arc<Self> {
@@ -51,10 +57,7 @@ impl Reader {
         static FILE: &Aligned<[u8]> =
             &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/e5-small-v2.waxm")));
         static READER: std::sync::OnceLock<Arc<Reader>> = std::sync::OnceLock::new();
-        let load = || {
-            let model = wax_model::ModelFile::from_static(&FILE.0).and_then(|f| Model::load(&f));
-            Arc::new(Self::new(model.expect("the model in this program is whole"), Cut::default()))
-        };
+        let load = || Self::from_static(&FILE.0).expect("the model in this program is whole");
         READER.get_or_init(load).clone()
     }
 

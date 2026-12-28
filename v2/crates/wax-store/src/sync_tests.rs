@@ -915,8 +915,8 @@ fn does_not_wait_for_other_programs_to_let_go() {
     a.sync();
     bring();
     // Another program does upkeep, so the old text may still be in a file of this store.
-    let lock = segments::lock(&b.dir.path().join("store/lock")).unwrap();
-    lock.lock().unwrap();
+    let lock = segments::Lock::open(&b.dir.path().join("store/lock")).unwrap();
+    lock.take().unwrap();
     // Something is over in the meantime, too.
     std::thread::sleep(Duration::from_millis(320));
     let start = Instant::now();
@@ -931,7 +931,7 @@ fn does_not_wait_for_other_programs_to_let_go() {
     };
     let before = held(b);
     assert!(b.store().has_news().unwrap());
-    lock.unlock().unwrap();
+    lock.give_back().unwrap();
     b.sync();
     assert!(held(b) != before && !b.store().has_news().unwrap());
 }

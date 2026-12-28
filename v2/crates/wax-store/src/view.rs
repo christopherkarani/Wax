@@ -14,7 +14,7 @@ use std::{
 };
 use wax_core::{
     index::{Gone, Part},
-    segment::{Aligned, Damaged, Segment},
+    segment::{Aligned, Bytes, Damaged, Segment},
 };
 
 #[derive(Clone)]
@@ -90,10 +90,19 @@ pub(crate) fn open_segment(path: &Path) -> Result<std::result::Result<Segment, D
     if file.metadata()?.len() == 0 {
         return Ok(Err(Damaged("it is empty")));
     }
+    Ok(Segment::open(bytes_of(file)?))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn bytes_of(file: File) -> Result<Bytes> {
     // SAFETY: a segment file is written under another name, moved into place, and never changed
     // after that. It may be deleted, which leaves the map as it is.
-    let map = unsafe { memmap2::Mmap::map(&file)? };
-    Ok(Segment::open(Arc::new(map)))
+    Ok(Arc::new(unsafe { memmap2::Mmap::map(&file)? }))
+}
+/// In a browser a file cannot be a part of memory, only be copied there.
+#[cfg(target_family = "wasm")]
+fn bytes_of(file: File) -> Result<Bytes> {
+    Ok(Arc::new(Aligned::read(file)?))
 }
 
 impl Store {

@@ -322,7 +322,7 @@ class Sharing:
 
 @dataclass(frozen=True, slots=True)
 class Synced:
-    """What came of sharing what is new."""
+    """What came of sharing what is new since this was last asked, whether by itself or not."""
 
     new: int
     """Memories that came from other devices."""
