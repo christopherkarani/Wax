@@ -11,6 +11,7 @@ final class Model {
         ?? URL.applicationSupportDirectory.appending(path: "Wax/memory.wax", directoryHint: .isDirectory)
 
     private(set) var wax: WaxStore?
+    private(set) var cannotOpen = false
     private(set) var stats: Stats?
     private(set) var spaces: [Space] = []
     /// Goes up whenever something in the store changed, by whichever program.
@@ -42,6 +43,7 @@ final class Model {
         do {
             wax = try await WaxStore.open(at: folder)
         } catch {
+            cannotOpen = true
             problem = "The store in \(folder.path(percentEncoded: false)) cannot be opened: \(error.localizedDescription)"
             return
         }
@@ -51,9 +53,9 @@ final class Model {
         }
     }
 
-    /// The store, once it is open. Nil if that did not work or the task was cancelled.
-    func opened() async -> WaxStore? {
-        while wax == nil && problem == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+    /// The store, once it is open. Nil if that did not work, which the window already says.
+    func opened() async throws -> WaxStore? {
+        while wax == nil && !cannotOpen { try await Task.sleep(for: .milliseconds(20)) }
         return wax
     }
 

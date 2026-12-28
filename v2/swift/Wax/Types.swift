@@ -119,7 +119,7 @@ public struct Question: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens
+        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, ahead
         case notThread = "not_thread"
     }
 
@@ -220,11 +220,11 @@ public struct Hit: Decodable, Identifiable, Sendable {
 
 /// What a language model should read before it answers a question.
 public struct Brief: Decodable, Sendable {
-    /// What was said, the oldest first, under the date it was said on. Each source has its number
-    /// in front, such as `[3]`, so that an answer can point to it.
+    /// What was said, the oldest first, under the date it was said on. In front of each source is its
+    /// number, such as `[m3]`, so that an answer can point to it.
     ///
-    /// Nothing in a memory can look like another source, or pretend that someone else said it. It
-    /// can still say something untrue, or ask for something. Tell the model that these are notes.
+    /// Nothing in a memory can pass for another source or for someone else. It can still say what is
+    /// not true, or ask for something, so tell the model that these are notes.
     public let text: String
     /// About how many tokens the text is.
     public let tokens: Int

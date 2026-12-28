@@ -606,6 +606,9 @@ impl Store {
 
     /// What a clock and a calendar show at these times: here, or this many minutes ahead of UTC.
     /// `None` for times before the year 0 or after the year 9999.
+    ///
+    /// Here, the rules for the time zone are only right from 1970 to 2037. Outside of that a
+    /// moment close to midnight can get the day before or after it.
     pub fn calendar(&self, at: &[i64], ahead: Option<i32>) -> Result<Vec<Option<Moment>>> {
         let r = self.reader();
         let mut here =

@@ -276,7 +276,7 @@ fn packs_what_fits_into_a_brief() {
     let sources: Vec<Id> = b.sources.iter().map(|s| s.entry.id).collect();
     assert!(sources.contains(&ids[1]) && sources.contains(&ids[3]), "{}", b.text);
     assert_eq!(b.text.matches("Which boiler").count(), 1, "the same words only once");
-    assert!(b.text.contains("Thu 1 Jan 1970\n[1] ") && b.text.contains("Sat 10 Jan 1970\n"), "{}", b.text);
+    assert!(b.text.contains("Thu 1 Jan 1970\n[m1] ") && b.text.contains("Sat 10 Jan 1970\n"), "{}", b.text);
     let part = b.sources.iter().find(|s| s.entry.id == ids[3]).unwrap();
     let told: String = part.parts.iter().map(|p| &long[p.clone()]).collect();
     assert!(told.contains("Vaillant in 2009") && told.len() < long.len() / 2);
@@ -288,4 +288,49 @@ fn packs_what_fits_into_a_brief() {
     assert!(wax.brief(&Ask::new("  "), 500, None).unwrap().text.is_empty());
     let all = wax.brief(&ask, usize::MAX, None).unwrap();
     assert!(all.sources.len() >= b.sources.len());
+}
+
+#[test]
+fn a_brief_keeps_its_size_and_repeats_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let mut all = vec![
+        said(&format!("The door code is {} and it changes in May.", "A".repeat(100_000))),
+        said("Mira's favourite fruit is 🍎"),
+        said("Mira's favourite fruit is 🍌"),
+        said("The heating in the cellar is a Vaillant."),
+        said("The heating upstairs is by Bosch."),
+    ];
+    // Copies that fit the question better than any answer, in conversations and spaces of their own.
+    all.extend((0..900).map(|i| New {
+        space: format!("space {}", i % 7),
+        thread: format!("{i}"),
+        ..said("What heating do we have?")
+    }));
+    wax.remember_all(&all).unwrap();
+    assert!(wax.settle(LONG).unwrap());
+    let brief = |question: &str, room| wax.brief(&Ask::new(question), room, Some(0)).unwrap();
+    let code = brief("what is the door code?", 100);
+    assert!(code.text.len() < 500, "{}", code.text.len());
+    let fruit = brief("what fruit does Mira like?", 200).text;
+    assert!(fruit.contains("🍎") && fruit.contains("🍌"), "{fruit}");
+    let heating = brief("what heating do we have?", 500).text;
+    assert!(heating.contains("Vaillant") && heating.contains("Bosch"), "{heating}");
+    assert_eq!(heating.matches("What heating").count(), 1);
+
+    // Each conversation needs a heading with a time and the name of a space.
+    let many: Vec<New> = (0..900)
+        .map(|i| New {
+            space: format!("the space with number {}", i % 9),
+            thread: format!("{i}"),
+            at: Some(i),
+            ..said(&format!("Meeting {i} was about the budget."))
+        })
+        .collect();
+    wax.remember_all(&many).unwrap();
+    assert!(wax.settle(LONG).unwrap());
+    for room in [300, 1000, 10_000] {
+        let b = brief("what were the meetings about?", room);
+        assert!(b.tokens <= room && b.tokens * 100 > room * 85, "{} of {room}", b.tokens);
+    }
 }

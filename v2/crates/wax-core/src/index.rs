@@ -21,6 +21,10 @@ const JOB: usize = if cfg!(test) { 2 * BLOCK } else { 1 << 15 };
 /// Below this many passages, starting threads costs more than it saves.
 const WORTH_THREADS: usize = if cfg!(test) { 2 * BLOCK } else { 1 << 16 };
 
+/// Passages to compare carefully that are worth a thread of their own: a little less than a
+/// millisecond of work.
+const CAREFUL_JOB: usize = if cfg!(test) { 16 } else { 128 };
+
 /// The passages of one segment that must no longer be found, with what they add to its totals.
 /// Taking that off makes the results the same as if they had never been saved.
 #[derive(Clone, Debug, Default)]
@@ -303,22 +307,35 @@ pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Result
     places.sort_unstable();
     places.dedup();
 
-    let mut near = vec![0u16; q.probes.len()];
-    let one = |&at: &Place| {
-        let (part, passage) = ((at >> 32) as u32, at as u32);
-        let s = parts[part as usize].segment;
-        code::nearest(&q.probes, s.codes(passage as usize), &mut near);
-        let score = q.score(near.iter().map(|&d| d as u32));
-        Found { entry: s.entries()[passage as usize], part, passage, score }
+    let compare = |places: &[Place]| {
+        let mut near = vec![0u16; q.probes.len()];
+        let one = |&at: &Place| {
+            let (part, passage) = ((at >> 32) as u32, at as u32);
+            let s = parts[part as usize].segment;
+            code::nearest(&q.probes, s.codes(passage as usize), &mut near);
+            let score = q.score(near.iter().map(|&d| d as u32));
+            Found { entry: s.entries()[passage as usize], part, passage, score }
+        };
+        places.iter().map(one).collect::<Vec<Found>>()
     };
-    let mut found: Vec<Found> = places.iter().map(one).collect();
+    let share = places.len().div_ceil((places.len() / CAREFUL_JOB).clamp(1, limits.threads.max(1))).max(1);
+    let mut found: Vec<Found> = std::thread::scope(|s| {
+        let mut shares = places.chunks(share);
+        let mine = shares.next().unwrap_or(&[]);
+        let others: Vec<_> = shares.map(|places| s.spawn(move || compare(places))).collect();
+        let mut found = compare(mine);
+        others.into_iter().for_each(|t| found.extend(t.join().expect("comparing does not panic")));
+        found
+    });
     found.sort_unstable_by(best_first);
     Results { found, more }
 }
 
 /// The best first, and of two that are equal, the newest entry and its first passage.
 fn best_first(a: &Found, b: &Found) -> std::cmp::Ordering {
-    b.score.total_cmp(&a.score).then(b.entry.cmp(&a.entry)).then(a.passage.cmp(&b.passage))
+    // A long entry can be in several parts.
+    let first = (a.part, a.passage).cmp(&(b.part, b.passage));
+    b.score.total_cmp(&a.score).then(b.entry.cmp(&a.entry)).then(first)
 }
 
 /// The natural logarithm of an ordinary number above 0, the same to the last digit everywhere, which
@@ -667,6 +684,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn passages_of_one_entry_stay_in_order_however_it_is_cut() {
+        let mut r = Rng::new(6);
+        let mut all = items(&mut r, 20);
+        all.iter_mut().for_each(|i| i.entry = 1);
+        all[13] = all[10].clone();
+        let q = question(&mut r);
+        let limits = Limits { by_words: 99, by_meaning: 99, threads: 2 };
+        let order = |cut: usize| {
+            let two = [segment(&all[..cut]), segment(&all[cut..])];
+            let gone = Gone::default();
+            let parts = [Part { segment: &two[0], gone: &gone }, Part { segment: &two[1], gone: &gone }];
+            let found = passages(&parts, &Asked::new(&parts, &q).unwrap(), &Filter::default(), limits).found;
+            found.iter().map(|f| f.part as usize * cut + f.passage as usize).collect::<Vec<_>>()
+        };
+        assert_eq!(order(5).len(), 20);
+        assert_eq!(order(5), order(12));
     }
 
     #[test]

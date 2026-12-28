@@ -99,10 +99,15 @@ public final class WaxStore: Sendable {
         try await brief(Question(question), tokens: tokens)
     }
 
-    /// Packs what fits a question into about so many tokens, for a language model to read. The
-    /// question's `limit` and `explain` do not count here.
-    public func brief(_ question: Question, tokens: Int = 2000) async throws -> Brief {
-        try await call(ForBrief(question: question, tokens: max(0, tokens)))
+    /// Packs what fits a question into about so many tokens, for a language model to read. If
+    /// nothing fits well, what fits best is in there anyway. The question's `limit` and `explain` do
+    /// not count here.
+    ///
+    /// Dates are those of this device, or of a clock so many minutes ahead of UTC.
+    public func brief(
+        _ question: Question, tokens: Int = 2000, minutesAheadOfUTC ahead: Int? = nil
+    ) async throws -> Brief {
+        try await call(ForBrief(question: question, tokens: max(0, tokens), ahead: ahead))
     }
 
     // MARK: Looking around
@@ -271,12 +276,14 @@ private struct List: Encodable {
 private struct ForBrief: Encodable {
     let question: Question
     let tokens: Int
+    let ahead: Int?
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: Question.CodingKeys.self)
         try c.encode("brief", forKey: .do)
         try question.encodeSearch(in: &c)
         try c.encode(tokens, forKey: .tokens)
+        try c.encodeIfPresent(ahead, forKey: .ahead)
     }
 }
 

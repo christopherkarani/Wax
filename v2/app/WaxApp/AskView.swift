@@ -5,7 +5,7 @@ import Wax
 struct AskView: View {
     @Environment(Model.self) private var model
     @AppStorage("asked") private var text = ""
-    @AppStorage("tokens") private var tokens = 2000
+    @AppStorage("tokens") private var tokens = LocalModel.room
     @State private var asked: Asked?
     /// Goes up with every question, so that asking the same one again starts over.
     @State private var turn = 0
@@ -21,28 +21,26 @@ struct AskView: View {
         var problem: String?
     }
 
-    private var question: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 TextField("Ask a question about anything you saved", text: $text)
                     .textFieldStyle(.plain)
                     .focused($isFocused)
-                    .onSubmit { turn += 1 }
-                Button("Ask") { turn += 1 }.disabled(question.isEmpty)
+                    .onSubmit(ask)
+                Button("Ask", action: ask)
             }
             .font(.title2)
             .padding(16)
             Divider()
             if model.stats?.ever == 0 {
                 EmptyStoreView()
-            } else if let asked, let brief = asked.brief {
+            } else if let asked {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             answer(asked)
-                            sources(brief)
+                            if let brief = asked.brief { sources(brief) }
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,8 +54,10 @@ struct AskView: View {
                             return .handled
                         })
                 }
-                Divider()
-                footer(brief)
+                if let brief = asked.brief {
+                    Divider()
+                    footer(brief, for: asked.question)
+                }
             } else {
                 ContentUnavailableView(
                     "Ask something", systemImage: "bubble.left.and.text.bubble.right",
@@ -69,46 +69,58 @@ struct AskView: View {
         .navigationTitle("Ask")
         .toolbar {
             Picker("Room", selection: $tokens) {
-                ForEach([500, 1000, 2000, 4000, 8000], id: \.self) { Text("\($0.formatted()) tokens").tag($0) }
+                ForEach([500, 1000, LocalModel.room], id: \.self) { Text("\($0.formatted()) tokens").tag($0) }
             }
-            .help("How much a language model gets to read before it answers.")
+            .help("How much of what you saved the language model gets to read before it answers.")
         }
-        .onAppear { isFocused = true }
-        .onChange(of: tokens) { if asked != nil { turn += 1 } }
+        .onAppear {
+            isFocused = true
+            // At the start of the app, the last question is still there.
+            if asked == nil { ask() }
+        }
+        .onChange(of: tokens) { turn += 1 }
         .task(id: turn) { await run() }
     }
 
+    private func ask() {
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        asked = Asked(question: question)
+        turn += 1
+    }
+
     private func run() async {
-        guard let wax = await model.opened(), !question.isEmpty else { return }
-        // At the start, only if there was a question before.
+        guard let question = asked?.question else { return }
         var now = Asked(question: question)
         pointedAt = nil
         do {
-            let brief = try await wax.brief(question, tokens: tokens)
+            guard let wax = try await model.opened() else { return }
+            let brief = try await wax.brief(question, tokens: min(tokens, LocalModel.room))
             now.brief = brief
-            now.isAnswering = LocalModel.problem == nil && !brief.sources.isEmpty
-            now.problem = brief.sources.isEmpty ? "Nothing that was saved fits this question." : LocalModel.problem
+            now.problem = brief.sources.isEmpty ? "There is nothing here to answer that from." : LocalModel.problem
+            now.isAnswering = now.problem == nil
+            try Task.checkCancellation()
             asked = now
             guard now.isAnswering else { return }
-            // This model takes in little at once, so it may have to do with less.
-            let room = min(tokens, LocalModel.room)
-            let read = room == tokens ? brief : try await wax.brief(question, tokens: room)
-            for try await answer in LocalModel.answers(to: now.question, from: read) { asked?.answer = answer }
-            // Its numbers are those of the smaller brief.
-            if room != tokens { asked?.answer = read.renumbered(asked?.answer ?? "", for: brief) }
+            for try await answer in LocalModel.answers(to: question, from: brief) {
+                now.answer = answer
+                try Task.checkCancellation()
+                asked = now
+            }
         } catch {
-            if Task.isCancelled { return }
-            if asked == nil { asked = now }
-            asked?.problem = error.localizedDescription
+            now.problem = error.localizedDescription
         }
-        asked?.isAnswering = false
+        // Another question may have been asked meanwhile, and what is shown belongs to that one.
+        guard !Task.isCancelled else { return }
+        now.isAnswering = false
+        asked = now
     }
 
     @ViewBuilder private func answer(_ asked: Asked) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !asked.answer.isEmpty {
                 Text(linked(asked.answer)).font(.title3).textSelection(.enabled)
-            } else if asked.isAnswering {
+            } else if asked.isAnswering || (asked.brief == nil && asked.problem == nil) {
                 ProgressView().controlSize(.small)
             }
             if let problem = asked.problem { Text(problem).foregroundStyle(.secondary) }
@@ -117,7 +129,8 @@ struct AskView: View {
 
     private func sources(_ brief: Brief) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(brief.sources.enumerated()), id: \.offset) { i, source in
+            // What was forgotten since goes away, and the others keep their numbers.
+            ForEach(brief.sources.enumerated().filter { !model.ended.contains($1.id) }, id: \.offset) { i, source in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 6) {
@@ -140,30 +153,41 @@ struct AskView: View {
         }
     }
 
-    private func footer(_ brief: Brief) -> some View {
+    private func footer(_ brief: Brief, for question: String) -> some View {
         HStack {
             Text("\(brief.sources.count) memories in about \(brief.tokens.formatted()) tokens, found in \(milliseconds(brief.took.total))")
             Spacer()
             if !brief.isComplete { Text("Some memories are still being read") }
-            Button("Copy for Another AI") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(LocalModel.prompt(for: asked?.question ?? "", from: brief), forType: .string)
+            Menu("Copy for Another AI") {
+                ForEach([2000, 4000, 8000, 16000], id: \.self) { tokens in
+                    Button("With up to \(tokens.formatted()) tokens of memories") {
+                        Task {
+                            guard let brief = await model.attempt({ try await $0.brief(question, tokens: tokens) }) else { return }
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(LocalModel.prompt(for: question, from: brief), forType: .string)
+                        }
+                    }
+                }
             }
+            .menuStyle(.borderlessButton).fixedSize()
             .help("Copies the question with everything a language model needs to answer it.")
         }
         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
 
-    /// Makes each `[3]` something to click on.
+    /// Makes each number in `[m3]` or `[m1, m2]` something to click on.
     private func linked(_ answer: String) -> AttributedString {
         var result = AttributedString()
         var rest = answer[...]
-        while let match = rest.firstMatch(of: /\[(\d+)\]/) {
+        while let match = rest.firstMatch(of: /\[m\d+(?:\s*[,;]\s*m?\d+)*\]/) {
             result += AttributedString(rest[..<match.range.lowerBound])
-            var number = AttributedString("[\(match.output.1)]")
-            number.link = URL(string: "source://\(match.output.1)")
-            result += number
+            let numbers = match.output.split { !$0.isNumber }
+            for (i, digits) in numbers.enumerated() {
+                var number = AttributedString("[\(digits)]")
+                number.link = URL(string: "source://\(digits)")
+                result += i > 0 ? AttributedString(" ") + number : number
+            }
             rest = rest[match.range.upperBound...]
         }
         return result + AttributedString(rest)
@@ -177,17 +201,5 @@ extension Brief.Source {
         let all = parts.map { String(text[$0]) }.joined(separator: " … ")
         return (parts.first.map { $0.lowerBound > text.startIndex } == true ? "… " : "") + all
             + (parts.last.map { $0.upperBound < text.endIndex } == true ? " …" : "")
-    }
-}
-
-extension Brief {
-    /// Changes the numbers in an answer from this brief to those of the same sources in another.
-    fileprivate func renumbered(_ answer: String, for other: Brief) -> String {
-        answer.replacing(/\[(\d+)\]/) { match in
-            guard let n = Int(match.output.1), sources.indices.contains(n - 1),
-                let new = other.sources.firstIndex(where: { $0.id == sources[n - 1].id })
-            else { return "" }
-            return "[\(new + 1)]"
-        }
     }
 }
