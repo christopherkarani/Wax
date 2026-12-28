@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 /// How many messages count on each side.
 const MESSAGES: usize = 6;
 /// If a word fits one of the question better there than any word of the passage does, so much of the
-/// difference counts for the message next to it. This, the next one and [`MESSAGES`] found the most on
-/// the LoCoMo and BEAM benchmarks, where others that are not far from them did nearly as well.
-const NEXT: f32 = 0.5;
+/// difference counts for the message next to it. On the LoCoMo benchmark a little more found the most,
+/// and in someone's own conversations with agents a little less. Far more than this harms both.
+const NEXT: f32 = 0.4;
 /// With each further message it is so much of that.
 const FARTHER: f32 = 0.7;
 /// How many passages are looked at on each side. Those of other conversations may stand in between, and

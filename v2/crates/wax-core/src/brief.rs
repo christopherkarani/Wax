@@ -37,9 +37,10 @@ pub fn tokens(pieces: usize, bytes: usize) -> usize {
 const SHORT: f64 = 0.12;
 /// The share of the room for the beginnings of what fits, but not well enough to be told in full.
 /// Mostly they say what it was about, and there is room for four of them in the place of one
-/// passage, so questions about a whole project find far more of what they need. A larger share found
-/// even more on BEAM and LongMemEval, but fewer words of the right answers.
-const BEGINNINGS: f64 = 0.35;
+/// passage, so questions about a whole project find more of what they need. With a larger share more
+/// messages were found on BEAM and LongMemEval, but fewer of the facts that someone asked for in their
+/// own conversations with agents: those stand anywhere in a long message.
+const BEGINNINGS: f64 = 0.1;
 /// Tokens of such a beginning. A passage that is hardly longer than that is told in full.
 pub const BEGINNING: usize = 40;
 const HARDLY: f64 = 1.5;
@@ -156,20 +157,20 @@ mod tests {
     fn begins_more_than_it_tells() {
         let items: Vec<Item> = (0..40).map(|i| item(0.8 - i as f32 / 100.0, i * 9, 200)).collect();
         let chosen = choose(&items, 2000, 10);
-        assert_eq!(chosen.items, [0, 1, 2, 3, 4, 5]);
-        assert_eq!(chosen.begun, (6..21).collect::<Vec<_>>());
+        assert_eq!(chosen.items, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(chosen.begun, (8..15).collect::<Vec<_>>());
         // The user's words come first, and what is hardly longer than a beginning is told in full.
         let mut items = items;
-        items[25] = Item { user: true, ..items[25] };
-        items[6].tokens = 60;
+        items[20] = Item { user: true, ..items[20] };
+        items[8].tokens = 60;
         let chosen = choose(&items, 2000, 10);
-        assert!(chosen.begun.contains(&25) && chosen.items.contains(&6), "{chosen:?}");
+        assert!(chosen.begun.contains(&20) && chosen.items.contains(&8), "{chosen:?}");
     }
 
     #[test]
     fn leaves_out_repetition_and_what_does_not_fit() {
         let again = Item { same: 1, ..item(0.8, 20, 9) };
-        let items = [item(0.8, 1, 9), again, item(0.7, 30, 9), item(0.25, 40, 9), item(-0.1, 50, 9)];
+        let items = [item(0.8, 1, 9), again, item(0.7, 30, 9), item(0.2, 40, 9), item(-0.1, 50, 9)];
         let mut chosen = choose(&items, 10_000, 10);
         chosen.items.sort_unstable();
         assert_eq!(chosen, Chosen { items: vec![0, 2], ..Chosen::default() });
