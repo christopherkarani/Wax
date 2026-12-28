@@ -13,15 +13,15 @@ use wax_core::{
     segment::{Aligned, Passage, Segment},
 };
 
-const CODES: Codes = Codes { version: 1, model: 77, vocabulary: 5000 };
+pub(crate) const CODES: Codes = Codes { version: 1, model: 77, vocabulary: 5000 };
 
-struct Rng(u64);
+pub(crate) struct Rng(pub u64);
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         checksum(&self.0.to_le_bytes())
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }
@@ -60,14 +60,14 @@ fn read_all(s: &Store) -> Result<()> {
         s.done(&todo.iter().map(|t| read_on(t, 1000)).collect::<Vec<_>>(), None)?;
     }
 }
-fn settle(s: &Store) {
+pub(crate) fn settle(s: &Store) {
     read_all(s).unwrap();
     while s.tidy().unwrap() {}
 }
-fn said(text: impl Into<String>) -> New {
+pub(crate) fn said(text: impl Into<String>) -> New {
     New { text: text.into(), ..New::default() }
 }
-fn open(folder: &Path) -> Store {
+pub(crate) fn open(folder: &Path) -> Store {
     Store::open(folder, CODES).unwrap()
 }
 fn question(text: &str) -> Question {
@@ -98,7 +98,7 @@ fn find_in_log(s: &Store, text: &str) -> Vec<(u64, f32)> {
     find(&[Part { segment: &segment, gone: &Gone::default() }], text)
 }
 /// A search gives what it would give from an index made in one go.
-fn same_as_log(s: &Store, text: &str) {
+pub(crate) fn same_as_log(s: &Store, text: &str) {
     let (got, want) = (find(&s.view().unwrap().parts(), text), find_in_log(s, text));
     let at = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
     let near = |all: &[(u64, f32)]| all[at.saturating_sub(2)..(at + 4).min(all.len())].to_vec();
@@ -108,7 +108,7 @@ fn same_as_log(s: &Store, text: &str) {
 use std::sync::Arc;
 
 /// Every file of the store, read into one place.
-fn on_disk(folder: &Path) -> Vec<u8> {
+pub(crate) fn on_disk(folder: &Path) -> Vec<u8> {
     let mut all = Vec::new();
     for f in std::fs::read_dir(folder).unwrap() {
         let p = f.unwrap().path();
@@ -116,7 +116,7 @@ fn on_disk(folder: &Path) -> Vec<u8> {
     }
     all
 }
-fn holds(all: &[u8], what: &[u8]) -> bool {
+pub(crate) fn holds(all: &[u8], what: &[u8]) -> bool {
     all.windows(what.len()).any(|w| w == what)
 }
 
@@ -709,7 +709,8 @@ fn a_store_from_before_goes_on() {
     let id = open(dir.path()).save(&[said("the boat is blue")]).unwrap().ids[0];
     let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
     db.execute_batch(
-        "DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
+        "DROP TABLE shared; DROP TABLE shared_lines; DROP TABLE shared_file; DROP TABLE shared_text;
+         DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
          PRAGMA user_version = 1;",
     )
     .unwrap();

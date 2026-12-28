@@ -202,6 +202,49 @@ public final class WaxStore: Sendable {
         try await call(ImportWax1(stores: stores?.map { $0.path(percentEncoded: false) }))
     }
 
+    // MARK: Sharing with other devices
+
+    /// Shares the store through a folder that is empty or not there yet, and that a service such as
+    /// iCloud Drive brings to the user's other devices. Everything in it is encrypted. `name` is what the
+    /// user calls this device.
+    ///
+    /// Every other device needs the folder and the `code` of what this returns to join. From then on, what
+    /// is new is shared by itself for as long as the store is open.
+    @discardableResult
+    public func share(through folder: URL, as name: String) async throws -> Sharing {
+        try await call(Share(do: "share", folder: folder.path(percentEncoded: false), code: nil, name: name))
+    }
+
+    /// Makes this store and one that another device shares the same. Both keep all they have.
+    @discardableResult
+    public func join(_ folder: URL, code: String, as name: String) async throws -> Sharing {
+        try await call(Share(do: "join_sharing", folder: folder.path(percentEncoded: false), code: code, name: name))
+    }
+
+    /// How the store is shared, or nil if it is not.
+    public func sharing() async throws -> Sharing? {
+        let reply: Shared = try await call(Plain(do: "sharing"))
+        return reply.sharing
+    }
+
+    /// Shares what is new now. Nil if that takes longer than `patience`. Then the next time goes on from
+    /// there.
+    @discardableResult
+    public func sync(patience: Duration = .seconds(60)) async throws -> Synced? {
+        let reply: Done = try await call(Sync(patience: patience.milliseconds))
+        return reply.synced
+    }
+
+    /// Stops sharing on this device. The memories stay here, in the folder and on the other devices.
+    public func stopSharing() async throws {
+        let _: Nothing = try await call(Plain(do: "stop_sharing"))
+    }
+
+    /// Takes a device off the list, such as one that is lost. It keeps its memories and the code.
+    public func remove(_ device: Device) async throws {
+        let _: Nothing = try await call(RemoveDevice(id: device.id))
+    }
+
     // MARK: Upkeep
 
     /// Waits until everything that was saved can be found. False if that takes longer than
@@ -332,6 +375,21 @@ private struct Checked: Decodable {
     let damaged: Int
 }
 
+private struct Shared: Decodable {
+    let sharing: Sharing?
+}
+private struct Done: Decodable {
+    let synced: Synced?
+
+    enum CodingKeys: CodingKey {
+        case done
+    }
+    init(from decoder: any Decoder) throws {
+        let isDone = try decoder.container(keyedBy: CodingKeys.self).decode(Bool.self, forKey: .done)
+        synced = isDone ? try Synced(from: decoder) : nil
+    }
+}
+
 private struct Plain: Encodable {
     let `do`: String
 }
@@ -401,6 +459,23 @@ private struct SetRule: Encodable {
     let `do` = "set_rule"
     let id: Memory.ID
     let rule: Bool
+}
+
+private struct Share: Encodable {
+    let `do`: String
+    let folder: String
+    let code: String?
+    let name: String
+}
+
+private struct Sync: Encodable {
+    let `do` = "sync"
+    let patience: Int64
+}
+
+private struct RemoveDevice: Encodable {
+    let `do` = "remove_device"
+    let id: String
 }
 
 private struct Import: Encodable {

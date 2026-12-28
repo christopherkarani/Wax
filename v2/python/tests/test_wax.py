@@ -167,6 +167,33 @@ class WaxTests(unittest.TestCase):
         wax.close()
         [t.join() for t in late]
 
+    def test_two_devices_remember_the_same(self):
+        shared = Path(self.folder).parent / "shared"
+        with Wax(str(self.folder) + "-other") as other:
+            self.wax.remember("The boat is called Seabird.")
+            self.assertIsNone(self.wax.sharing())
+            sharing = self.wax.share(shared, "Desk")
+            self.assertNotIn(sharing.code, repr(sharing))
+            with self.assertRaises(WaxError):
+                other.join(shared, "hello", "Lap")
+            other.join(shared, sharing.code, "Lap")
+            self.wax.sync()
+            id = other.remember("The harbour closes at ten.")
+            other.sync()
+            self.wax.sync()
+            texts = [sorted(m.text for m in w.memories()) for w in (self.wax, other)]
+            self.assertEqual(texts, [["The boat is called Seabird.", "The harbour closes at ten."]] * 2)
+            other.forget(id)
+            done = other.sync()
+            self.assertTrue(done.clean)
+            self.assertEqual([(d.name, d.here, d.to_forget > 0) for d in done.devices], [("Lap", True, False), ("Desk", False, True)])
+            self.wax.sync()
+            self.assertEqual([m.text for m in self.wax.memories()], ["The boat is called Seabird."])
+            other.remove_device(done.devices[1].id)
+            self.assertEqual([d.name for d in other.sharing().devices], ["Lap"])
+            other.stop_sharing()
+            self.assertIsNone(other.sharing())
+
     def test_goes_away_by_itself(self):
         second = Wax(self.folder)
         second.remember("Still there.")

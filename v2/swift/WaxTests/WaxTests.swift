@@ -113,6 +113,33 @@ private func temporary() -> URL {
     }
 }
 
+@Test func sharesWithAnotherDevice() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let mac = try await WaxStore.open(at: folder.appending(path: "mac.wax"))
+    let phone = try await WaxStore.open(at: folder.appending(path: "phone.wax"))
+    let shared = folder.appending(path: "a folder")
+    try await mac.remember("The boat is called Seabird.")
+    #expect(try await mac.sharing() == nil)
+    let code = try await mac.share(through: shared, as: "Mac").code
+    await #expect(throws: WaxError.self) { try await phone.join(shared, code: "hello", as: "Phone") }
+    try await phone.join(shared, code: code, as: "Phone")
+    try await mac.sync()
+    let harbour = try await phone.remember("The harbour closes at ten.")
+    try await phone.sync()
+    try await mac.sync()
+    #expect(try await Set(mac.memories().map(\.text)) == ["The boat is called Seabird.", "The harbour closes at ten."])
+    try await phone.forget(harbour)
+    let done = try #require(try await phone.sync())
+    #expect(done.isClean && done.devices.map(\.name) == ["Phone", "Mac"] && done.devices[1].toForget > 0)
+    try await mac.sync()
+    #expect(try await mac.memories().map(\.text) == ["The boat is called Seabird."])
+    try await phone.remove(done.devices[1])
+    #expect(try await phone.sharing()?.devices.map(\.name) == ["Phone"])
+    try await phone.stopSharing()
+    #expect(try await phone.sharing() == nil)
+}
+
 @Test func manyTasksAtOnce() async throws {
     let folder = temporary()
     defer { try? FileManager.default.removeItem(at: folder) }

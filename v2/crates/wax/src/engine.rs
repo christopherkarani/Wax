@@ -1,6 +1,9 @@
 //! The store and the model together, and the thread that keeps the index up to date.
 
-use crate::Reader;
+use crate::{
+    Reader,
+    sharing::{FIRST, OFTEN, SOON},
+};
 use std::{
     collections::HashSet,
     ops::{Range, RangeInclusive},
@@ -14,8 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use wax_store::{
-    Entry, Error, Forgotten, Id, Moment, New, Page, Place, Result, Rule, Saved, Shelves, Stats, Store, Todo,
-    Who,
+    Entry, Error, Forgotten, Id, Moment, New, Page, Place, Result, Rule, Saved, Shelves, Stats, Store,
+    Synced, Todo, Who,
 };
 
 const ALL: RangeInclusive<u64> = 0..=u64::MAX;
@@ -47,7 +50,6 @@ pub(crate) struct Shared {
     closing: AtomicBool,
 }
 
-#[derive(Default)]
 struct State {
     /// Entries that a thread of this program is reading now.
     taken: HashSet<u64>,
@@ -64,6 +66,11 @@ struct State {
     failed: usize,
     /// What went wrong the last time the background thread did something, if it did.
     trouble: Option<String>,
+    /// The same for sharing with other devices.
+    sharing_trouble: Option<String>,
+    /// When the background thread last shared, and when it will next.
+    shared: Option<Instant>,
+    share: Instant,
 }
 
 impl Wax {
@@ -80,7 +87,19 @@ impl Wax {
 
     fn with(store: Store, reader: Arc<Reader>) -> Result<Self> {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let state = Mutex::new(State { news: true, speed: 10e3, ..State::default() });
+        let state = Mutex::new(State {
+            taken: HashSet::new(),
+            finished: 0,
+            waiting: 0,
+            news: true,
+            closing: false,
+            speed: 10e3,
+            failed: 0,
+            trouble: None,
+            sharing_trouble: None,
+            shared: None,
+            share: Instant::now() + FIRST,
+        });
         let shared = Arc::new(Shared {
             place: store.place(),
             store: Mutex::new(Some(Arc::new(store))),
@@ -274,8 +293,59 @@ impl Shared {
         self.closing.load(Ordering::Relaxed) || self.is_paused()
     }
     fn wake(&self) {
-        self.state().news = true;
+        let mut s = self.state();
+        s.news = true;
+        // Not after every single memory.
+        let soon = s.shared.map_or(s.share, |t| t + SOON);
+        s.share = s.share.min(soon);
+        drop(s);
         self.changed.notify_all();
+    }
+    pub fn share_now(&self) {
+        let mut s = self.state();
+        (s.news, s.share) = (true, Instant::now());
+        drop(s);
+        self.changed.notify_all();
+    }
+    pub fn sharing_trouble(&self) -> Option<String> {
+        self.state().sharing_trouble.clone()
+    }
+
+    /// Shares what is new, for as long as there is time.
+    pub fn sync(&self, hurry: bool, end: Option<Instant>) -> Result<Option<Synced>> {
+        let go = || !self.stops() && end.is_none_or(|e| Instant::now() < e);
+        let done = self.store()?.sync(hurry, &go)?;
+        if let Some(d) = &done {
+            let mut s = self.state();
+            s.sharing_trouble = None;
+            s.news |= d.new + d.erased > 0;
+            drop(s);
+            self.changed.notify_all();
+        }
+        Ok(done)
+    }
+
+    /// Shares by itself, if it is time and the store is shared.
+    fn share_some(&self) -> Result<()> {
+        if self.stops() || self.state().share > Instant::now() {
+            return Ok(());
+        }
+        let done = self
+            .store()
+            .and_then(|s| Ok(s.sharing()?.is_some() && s.has_news()?))
+            .and_then(|due| if due { self.sync(false, None).map(|_| ()) } else { Ok(()) });
+        // Whether all that was there is here now, and the other way round.
+        let is_done = done.is_ok()
+            && self.store().and_then(|s| Ok(s.sharing()?.is_some() && !s.has_news()?)).unwrap_or(false);
+        let mut s = self.state();
+        if let Err(Error::Paused) = done {
+            return done;
+        }
+        // To see whether something came is quick. To try again what did not work is not.
+        let now = Instant::now();
+        (s.shared, s.share) = (Some(now), now + if is_done { SOON } else { OFTEN });
+        s.sharing_trouble = done.err().map(|e| e.to_string());
+        Ok(())
     }
 
     fn work(&self) {
@@ -284,11 +354,10 @@ impl Shared {
             {
                 let mut s = self.state();
                 while !s.closing && (!s.news || self.is_paused()) {
-                    // Look now and then anyway, for what other programs left to do.
-                    let (now, late) = self
-                        .changed
-                        .wait_timeout(s, Duration::from_secs(60))
-                        .unwrap_or_else(|e| e.into_inner());
+                    // Look now and then anyway, for what other programs left to do, or other devices.
+                    let paused = self.is_paused();
+                    let wait = if paused { OFTEN } else { s.share.saturating_duration_since(Instant::now()) };
+                    let (now, late) = self.changed.wait_timeout(s, wait).unwrap_or_else(|e| e.into_inner());
                     s = now;
                     if late.timed_out() && !self.is_paused() {
                         break;
@@ -299,7 +368,7 @@ impl Shared {
                 }
                 s.news = false;
             }
-            let result = catch_unwind(AssertUnwindSafe(|| self.do_all()))
+            let result = catch_unwind(AssertUnwindSafe(|| self.do_all().and_then(|()| self.share_some())))
                 .unwrap_or(Err(Error::Invalid("something is wrong in Wax itself; please report it")));
             let mut s = self.state();
             if let Err(Error::Paused) = result {

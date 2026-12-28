@@ -1,0 +1,17 @@
+[package]
+name = "wax-seal"
+description = "Seals the files that Wax puts in a shared folder, so that only those who know its code can read them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+hkdf = "0.13"
+sha2 = "0.11"
+
+[lints]
+workspace = true

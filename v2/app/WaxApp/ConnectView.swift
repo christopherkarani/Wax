@@ -233,7 +233,7 @@ private struct SetupView: View {
 }
 
 /// Something to paste elsewhere.
-private struct Copyable: View {
+struct Copyable: View {
     let text: String
     @State private var isCopied = false
 

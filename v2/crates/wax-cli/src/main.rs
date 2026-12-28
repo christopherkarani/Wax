@@ -5,6 +5,7 @@ mod connect;
 mod hook;
 mod mcp;
 mod name;
+mod sync;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use connect::{Agent, Hooks, Setup, State, Tools};
@@ -127,6 +128,15 @@ enum What {
     },
     /// Take away what connect has set up. The memories stay
     Disconnect { agent: Agent },
+    /// Keep the memories on several devices the same, through a folder that a service such as iCloud
+    /// Drive, Dropbox or Syncthing brings to all of them
+    ///
+    /// Everything in the folder is encrypted. Once it is set up, this happens by itself while the Wax
+    /// app is open or a connected agent works. Without a subcommand, it happens now.
+    Sync {
+        #[command(subcommand)]
+        what: Option<Share>,
+    },
     /// What an agent runs by itself once it is connected
     #[command(hide = true)]
     Hook {
@@ -176,6 +186,37 @@ enum Change {
         /// Its name, such as m12
         memory: String,
     },
+}
+
+#[derive(Subcommand)]
+enum Share {
+    /// Share this store, and get the code that other devices need to join
+    Start {
+        /// A folder of its own, which need not be there yet [default: Wax in your iCloud Drive]
+        folder: Option<PathBuf>,
+        /// What to call this device [default: the name of the computer]
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Join a store that another device shares. It asks for the code. Both keep all they have
+    Join {
+        /// The same folder, here [default: Wax in your iCloud Drive]
+        folder: Option<PathBuf>,
+        /// What to call this device [default: the name of the computer]
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List the devices, and what each still has to get or to forget
+    Status,
+    /// Print the code again
+    Code,
+    /// Take a device off the list, such as one that is lost. It keeps its memories and the code
+    Remove {
+        /// Its name
+        device: String,
+    },
+    /// Stop sharing on this device. The memories stay here, in the folder and on the other devices
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -417,6 +458,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             | What::Import { .. }
             | What::Call { .. }
             | What::Rules { change: Some(Change::Add { .. }), .. }
+            | What::Sync { what: Some(Share::Start { .. } | Share::Join { .. }) }
     );
     if !saves && !folder.exists() {
         return Err(format!("there is no store in {} yet", folder.display()).into());
@@ -561,7 +603,10 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
                     "Another program still uses an old index file. It is erased when that is closed."
                 )?;
             }
+            out.flush()?;
+            sync::after_forgetting(&wax, out)?;
         }
+        What::Sync { what } => sync::run(&wax, what, out)?,
         What::Spaces => {
             for (space, n) in wax.spaces()? {
                 let space = if space.is_empty() { "(none)".to_owned() } else { line(&space, 100) };

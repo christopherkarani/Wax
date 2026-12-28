@@ -282,6 +282,63 @@ class Stats:
 
 
 @dataclass(frozen=True, slots=True)
+class Device:
+    """A device with a copy of the store."""
+
+    id: str
+    name: str
+    here: bool
+    at: datetime
+    """When it last had news to tell."""
+    behind: int
+    """How many memories are here that it does not have yet."""
+    to_forget: int
+    """How often it was asked to forget something that it may still have."""
+
+    @staticmethod
+    def _from(d: dict[str, Any]) -> Device:
+        return Device(d["id"], d["name"], d["here"], from_ms(d["at"]), d["behind"], d["to_forget"])  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True, slots=True)
+class Sharing:
+    """How a store is shared with other devices."""
+
+    folder: str
+    code: str = field(repr=False)
+    """What another device needs to join. Whoever has it and the folder can read the memories."""
+    name: str
+    """What this device is called."""
+    devices: list[Device] = field(default_factory=list)
+    """As far as is known here, this one first."""
+    trouble: str | None = None
+    """What went wrong the last time, if something did."""
+
+    @staticmethod
+    def _from(s: dict[str, Any]) -> Sharing:
+        devices = [Device._from(d) for d in s.get("devices", [])]
+        return Sharing(s["folder"], s["code"], s["name"], devices, s.get("trouble"))
+
+
+@dataclass(frozen=True, slots=True)
+class Synced:
+    """What came of sharing what is new."""
+
+    new: int
+    """Memories that came from other devices."""
+    sent: int
+    erased: int
+    """Memories that another device was told to forget, and that are erased here now too."""
+    waiting: int
+    """Files that have to wait for others, which may still be on their way."""
+    unreadable: int
+    """Files that cannot be read yet."""
+    clean: bool
+    """Nothing that is forgotten here is in the folder any more."""
+    devices: list[Device]
+
+
+@dataclass(frozen=True, slots=True)
 class Imported:
     conversations: int
     messages: int

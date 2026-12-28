@@ -9,7 +9,8 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, talks, both, rules, wax1, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
+        meaning, briefs, agents, talks, both, rules, wax1, devices, sameEverywhere, killed, together, forgets, repairs,
+        speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
     public static let long: [Check] = [speed(100_000)]
@@ -423,6 +424,64 @@ extension Check {
         await bench.expect(!still.contains { [id, new].contains($0.memory.id) }, "No search finds it.")
         let left = try await wax.stats().current
         await bench.expect(left == 1500, "The other \(left) memories are still there.")
+    }
+
+    static let devices = Check(
+        id: "devices", title: "Keeps your devices the same",
+        about: "Two stores stand for two devices, and share through a folder as they would through iCloud Drive. Both "
+            + "change things before they hear of each other. In the end they have to say the same, nobody without the "
+            + "code may be able to read the folder, and what one forgets has to go everywhere."
+    ) { bench in
+        let folder = bench.folder.appending(path: "shared")
+        let mac = try await WaxStore.open(at: bench.folder.appending(path: "mac.wax"))
+        let phone = try await WaxStore.open(at: bench.folder.appending(path: "phone.wax"))
+        let boat = try await mac.remember("The boat is called Solveig.")
+        try await mac.remember("Always answer in one short paragraph.")
+        try await phone.remember("The dentist is on Friday at nine.")
+
+        let code = try await mac.share(through: folder, as: "Mac").code
+        try await mac.sync()
+        await bench.note("The code looks like this one: \(code)")
+        var refused = false
+        do { try await phone.join(folder, code: String(code.reversed()), as: "Phone") } catch { refused = true }
+        await bench.expect(refused, "A wrong code is refused.")
+        try await phone.join(folder, code: code, as: "Phone")
+        let first = try await phone.sync()
+        await bench.expect(first?.new == 2 && first?.sent == 1, "The phone got \(first?.new ?? 0) memories and sent \(first?.sent ?? 0).")
+        try await mac.sync()
+        let rules = (try await mac.rules().count, try await phone.rules().count)
+        await bench.expect(rules == (1, 1), "Both know the rule.")
+
+        // Both change the same memory, and neither knows of the other yet.
+        try await mac.correct(boat, to: "The boat is called Solveig II.")
+        try await phone.correct(boat, to: "The boat is now called Albatross.")
+        try await mac.remember("The mooring costs 90 euros a month.")
+        for wax in [mac, phone, mac] { try await wax.sync() }
+        let (one, other) = (try await texts(of: mac), try await texts(of: phone))
+        await bench.expect(one == other, "After both changed things, they say the same.")
+        await bench.expect(one.contains("The boat is now called Albatross."), "The last correction counts.")
+        try await phone.settle()
+        let found = try await phone.recall("what does the harbour cost?", limit: 1).hits.first?.text
+        await bench.expect(found == "The mooring costs 90 euros a month.", "The phone finds what the Mac saved.")
+
+        let words = ["Solveig", "Albatross", "dentist", "mooring", "Phone"]
+        let readable = try files(in: folder, holding: words)
+        await bench.expect(readable.isEmpty, "None of it can be read in the folder.")
+
+        let current = try await phone.recall("boat name", limit: 1).hits.first?.memory.id ?? boat
+        try await phone.forget(current)
+        let sent = try await phone.sync()
+        let late = sent?.devices.first { !$0.isHere }
+        await bench.expect(sent?.isClean == true && (late?.toForget ?? 0) > 0, "The phone forgets the boat. It is out of the folder, and the Mac has yet to erase it.")
+        try await mac.sync()
+        let left = try files(in: bench.folder, holding: ["Solveig", "Albatross"])
+        await bench.expect(left.isEmpty, "Once the Mac has shared again, no file on either device has it.")
+        let all = try await phone.sharing()?.devices ?? []
+        await bench.expect(all.count == 2 && all.allSatisfy { $0.toForget == 0 }, "The phone knows that the Mac has erased it.")
+    }
+
+    private static func texts(of wax: WaxStore) async throws -> [String] {
+        try await wax.memories(limit: 1000).compactMap(\.text).sorted()
     }
 
     static let repairs = Check(

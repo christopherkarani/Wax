@@ -143,6 +143,36 @@ test("goes on after the command was stopped", { skip: process.platform === "win3
   assert.equal((await wax.memories())[0].text, "Still there.");
 });
 
+test("two devices remember the same", async (t) => {
+  const { wax, folder } = await store(t);
+  const other = await Wax.open(join(folder, "other.wax"));
+  t.after(() => other.close());
+  const shared = join(folder, "shared");
+  await wax.remember("The boat is called Seabird.");
+  assert.equal(await wax.sharing(), null);
+  const { code } = await wax.share(shared, "Desk");
+  await assert.rejects(other.join(shared, "hello", "Lap"), WaxError);
+  await other.join(shared, code, "Lap");
+  await wax.sync();
+  const id = await other.remember("The harbour closes at ten.");
+  await other.sync();
+  await wax.sync();
+  for (const one of [wax, other]) {
+    const texts = (await one.memories()).map((m) => m.text).sort();
+    assert.deepEqual(texts, ["The boat is called Seabird.", "The harbour closes at ten."]);
+  }
+  await other.forget(id);
+  const done = await other.sync();
+  assert.ok(done.clean && done.devices[0].here && done.devices[1].toForget > 0);
+  assert.ok(Date.now() - done.devices[1].at < 60_000);
+  await wax.sync();
+  assert.equal((await wax.memories()).length, 1);
+  await other.removeDevice(done.devices[1].id);
+  assert.deepEqual((await other.sharing()).devices.map((d) => d.name), ["Lap"]);
+  await other.stopSharing();
+  assert.equal(await other.sharing(), null);
+});
+
 test("does not keep a program from ending", async (t) => {
   const { folder } = await store(t);
   const index = new URL("../index.js", import.meta.url).href;

@@ -30,6 +30,8 @@ const FITS: f32 = 0.36;
 const SHORT: Duration = Duration::from_secs(1);
 /// How long the model reads what was said, while the conversation goes on.
 const LONG: Duration = Duration::from_secs(60);
+/// How long a conversation waits for what other devices have shared.
+const NEWS: Duration = Duration::from_millis(500);
 
 /// What the agent says about the moment.
 #[derive(Deserialize)]
@@ -78,6 +80,7 @@ fn claude_code(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<St
     match &*now.hook_event_name {
         "SessionStart" if folder.exists() => {
             let wax = quick(folder)?;
+            share(&wax, NEWS);
             lately(&wax, now, &here(&wax)?, length)
         }
         "UserPromptSubmit" if folder.exists() && is_question(&now.prompt) && is_first(now, transcript) => {
@@ -89,6 +92,7 @@ fn claude_code(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<St
             std::thread::sleep(Duration::from_millis(500));
             let wax = Wax::open(folder, Reader::bundled())?;
             wax.follow_all_claude_code(transcript, since)?;
+            share(&wax, LONG);
             wax.settle(LONG)?;
             Ok(None)
         }
@@ -113,6 +117,7 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
     match &*now.hook_event_name {
         "SessionStart" if folder.exists() => {
             let wax = quick(folder)?;
+            share(&wax, NEWS);
             lately(&wax, now, &wax.space_of(&now.cwd)?, str::len)
         }
         "UserPromptSubmit" => {
@@ -131,10 +136,22 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
             if !heard.asked_before(|_| true) {
                 wax.follow_codex(heard, since)?;
             }
+            share(&wax, LONG);
             wax.settle(LONG)?;
             Ok(None)
         }
         _ => Ok(None),
+    }
+}
+
+/// Gets what other devices have, and gives them what is new here, if the user shares the store.
+fn share(wax: &Wax, most: Duration) {
+    let done = match wax.sharing() {
+        Ok(Some(_)) => wax.sync(most, most < LONG).map(|_| ()),
+        shared => shared.map(|_| ()),
+    };
+    if let Err(e) = done {
+        let _ = writeln!(io::stderr(), "wax: {e}");
     }
 }
 

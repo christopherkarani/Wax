@@ -395,6 +395,89 @@ public struct Stats: Decodable, Hashable, Sendable {
     }
 }
 
+/// How a store is shared with other devices.
+public struct Sharing: Decodable, Hashable, Sendable {
+    /// The folder that a service such as iCloud Drive brings to all of them.
+    public let folder: URL
+    /// What another device needs to join. Whoever has it and the folder can read the memories.
+    public let code: String
+    /// What the user calls this device.
+    public let name: String
+    /// The devices as far as is known here, this one first. Empty if the folder is out of reach.
+    public let devices: [Device]
+    /// What went wrong the last time, if something did.
+    public let trouble: String?
+
+    enum CodingKeys: CodingKey {
+        case folder, code, name, devices, trouble
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        folder = try URL(filePath: c.decode(String.self, forKey: .folder), directoryHint: .isDirectory)
+        code = try c.decode(String.self, forKey: .code)
+        name = try c.decode(String.self, forKey: .name)
+        devices = try c.decodeIfPresent([Device].self, forKey: .devices) ?? []
+        trouble = try c.decodeIfPresent(String.self, forKey: .trouble)
+    }
+}
+
+/// A device with a copy of the store.
+public struct Device: Decodable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let isHere: Bool
+    /// When it last had news to tell.
+    public let at: Date
+    /// How many memories are here that it does not have yet.
+    public let behind: Int
+    /// How often it was asked to forget something that it may still have.
+    public let toForget: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, at, behind
+        case isHere = "here"
+        case toForget = "to_forget"
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        isHere = try c.decode(Bool.self, forKey: .isHere)
+        at = try Date(timeIntervalSince1970: Double(c.decode(Int64.self, forKey: .at)) / 1000)
+        behind = try c.decode(Int.self, forKey: .behind)
+        toForget = try c.decode(Int.self, forKey: .toForget)
+    }
+}
+
+/// What came of sharing what is new.
+public struct Synced: Decodable, Hashable, Sendable {
+    /// Memories that came from other devices.
+    public let new: Int
+    /// Memories that went into the folder.
+    public let sent: Int
+    /// Memories that another device was told to forget, and that are erased here now too.
+    public let erased: Int
+    /// Files that cannot be read yet, or that have to wait for others. They may still be on their way.
+    public let waiting: Int
+    /// Nothing that is forgotten here is in the folder any more.
+    public let isClean: Bool
+    public let devices: [Device]
+
+    enum CodingKeys: String, CodingKey {
+        case new, sent, erased, waiting, unreadable, devices
+        case isClean = "clean"
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        new = try c.decode(Int.self, forKey: .new)
+        sent = try c.decode(Int.self, forKey: .sent)
+        erased = try c.decode(Int.self, forKey: .erased)
+        waiting = try c.decode(Int.self, forKey: .waiting) + c.decode(Int.self, forKey: .unreadable)
+        isClean = try c.decode(Bool.self, forKey: .isClean)
+        devices = try c.decode([Device].self, forKey: .devices)
+    }
+}
+
 public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomStringConvertible {
     public enum Kind: String, Sendable {
         /// The disk or the file system refused something.
@@ -407,6 +490,8 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
         case changed
         /// See ``WaxStore/pause(then:)``.
         case paused
+        /// The folder that the store is shared through cannot be used now.
+        case folder
         case model
         case notFound = "not_found"
         case invalid

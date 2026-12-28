@@ -1,0 +1,857 @@
+//! Keeping copies of a store the same through a folder that some service brings to every device, such as
+//! iCloud Drive, Dropbox or Syncthing. Nobody has to run a server, and devices need not be on at the
+//! same time.
+//!
+//! Everything in the folder is [sealed](wax_seal), but for `wax.json`, which says whose folder it is:
+//!
+//! - `log` holds parts of the logs. A file in it never changes. Its name is like the id of a memory, so
+//!   that later files have greater names.
+//! - `devices` has a file for each copy of the store, which only that copy writes: what the user calls
+//!   it, and which lines it has merged and cleaned up after.
+//!
+//! Such a service may bring files in any order, bring back what was deleted, or leave a device behind
+//! for weeks. So this holds for everything here, and is all it takes for nothing to be lost:
+//!
+//! - **A file is only deleted once all of its lines are in files with greater names.** Then the last file
+//!   that a line is in stays, even if two devices tidy up at the same moment.
+//! - Whoever finds the text of something forgotten in a file writes the file again without it.
+//! - Every copy puts its own lines there again if they are gone.
+
+use crate::{
+    Error, Id, Result, Store, begin, log,
+    merge::{Line, merge, origin_of},
+    ranges::Ranges,
+    segments::{lock, sync_folder},
+};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, TryLockError},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+use wax_seal::{Broken, Code, Seal};
+
+/// A new file is written for about this much text, in bytes.
+const FULL: usize = if cfg!(test) { 1 << 16 } else { 1 << 20 };
+/// Once a device has this many files that are smaller than one of these, they become one.
+const MANY: usize = 8;
+const SMALL: [u64; 3] = [FULL as u64 / 64, FULL as u64 / 8, FULL as u64 / 2];
+/// No file that Wax writes is larger.
+const LARGEST: u64 = 256 << 20;
+/// How long to wait for a file with earlier lines before going on without it, in milliseconds.
+const LATE: i64 = 86_400_000;
+/// How often to say that this device is still there, in milliseconds.
+const STILL_HERE: i64 = 3_600_000;
+
+const ABOUT: &str = "Wax keeps the memories on your devices the same through this folder. All of it is encrypted. \
+Please leave the files as they are. See https://github.com/christopherkarani/wax";
+
+/// The folder through which a store is kept the same as its other copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sharing {
+    pub folder: PathBuf,
+    /// What another device needs to join.
+    pub code: Code,
+    /// What the user calls this device.
+    pub name: String,
+}
+
+/// A device that has a copy of the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: Id,
+    pub name: String,
+    /// It is this one.
+    pub here: bool,
+    /// When it last had news to tell, in milliseconds since 1970.
+    pub at: i64,
+    /// How many memories are here that it does not have yet.
+    pub behind: u64,
+    /// How often it was asked to forget something that it may still have.
+    pub to_forget: u64,
+}
+
+/// What came of making a store the same as its other copies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    /// Memories that came from other devices.
+    pub new: usize,
+    /// Memories that went into the folder.
+    pub sent: usize,
+    /// Memories that others had forgotten, and that are erased here now.
+    pub erased: usize,
+    /// Files that have to wait for others, which should come soon.
+    pub waiting: usize,
+    /// Files that cannot be read. They may still be on their way.
+    pub unreadable: usize,
+    /// Nothing that is forgotten here has its text in the folder any more.
+    pub clean: bool,
+    pub devices: Vec<Device>,
+}
+
+/// What `wax.json` says.
+#[derive(Serialize, Deserialize)]
+struct Whose {
+    wax: u32,
+    about: String,
+    id: String,
+    proof: String,
+}
+
+/// What a file in `devices` says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct About {
+    name: String,
+    at: i64,
+    /// Where its own lines come from. If it was set back to an earlier state, there are several.
+    origins: Vec<Id>,
+    held: BTreeMap<Id, Ranges>,
+}
+
+/// What a file in `log` holds.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Part {
+    /// Who wrote it.
+    by: Option<Id>,
+    lines: Vec<Line>,
+}
+impl Part {
+    fn ranges(&self) -> BTreeMap<Id, Ranges> {
+        let mut all: BTreeMap<Id, Ranges> = BTreeMap::new();
+        self.lines.iter().for_each(|l| all.entry(l.origin).or_default().add(l.n..=l.n));
+        all
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn plain(id: Id) -> String {
+    hex(&id.0)
+}
+
+/// The shared folder.
+struct Folder {
+    at: PathBuf,
+    seal: Seal,
+    /// Do not wait for the service.
+    hurry: bool,
+}
+
+/// What became of a file.
+enum Got<T> {
+    There(T),
+    /// Another device has deleted it meanwhile.
+    Gone,
+    Unreadable,
+}
+
+impl Folder {
+    fn error(at: &Path, why: &'static str) -> Error {
+        Error::Folder(at.into(), why)
+    }
+
+    fn whose(at: &Path) -> Result<Option<Whose>> {
+        match fs::read(at.join("wax.json")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(text) => match serde_json::from_slice::<Whose>(&text) {
+                Ok(w) if w.wax > 1 => Err(Error::Newer),
+                Ok(w) => Ok(Some(w)),
+                Err(_) => {
+                    Err(Self::error(at, "its file wax.json cannot be read; it may still be on its way"))
+                }
+            },
+        }
+    }
+
+    fn open(at: &Path, id: Id, code: &Code) -> Result<Self> {
+        let whose = Self::whose(at)?.ok_or_else(|| {
+            Self::error(at, "it is not there, or not the one that Wax shares its memories through")
+        })?;
+        let seal = Seal::new(code, &id.0);
+        if whose.id != plain(id) || whose.proof != hex(&seal.proof()) {
+            return Err(Self::error(
+                at,
+                "another store is shared through it now; stop sharing, and join again",
+            ));
+        }
+        Ok(Self { at: at.into(), seal, hurry: false })
+    }
+
+    /// Writes a file in one go, so that nobody reads half of it.
+    fn write(&self, name: &str, what: &[u8]) -> Result<u64> {
+        let sealed = self.seal.close(name, what);
+        write(&self.at.join(name), &sealed)?;
+        Ok(sealed.len() as u64)
+    }
+
+    fn read(&self, name: &str) -> Result<Got<Vec<u8>>> {
+        let path = self.at.join(name);
+        let there = fs::metadata(&path).and_then(|m| {
+            let not_now = m.len() > LARGEST || self.hurry && is_away(&m);
+            if not_now { Ok(None) } else { fs::read(&path).map(Some) }
+        });
+        let sealed = match there {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Got::Gone),
+            // The service may not get at it now, such as without a network.
+            Err(_) | Ok(None) => return Ok(Got::Unreadable),
+            Ok(Some(sealed)) => sealed,
+        };
+        match self.seal.open(name, &sealed) {
+            Ok(what) => Ok(Got::There(what)),
+            Err(Broken::Unknown | Broken::Damaged) => Ok(Got::Unreadable),
+        }
+    }
+
+    /// The files in one of its folders.
+    fn list(&self, within: &str) -> Result<BTreeSet<Id>> {
+        list(&self.at.join(within))
+    }
+
+    fn part(&self, file: Id) -> Result<Got<Part>> {
+        Ok(match self.read(&part_name(file))? {
+            Got::There(what) => match serde_json::from_slice::<Part>(&what) {
+                Ok(p) if p.lines.iter().all(Line::is_sound) => Got::There(p),
+                _ => Got::Unreadable,
+            },
+            Got::Gone => Got::Gone,
+            Got::Unreadable => Got::Unreadable,
+        })
+    }
+
+    /// Returns whether it is gone. On Windows it cannot go while the service has it open.
+    fn remove(&self, name: &str) -> bool {
+        fs::remove_file(self.at.join(name)).map_or_else(|e| e.kind() == ErrorKind::NotFound, |()| true)
+    }
+
+    /// Removes what is left of files that a device did not get to write in full.
+    fn sweep(&self) -> Result<()> {
+        for within in ["log", "devices"] {
+            for f in fs::read_dir(self.at.join(within))? {
+                let f = f?;
+                let name = f.file_name();
+                let old = || {
+                    f.metadata()
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_millis() > LATE as u128))
+                };
+                if name.as_encoded_bytes().starts_with(b".")
+                    && name.as_encoded_bytes().ends_with(b".wax.part")
+                    && old()
+                {
+                    let _ = fs::remove_file(f.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn devices(&self) -> Result<BTreeMap<Id, About>> {
+        let mut all = BTreeMap::new();
+        for id in self.list("devices")? {
+            if let Got::There(what) = self.read(&device_name(id))?
+                && let Ok(about) = serde_json::from_slice(&what)
+            {
+                all.insert(id, about);
+            }
+        }
+        Ok(all)
+    }
+}
+
+/// The files in a folder whose names are ids. Everything else is not ours, such as what a service makes
+/// of a file that two devices have written at once.
+fn list(folder: &Path) -> Result<BTreeSet<Id>> {
+    let mut all = BTreeSet::new();
+    for f in fs::read_dir(folder)? {
+        let name = f?.file_name().to_string_lossy().into_owned();
+        // Some versions of iCloud Drive leave such a name in place of a file that is not here yet.
+        let name = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")).unwrap_or(&name);
+        let id = name.strip_suffix(".wax").and_then(|n| Id::from_str(n).ok().filter(|i| plain(*i) == n));
+        all.extend(id);
+    }
+    Ok(all)
+}
+
+/// Whether the service has yet to bring what is in a file, and does so only once somebody reads it.
+#[cfg(target_os = "macos")]
+fn is_away(m: &fs::Metadata) -> bool {
+    // SF_DATALESS
+    std::os::macos::fs::MetadataExt::st_flags(m) & 0x4000_0000 != 0
+}
+#[cfg(not(target_os = "macos"))]
+fn is_away(_: &fs::Metadata) -> bool {
+    false
+}
+
+fn part_name(file: Id) -> String {
+    format!("log/{}.wax", plain(file))
+}
+fn device_name(id: Id) -> String {
+    format!("devices/{}.wax", plain(id))
+}
+
+fn write(path: &Path, what: &[u8]) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.part"));
+    let written = (|| {
+        let mut f = File::create(&part)?;
+        f.write_all(what)?;
+        f.sync_all()?;
+        fs::rename(&part, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    // Not every service lets a program do this with its folder.
+    let _ = path.parent().map(sync_folder);
+    Ok(written?)
+}
+
+impl Store {
+    /// The folder through which this store is shared, if it is.
+    pub fn sharing(&self) -> Result<Option<Sharing>> {
+        Ok(self.shared_folder()?.map(|(s, _)| s))
+    }
+
+    fn shared_folder(&self) -> Result<Option<(Sharing, Id)>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT place, code, name, id FROM shared")?;
+        let row = |r: &Row| {
+            let sharing = Sharing {
+                folder: r.get::<_, String>(0)?.into(),
+                code: Code::from_bytes(r.get(1)?),
+                name: r.get(2)?,
+            };
+            Ok((sharing, r.get(3)?))
+        };
+        Ok(q.query_row([], row).optional()?)
+    }
+
+    /// Shares this store through a folder, which has to be empty or not be there yet. Every other device
+    /// needs the code that this gives back to [join](Self::join). Nothing is copied before the first
+    /// [`sync`](Self::sync).
+    pub fn share(&self, folder: &Path, name: &str) -> Result<Sharing> {
+        let folder = &std::path::absolute(folder)?;
+        if Folder::whose(folder)?.is_some() {
+            return Err(Folder::error(
+                folder,
+                "a store is shared through it already; join that one, or take another folder",
+            ));
+        }
+        if folder.exists()
+            && fs::read_dir(folder)?.any(|f| f.is_ok_and(|f| !is_hidden(&f.file_name().to_string_lossy())))
+        {
+            return Err(Folder::error(folder, "there is something else in it; take a folder of its own"));
+        }
+        let (id, code) = (Id::new(log::now()), Code::new());
+        let whose = Whose {
+            wax: 1,
+            about: ABOUT.into(),
+            id: plain(id),
+            proof: hex(&Seal::new(&code, &id.0).proof()),
+        };
+        for within in ["log", "devices"] {
+            fs::create_dir_all(folder.join(within))?;
+        }
+        write(&folder.join("wax.json"), &serde_json::to_vec_pretty(&whose).expect("it is plain text"))?;
+        self.share_through(folder, id, code, name)
+    }
+
+    /// Makes this store the same as one that is shared through a folder already. Both keep what they have.
+    pub fn join(&self, folder: &Path, code: &str, name: &str) -> Result<Sharing> {
+        let folder = &std::path::absolute(folder)?;
+        let code = Code::parse(code).ok_or(Error::Invalid("there is a mistake in the code"))?;
+        let whose = Folder::whose(folder)?.ok_or_else(|| {
+            Folder::error(folder, "no store is shared through it, or it is still on its way")
+        })?;
+        let id: Id = whose.id.parse()?;
+        if whose.proof != hex(&Seal::new(&code, &id.0).proof()) {
+            return Err(Error::Invalid("the code belongs to another folder"));
+        }
+        self.share_through(folder, id, code, name)
+    }
+
+    fn share_through(&self, folder: &Path, id: Id, code: Code, name: &str) -> Result<Sharing> {
+        self.same_file()?;
+        let place = folder.to_str().ok_or(Error::Invalid("the name of the folder is not readable text"))?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
+        unshare(&t)?;
+        t.execute(
+            "INSERT INTO shared (place, id, code, name) VALUES (?, ?, ?, ?)",
+            params![place, id, code.bytes(), name],
+        )?;
+        t.commit()?;
+        Ok(Sharing { folder: folder.into(), code, name: name.into() })
+    }
+
+    /// Stops sharing. What is here stays, and so does what other devices and the folder have.
+    pub fn stop_sharing(&self) -> Result<()> {
+        self.same_file()?;
+        // If the folder is out of reach, the others can still take this device off their list.
+        if let Some((s, id)) = self.shared_folder()?
+            && let Ok(folder) = Folder::open(&s.folder, id, &s.code)
+        {
+            for own in self.own_origins()? {
+                folder.remove(&device_name(own));
+            }
+        }
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
+        unshare(&t)?;
+        Ok(t.commit()?)
+    }
+
+    /// Takes a device off the list, such as one that is lost. It still has its memories and the code. If
+    /// it comes back, it is on the list again.
+    pub fn remove_device(&self, id: Id) -> Result<()> {
+        let (s, shared) = self.shared_folder()?.ok_or(NOT_SHARED)?;
+        if self.own_origins()?.contains(&id) {
+            return Err(Error::Invalid("this is the device itself; stop sharing instead"));
+        }
+        if Folder::open(&s.folder, shared, &s.code)?.remove(&device_name(id)) {
+            Ok(())
+        } else {
+            Err(Folder::error(&s.folder, "the device could not be taken off the list; try again in a moment"))
+        }
+    }
+
+    /// Where the lines come from that were saved to this file, the newest first.
+    fn own_origins(&self) -> Result<Vec<Id>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT id FROM origin WHERE file = ? ORDER BY origin DESC")?;
+        Ok(q.query_map([&self.this], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
+        let done = f(&t)?;
+        log::done(t)?;
+        Ok(done)
+    }
+
+    /// The devices that share this store, as far as is known here: this one first, and then those that
+    /// were heard of last.
+    pub fn devices(&self) -> Result<Vec<Device>> {
+        let (s, id) = self.shared_folder()?.ok_or(NOT_SHARED)?;
+        self.compare(Folder::open(&s.folder, id, &s.code)?.devices()?)
+    }
+
+    fn compare(&self, devices: BTreeMap<Id, About>) -> Result<Vec<Device>> {
+        let (held, own) = (self.held()?, self.own_origins()?);
+        let mut all = Vec::new();
+        for (id, d) in devices {
+            let here = own.contains(&id);
+            let mut missing = BTreeMap::new();
+            if !here {
+                for (origin, lines) in &held {
+                    let left =
+                        d.held.get(origin).map_or_else(|| lines.clone(), |theirs| lines.without(theirs));
+                    missing.insert(*origin, left);
+                }
+            }
+            let (behind, to_forget) = self.count(&missing)?;
+            all.push(Device { id, name: d.name, here, at: d.at, behind, to_forget });
+        }
+        all.sort_by_key(|d| (!d.here, std::cmp::Reverse(d.at)));
+        Ok(all)
+    }
+
+    /// Makes this store the same as the others that share its folder, as far as the folder has news of
+    /// them. `None` if another program is at it. `go` is asked before every file, and stops this if it
+    /// says no. Then the next time goes on from there. Whoever is in a `hurry` does without files that
+    /// the service has yet to bring.
+    pub fn sync(&self, hurry: bool, go: &dyn Fn() -> bool) -> Result<Option<Synced>> {
+        self.same_file()?;
+        let syncing = lock(&self.folder.join("lock-sync"))?;
+        match syncing.try_lock() {
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            locked => locked.map_err(std::io::Error::from)?,
+        }
+        let (s, id) = self.shared_folder()?.ok_or(NOT_SHARED)?;
+        let folder = Folder { hurry, ..Folder::open(&s.folder, id, &s.code)? };
+        // Nothing that is over goes out.
+        while self.expire()? {}
+        let mut sync = Sync { store: self, folder, go, done: Synced::default(), last: None };
+        let devices = sync.folder.devices()?;
+        sync.fetch()?;
+        let before = self.last()?;
+        sync.publish(&devices)?;
+        sync.tidy()?;
+        sync.done.clean = sync.scrub()?;
+        sync.pack()?;
+        sync.say_what_is_here(&s.name, &devices)?;
+        sync.done.devices = self.compare(sync.folder.devices()?)?;
+        // What was read in a hurry is not all there is.
+        let seen = (!hurry && sync.done.unreadable == 0 && sync.done.waiting == 0 && sync.done.clean)
+            .then_some((before, sync.folder.list("log")?, log::now()));
+        *self.synced.lock().unwrap_or_else(|e| e.into_inner()) = seen;
+        Ok(Some(sync.done))
+    }
+
+    /// Whether [`sync`](Self::sync) may find something to do that it did not find the last time.
+    pub fn has_news(&self) -> Result<bool> {
+        let Some((s, _)) = self.shared_folder()? else { return Ok(false) };
+        let last = self.last()?;
+        let synced = self.synced.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((to, files, at)) = &*synced else { return Ok(true) };
+        // If the folder cannot be read, that is news too.
+        Ok(*to != last
+            || !(0..STILL_HERE).contains(&(log::now() - at))
+            || list(&s.folder.join("log")).map_or(true, |f| f != *files))
+    }
+}
+
+const NOT_SHARED: Error = Error::Invalid("this store is not shared with other devices");
+
+fn unshare(t: &Transaction) -> Result<()> {
+    Ok(t.execute_batch("DELETE FROM shared; DELETE FROM shared_file; DELETE FROM shared_text;")?)
+}
+
+/// Such as `.DS_Store`.
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.') || ["desktop.ini", "Icon\r"].contains(&name)
+}
+
+struct Sync<'a> {
+    store: &'a Store,
+    folder: Folder,
+    go: &'a dyn Fn() -> bool,
+    done: Synced,
+    /// The greatest name of a file so far.
+    last: Option<Id>,
+}
+
+impl Sync<'_> {
+    fn go(&self) -> Result<()> {
+        if (self.go)() { Ok(()) } else { Err(Error::Paused) }
+    }
+
+    /// Merges the files that came since the last time.
+    fn fetch(&mut self) -> Result<()> {
+        let there = self.folder.list("log")?;
+        self.last = there.last().copied();
+        let known: Vec<Id> = {
+            let r = self.store.reader();
+            let mut q = r.db.prepare_cached("SELECT file FROM shared_file")?;
+            q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let gone: Vec<Id> = known.iter().filter(|f| !there.contains(f)).copied().collect();
+        if !gone.is_empty() {
+            self.store.change(|t| gone.iter().try_for_each(|f| leave(t, *f)))?;
+        }
+        let known: BTreeSet<Id> = known.into_iter().collect();
+        let mut left: Vec<Id> = there.difference(&known).copied().collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        let mut held = self.store.held()?;
+        // A conversation is saved in the order of its lines, so that is how they have to go into the log.
+        // Lines that go on from ones that are not here yet have to wait for them.
+        let mut late = false;
+        loop {
+            let (mut wait, mut news) = (Vec::new(), false);
+            for &file in &left {
+                self.go()?;
+                let part = match self.folder.part(file)? {
+                    Got::There(part) => part,
+                    Got::Gone => continue,
+                    Got::Unreadable => {
+                        self.done.unreadable += 1;
+                        continue;
+                    }
+                };
+                let all = part.ranges();
+                // Not for ever, though.
+                let now = late && !(0..LATE).contains(&(log::now() - file.time()));
+                let mut some: BTreeMap<Id, Ranges> = BTreeMap::new();
+                for (origin, lines) in &all {
+                    let here = held.entry(*origin).or_default();
+                    for r in lines.iter() {
+                        if now || *r.start() == 1 || here.has(r.start() - 1) {
+                            here.add(r.clone());
+                            some.entry(*origin).or_default().add(r);
+                        }
+                    }
+                }
+                let whole = some == all;
+                let lines: Vec<&Line> =
+                    part.lines.iter().filter(|l| some.get(&l.origin).is_some_and(|s| s.has(l.n))).collect();
+                let size = fs::metadata(self.folder.at.join(part_name(file))).map_or(0, |m| m.len());
+                let merged = self.store.change(|t| {
+                    let merged = merge(t, &self.store.this, &lines)?;
+                    if whole && merged.left_out == 0 {
+                        enter(t, &self.store.this, file, size, part.by, &all)?;
+                    }
+                    Ok(merged)
+                })?;
+                self.done.new += merged.new;
+                self.done.erased += merged.erased;
+                news |= merged.new_lines > 0;
+                if !whole {
+                    wait.push(file);
+                }
+            }
+            if wait.is_empty() || late && !news {
+                self.done.waiting = wait.len();
+                return Ok(());
+            }
+            // Those that waited may be able to go on now. If none is, some may have waited for too long.
+            late = !news;
+            left = wait;
+        }
+    }
+
+    /// Writes lines to the folder that are not in it: those that were saved here, and those of devices
+    /// that are not on the list any more.
+    fn publish(&mut self, devices: &BTreeMap<Id, About>) -> Result<()> {
+        let own = self.store.own_origins()?;
+        let there = self.covered()?;
+        let mut part = Vec::new();
+        let mut size = 0;
+        for (origin, held) in self.store.held()? {
+            if !own.contains(&origin) && devices.values().any(|d| d.origins.contains(&origin)) {
+                continue;
+            }
+            let missing = there.get(&origin).map_or_else(|| held.clone(), |there| held.without(there));
+            for r in missing.iter() {
+                let mut first = *r.start();
+                while first <= *r.end() {
+                    let lines = self.store.lines(origin, first..=*r.end(), FULL - size)?;
+                    let Some(l) = lines.last() else { break };
+                    first = l.n + 1;
+                    size += lines.iter().map(length).sum::<usize>();
+                    self.done.sent += lines.iter().filter(|l| l.text.is_some()).count();
+                    part.extend(lines);
+                    if size >= FULL {
+                        self.go()?;
+                        self.put(std::mem::take(&mut part))?;
+                        size = 0;
+                    }
+                }
+            }
+        }
+        if !part.is_empty() {
+            self.put(part)?;
+        }
+        Ok(())
+    }
+
+    /// Writes a new file.
+    fn put(&mut self, lines: Vec<Line>) -> Result<()> {
+        let file = Id::after(log::now(), self.last);
+        let part = Part { by: self.store.own_origins()?.first().copied(), lines };
+        let what = serde_json::to_vec(&part).expect("it is plain text");
+        let size = self.folder.write(&part_name(file), &what)?;
+        self.last = Some(file);
+        self.store.change(|t| enter(t, &self.store.this, file, size, part.by, &part.ranges()))
+    }
+
+    /// All lines in the files that are known here.
+    fn covered(&self) -> Result<BTreeMap<Id, Ranges>> {
+        let mut all: BTreeMap<Id, Ranges> = BTreeMap::new();
+        for lines in self.files()?.values() {
+            lines.iter().for_each(|(origin, r)| all.entry(*origin).or_default().add_all(r));
+        }
+        Ok(all)
+    }
+    fn files(&self) -> Result<BTreeMap<Id, BTreeMap<Id, Ranges>>> {
+        let r = self.store.reader();
+        let mut q = r.db.prepare_cached(
+            "SELECT shared_lines.file, id, first, last FROM shared_lines JOIN origin USING (origin)",
+        )?;
+        let mut rows = q.query([])?;
+        let mut all: BTreeMap<Id, BTreeMap<Id, Ranges>> = BTreeMap::new();
+        while let Some(r) = rows.next()? {
+            all.entry(r.get(0)?).or_default().entry(r.get(1)?).or_default().add(r.get(2)?..=r.get(3)?);
+        }
+        Ok(all)
+    }
+
+    /// Deletes files whose lines are all in files with greater names.
+    fn tidy(&self) -> Result<()> {
+        let mut later: BTreeMap<Id, Ranges> = BTreeMap::new();
+        for (file, lines) in self.files()?.into_iter().rev() {
+            if lines.iter().all(|(o, r)| later.get(o).is_some_and(|there| r.without(there).is_empty())) {
+                self.delete(file)?;
+            } else {
+                lines.iter().for_each(|(o, r)| later.entry(*o).or_default().add_all(r));
+            }
+        }
+        Ok(())
+    }
+    /// Returns whether it is gone. If not, its lines are in later files, so the next time will do.
+    fn delete(&self, file: Id) -> Result<bool> {
+        let gone = self.folder.remove(&part_name(file));
+        if gone {
+            self.store.change(|t| leave(t, file))?;
+        }
+        Ok(gone)
+    }
+
+    /// Writes files again that have the text of something forgotten. Returns whether none has any more.
+    fn scrub(&mut self) -> Result<bool> {
+        let (texts, files): (Vec<u64>, Vec<Id>) = {
+            let r = self.store.reader();
+            let mut q = r.db.prepare_cached("SELECT seq FROM shared_text")?;
+            let texts = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let mut q = r.db.prepare_cached(
+                "SELECT DISTINCT file FROM shared_text JOIN log USING (seq) JOIN shared_lines AS l
+                 ON l.origin = log.origin AND n BETWEEN first AND last ORDER BY file",
+            )?;
+            (texts, q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut clean = true;
+        for file in files {
+            self.go()?;
+            match self.folder.part(file)? {
+                Got::There(mut part) => {
+                    if self.strip(&mut part.lines)? {
+                        self.put(part.lines)?;
+                        clean &= self.delete(file)?;
+                    }
+                }
+                Got::Gone => self.store.change(|t| leave(t, file))?,
+                Got::Unreadable => clean = false,
+            }
+        }
+        if clean && !texts.is_empty() {
+            self.store.change(|t| {
+                let mut q = t.prepare_cached("DELETE FROM shared_text WHERE seq = ?")?;
+                texts.iter().try_for_each(|seq| q.execute([seq]).map(|_| ()))?;
+                Ok(())
+            })?;
+        }
+        Ok(clean)
+    }
+
+    /// Takes the text out of lines that are forgotten here. Returns whether there was any.
+    fn strip(&self, lines: &mut [Line]) -> Result<bool> {
+        let r = self.store.reader();
+        let mut q = r.db.prepare_cached("SELECT text IS NULL FROM log WHERE id = ?")?;
+        let mut any = false;
+        for l in lines.iter_mut().filter(|l| l.has_text()) {
+            if q.query_row([l.id], |r| r.get(0)).optional()?.unwrap_or(false) {
+                l.strip();
+                any = true;
+            }
+        }
+        Ok(any)
+    }
+
+    /// Makes one file of many small ones that were written here.
+    fn pack(&mut self) -> Result<()> {
+        for small in SMALL {
+            loop {
+                let files: Vec<(Id, u64)> = {
+                    let r = self.store.reader();
+                    let mut q = r.db.prepare_cached(
+                        "SELECT file, size FROM shared_file WHERE own AND size < ? ORDER BY file",
+                    )?;
+                    q.query_map([small], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+                };
+                if files.len() < MANY || !self.make_one(&files)? {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes one file of the first of these, as many as it takes for a full one. Returns whether it did.
+    fn make_one(&mut self, files: &[(Id, u64)]) -> Result<bool> {
+        let mut lines: BTreeMap<(Id, u64), Line> = BTreeMap::new();
+        let (mut size, mut old) = (0, Vec::new());
+        for &(file, long) in files {
+            if size >= FULL as u64 {
+                break;
+            }
+            self.go()?;
+            let Got::There(part) = self.folder.part(file)? else { return Ok(false) };
+            for l in part.lines {
+                let same = lines.entry((l.origin, l.n)).or_insert_with(|| l.clone());
+                // One of the two may be from before it was forgotten.
+                if l.is_memory() && l.text.is_none() {
+                    same.strip();
+                }
+            }
+            size += long;
+            old.push(file);
+        }
+        let mut lines: Vec<Line> = lines.into_values().collect();
+        self.strip(&mut lines)?;
+        self.put(lines)?;
+        let mut gone = true;
+        for file in old {
+            gone &= self.delete(file)?;
+        }
+        Ok(gone)
+    }
+
+    /// Tells the others what is here, and that everything forgotten is gone.
+    fn say_what_is_here(&self, name: &str, devices: &BTreeMap<Id, About>) -> Result<()> {
+        let held = self.store.held()?;
+        if !self.store.purge()? {
+            // Another program is still reading the old text. Then the next time will do.
+            return Ok(());
+        }
+        let origins = self.store.own_origins()?;
+        let id = *origins.first().ok_or(Error::Changed)?;
+        let now = About { name: name.into(), at: log::now(), origins, held };
+        let before = devices.get(&id);
+        let same = before.is_some_and(|b| {
+            (0..STILL_HERE).contains(&(now.at - b.at)) && *b == About { at: b.at, ..now.clone() }
+        });
+        if !same {
+            self.folder.write(&device_name(id), &serde_json::to_vec(&now).expect("it is plain text"))?;
+        }
+        // It had another name before it was set back to an earlier state.
+        for old in now.origins[1..].iter().filter(|o| devices.contains_key(o)) {
+            self.folder.remove(&device_name(*old));
+        }
+        self.folder.sweep()
+    }
+}
+
+/// About how many bytes a line takes in a file.
+fn length(l: &Line) -> usize {
+    300 + [&l.key, &l.meta, &l.text].into_iter().flatten().map(String::len).sum::<usize>()
+}
+
+/// Notes down what a file holds.
+fn enter(
+    t: &Transaction,
+    this: &str,
+    file: Id,
+    size: u64,
+    by: Option<Id>,
+    lines: &BTreeMap<Id, Ranges>,
+) -> Result<()> {
+    t.prepare_cached(
+        "INSERT OR REPLACE INTO shared_file (file, size, own)
+         VALUES (?, ?, EXISTS (SELECT 1 FROM origin WHERE id = ? AND file = ?))",
+    )?
+    .execute(params![file, size, by, this])?;
+    for (origin, ranges) in lines {
+        let origin = origin_of(t, *origin)?;
+        for r in ranges.iter() {
+            t.prepare_cached("INSERT OR REPLACE INTO shared_lines VALUES (?, ?, ?, ?)")?.execute(params![
+                file,
+                origin,
+                r.start(),
+                r.end()
+            ])?;
+        }
+    }
+    Ok(())
+}
+fn leave(t: &Transaction, file: Id) -> Result<()> {
+    t.prepare_cached("DELETE FROM shared_file WHERE file = ?")?.execute([file])?;
+    Ok(())
+}

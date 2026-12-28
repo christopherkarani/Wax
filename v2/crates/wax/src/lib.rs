@@ -23,6 +23,7 @@ mod lately;
 pub mod reader;
 mod recall;
 mod secrets;
+mod sharing;
 mod wax_1;
 
 pub use brief::{Brief, Room, Source, unseen};
@@ -33,5 +34,6 @@ pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
 pub use wax_1::{Moved, wax_1_stores};
 pub use wax_store::{
-    Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Shelves, Stats, Who,
+    Code, Device, Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Sharing, Shelves,
+    Stats, Synced, Who,
 };

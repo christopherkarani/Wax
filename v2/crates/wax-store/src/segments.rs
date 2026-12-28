@@ -648,7 +648,7 @@ fn empty_journal(c: &Connection, patience: Duration) -> Result<bool> {
 }
 
 /// So that the new name survives a power cut. Windows has no need of it, and no way to do it.
-fn sync_folder(folder: &Path) -> Result<()> {
+pub(crate) fn sync_folder(folder: &Path) -> Result<()> {
     if cfg!(unix) {
         File::open(folder)?.sync_all()?;
     }

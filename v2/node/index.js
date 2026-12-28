@@ -218,6 +218,32 @@ export class Wax {
     return camel(await this.#call("import_wax_1", { stores }));
   }
 
+  async share(folder, name) {
+    return sharing(await this.#call("share", { folder: absolute(folder), name }));
+  }
+
+  async join(folder, code, name) {
+    return sharing(await this.#call("join_sharing", { folder: absolute(folder), code, name }));
+  }
+
+  async sharing() {
+    const reply = await this.#call("sharing");
+    return reply.sharing && sharing(reply.sharing);
+  }
+
+  async sync(patience = 60_000) {
+    const { done, ...rest } = await this.#call("sync", { patience: Math.max(0, Math.round(patience)) });
+    return done ? { ...rest, devices: rest.devices.map(device) } : null;
+  }
+
+  async removeDevice(id) {
+    await this.#call("remove_device", { id });
+  }
+
+  async stopSharing() {
+    await this.#call("stop_sharing");
+  }
+
   async settle(patience = 60_000) {
     return (await this.#call("settle", { patience: Math.max(0, Math.round(patience)) })).settled;
   }
@@ -225,6 +251,14 @@ export class Wax {
   async check() {
     return (await this.#call("check")).damaged;
   }
+}
+
+function sharing({ folder, code, name, devices = [], trouble = null }) {
+  return { folder, code, name, devices: devices.map(device), trouble };
+}
+
+function device({ at, ...rest }) {
+  return { ...camel(rest), at: new Date(at) };
 }
 
 /** A time as Wax wants it. */

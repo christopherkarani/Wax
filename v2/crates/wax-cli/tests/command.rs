@@ -1004,3 +1004,113 @@ fn connects_codex_and_lets_go_of_it() {
     let old = Command::new(own).args(["hook", "codex", "--more"]).output().unwrap();
     assert_eq!(old.status.code(), Some(1));
 }
+
+#[test]
+fn several_devices_remember_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mac, phone) = (dir.path().join("mac.wax"), dir.path().join("phone.wax"));
+    let folder = dir.path().join("my drive").join("Wax");
+    let at = folder.to_str().unwrap();
+    let on = |store: &Path, args: &[&str]| run(wax(store, args));
+    let join = |code: &str| {
+        let mut c = wax(&phone, &["sync", "join", at, "--name", "Phone"]);
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(code.as_bytes()).unwrap();
+        let done = c.wait_with_output().unwrap();
+        let text = String::from_utf8(if done.status.success() { done.stdout } else { done.stderr }).unwrap();
+        (done.status.success(), text)
+    };
+    on(&mac, &["remember", "The boat is called Seabird."]).unwrap();
+    on(&phone, &["remember", "The harbour closes at ten."]).unwrap();
+    assert!(on(&mac, &["sync"]).unwrap_err().contains("not shared yet"));
+
+    let told = on(&mac, &["sync", "start", at, "--name", "Mac"]).unwrap();
+    assert!(told.contains("Sent 1 memory, and got 0.") && told.contains("Mac: this device"), "{told}");
+    assert!(told.contains(&format!("wax sync join \"{at}\"")) || cfg!(windows), "{told}");
+    let code = on(&mac, &["sync", "code"]).unwrap();
+    assert!(told.contains(code.trim()));
+    assert!(on(&mac, &["sync", "start", at]).unwrap_err().contains("already"));
+
+    // A code with a slip in it is refused, and so is one that belongs to something else.
+    let other = if code.starts_with('7') { "8" } else { "7" };
+    for wrong in ["", "hello", &format!("{other}{}", &code[1..])] {
+        let (joined, told) = join(wrong);
+        assert!(!joined && told.contains("code"), "{told}");
+    }
+    let (joined, told) = join(&code.to_lowercase().replace('-', " "));
+    assert!(joined && told.contains("Sent 1 memory, and got 1."), "{told}");
+    let told = on(&mac, &["sync"]).unwrap();
+    assert!(told.contains("Sent 0 memories, and got 1.") && told.contains("Phone: has everything"), "{told}");
+    let same = |store: &Path| {
+        let list = on(store, &["list"]).unwrap();
+        let mut texts: Vec<String> = list.lines().map(|l| l.split_once(": ").unwrap().1.into()).collect();
+        texts.sort();
+        texts
+    };
+    assert_eq!(same(&mac), ["The boat is called Seabird.", "The harbour closes at ten."]);
+    assert_eq!(same(&mac), same(&phone));
+
+    // An agent may share what is new, but not say with whom.
+    let agent = |args: &[&str]| {
+        let mut c = wax(&mac, args);
+        c.env("CLAUDECODE", "1");
+        run(c)
+    };
+    agent(&["sync"]).unwrap();
+    agent(&["sync", "status"]).unwrap();
+    for no in [&["sync", "code"][..], &["sync", "stop"], &["sync", "remove", "Phone"], &["sync", "start", at]]
+    {
+        assert!(agent(no).unwrap_err().contains("only the user can decide"), "{no:?}");
+    }
+
+    // What one forgets goes everywhere, and whoever forgets it hears who has yet to follow.
+    let told = on(&mac, &["forget", "m1", "--yes"]).unwrap();
+    assert!(told.contains("Not yet erased on Phone."), "{told}");
+    let told = on(&phone, &["sync"]).unwrap();
+    assert!(told.contains("Erased 1 memory that another device was told to forget."), "{told}");
+    assert_eq!(same(&phone), ["The harbour closes at ten."]);
+    assert!(on(&mac, &["sync", "status"]).unwrap().contains("Phone: has everything"));
+
+    assert!(on(&mac, &["sync", "remove", "Tablet"]).unwrap_err().contains("no device called Tablet"));
+    on(&mac, &["sync", "remove", "Phone"]).unwrap();
+    assert!(!on(&mac, &["sync", "status"]).unwrap().contains("Phone"));
+    on(&phone, &["sync", "stop"]).unwrap();
+    assert!(on(&phone, &["sync"]).unwrap_err().contains("not shared yet"));
+    assert_eq!(same(&phone), ["The harbour closes at ten."]);
+}
+
+/// A conversation on one device goes on on the other.
+#[test]
+fn what_an_agent_hears_on_one_device_it_knows_on_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("shared");
+    let at = folder.to_str().unwrap();
+    let of = |name: &str| {
+        let (user, boat) = (dir.path().join(name), dir.path().join(name).join("boat"));
+        std::fs::create_dir_all(&boat).unwrap();
+        (user, boat)
+    };
+    let (mac, laptop) = (of("mac"), of("laptop"));
+    let on = |user: &Path, args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(args).envs(home(user)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"].iter().for_each(|n| _ = c.env_remove(n));
+        let mut c = c.spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let done = c.wait_with_output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    on(&mac.0, &["remember", "From now on, call the boat Seabird."], "");
+    on(&mac.0, &["sync", "start", at, "--name", "Mac"], "");
+    let code = on(&mac.0, &["sync", "code"], "");
+    on(&laptop.0, &["sync", "join", at, "--name", "Laptop"], &code);
+
+    let talk = Conversation { home: &mac.0, project: &mac.1, id: "a" };
+    talk.writes("user", "Paint the hull of the boat dark blue.");
+    talk.writes("assistant", "The hull is dark blue now, with two coats.");
+    talk.happens("Stop", "");
+    let told = Conversation { home: &laptop.0, project: &laptop.1, id: "b" }.happens("SessionStart", "");
+    assert!(told.contains("The hull is dark blue now, with two coats."), "{told}");
+    assert!(told.contains("call the boat Seabird"), "{told}");
+}

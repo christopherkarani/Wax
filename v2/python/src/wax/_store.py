@@ -17,6 +17,7 @@ from ._library import library, result
 from ._types import (
     Answer,
     Brief,
+    Device,
     Forgotten,
     Imported,
     Memory,
@@ -24,8 +25,10 @@ from ._types import (
     NewMemory,
     Rule,
     Saved,
+    Sharing,
     Space,
     Stats,
+    Synced,
     WaxError,
     Who,
     to_ms,
@@ -238,6 +241,41 @@ class Wax:
         names = None if stores is None else [_path(s) for s in stores]
         moved = self._call("import_wax_1", stores=names)
         return _read(Moved, moved | {"failed": [(f["store"], f["why"]) for f in moved["failed"]]})
+
+    # Sharing with other devices
+
+    def share(self, folder: str | os.PathLike[str], name: str) -> Sharing:
+        """Shares the store through a folder that is empty or not there yet, and that a service such as
+        Dropbox or Syncthing brings to other devices. Everything in it is encrypted. Every other device
+        needs the folder and the code to :meth:`join`. `name` is what this device is called.
+
+        From then on, what is new is shared by itself while the store is open."""
+        return Sharing._from(self._call("share", folder=_path(folder), name=name))
+
+    def join(self, folder: str | os.PathLike[str], code: str, name: str) -> Sharing:
+        """Makes this store and one that another device shares the same. Both keep all they have."""
+        return Sharing._from(self._call("join_sharing", folder=_path(folder), code=code, name=name))
+
+    def sharing(self) -> Sharing | None:
+        """How the store is shared, if it is."""
+        sharing = self._call("sharing")["sharing"]
+        return None if sharing is None else Sharing._from(sharing)
+
+    def sync(self, patience: float = 60) -> Synced | None:
+        """Shares what is new now. None if that takes more than so many seconds. Then the next time goes
+        on from there."""
+        done = self._call("sync", patience=_ms(patience))
+        if not done["done"]:
+            return None
+        return _read(Synced, done | {"devices": [Device._from(d) for d in done["devices"]]})
+
+    def remove_device(self, id: str) -> None:
+        """Takes a device off the list, such as one that is lost. It keeps its memories and the code."""
+        self._call("remove_device", id=id)
+
+    def stop_sharing(self) -> None:
+        """The memories stay here, in the folder and on the other devices."""
+        self._call("stop_sharing")
 
     # Upkeep
 

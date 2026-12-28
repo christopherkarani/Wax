@@ -10,7 +10,12 @@
 //! [segments]: wax_core::segment
 
 mod log;
+mod merge;
+mod ranges;
 mod segments;
+mod sync;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -19,7 +24,9 @@ pub use log::{
     Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
 };
 pub use segments::{Read, Ready, Todo};
+pub use sync::{Device, Sharing, Synced};
 pub use view::View;
+pub use wax_seal::Code;
 
 use rusqlite::{
     Connection,
@@ -28,6 +35,7 @@ use rusqlite::{
     TransactionBehavior::Immediate,
 };
 use std::{
+    collections::BTreeSet,
     fmt,
     fs::File,
     path::{Path, PathBuf},
@@ -52,6 +60,8 @@ pub enum Error {
     NotFound(Id),
     /// The model file cannot be used, and why.
     Model(String),
+    /// The folder that a store is shared through cannot be used, and why.
+    Folder(PathBuf, &'static str),
     /// What was asked for makes no sense, and why.
     Invalid(&'static str),
 }
@@ -68,6 +78,7 @@ impl fmt::Display for Error {
                 write!(f, "there is no memory {id}, or it was already replaced or forgotten")
             }
             Self::Model(why) => write!(f, "{why}"),
+            Self::Folder(folder, why) => write!(f, "the folder {} cannot be used: {why}", folder.display()),
             Self::Invalid(why) => write!(f, "{why}"),
         }
     }
@@ -103,13 +114,13 @@ pub struct Store {
     patience: Duration,
     /// Tells the file that is open from another one in the same place.
     this: String,
-    /// Which origin the entries saved here have.
-    origin: i64,
     writer: Mutex<Connection>,
     reader: Mutex<view::Reader>,
     keeper: Mutex<segments::Keeper>,
     /// Locked by the one program that reads new texts in the background.
     reading: File,
+    /// What there was when this last synced: how far the log went, the files in the folder, and when.
+    synced: Mutex<Option<(u64, BTreeSet<Id>, i64)>>,
 }
 
 /// Where a store is that was open before.
@@ -158,10 +169,10 @@ impl Store {
             private_file(&file)?;
         }
         let prepared = connect(&file, patience).and_then(|mut c| {
-            let (origin, this) = log::prepare(&mut c, folder, patience)?;
-            Ok((c, origin, this))
+            let this = log::prepare(&mut c, folder, patience)?;
+            Ok((c, this))
         });
-        let (writer, origin, this) = prepared.map_err(|e| match e {
+        let (writer, this) = prepared.map_err(|e| match e {
             Error::Sqlite(e) if e.sqlite_error_code() == Some(NotADatabase) => not_a_store(),
             e => e,
         })?;
@@ -171,11 +182,11 @@ impl Store {
             codes,
             patience,
             this,
-            origin,
             writer: Mutex::new(writer),
             reader: Mutex::new(view::Reader::new(connect(&file, patience)?)),
             keeper: Mutex::new(segments::Keeper::new(connect(&file, patience)?, folder)?),
             reading: segments::lock(&folder.join("lock-reading"))?,
+            synced: Mutex::new(None),
         };
         store.adopt()?;
         Ok(store)

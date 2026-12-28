@@ -872,3 +872,53 @@ fn takes_over_from_wax_1() {
     let geese = wax.recall(&Ask::new("What is Alice afraid of?")).unwrap();
     assert!(!texts(&geese).contains(&"Alice is afraid of geese."));
 }
+
+/// Whether it comes to that within a while.
+fn soon(mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(40);
+    while !done() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+#[test]
+fn shares_by_itself_what_is_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("shared");
+    let open = |name| Wax::open(&dir.path().join(name), Reader::bundled()).unwrap();
+    let (mac, phone) = (open("mac"), open("phone"));
+    mac.remember(said("The boat is called Seabird.")).unwrap();
+    let code = mac.share(&folder, "Mac").unwrap().code;
+    assert!(mac.share(&folder, "Mac").is_err(), "it is shared already");
+    phone.join(&folder, &code.to_string(), "Phone").unwrap();
+    // Nobody asks for it here, neither at the start nor later.
+    let has = |wax: &Wax, text: &str| {
+        let all = wax.list(Page { most: 99, ..Page::default() }).unwrap();
+        all.iter().any(|e| e.text.as_deref() == Some(text))
+    };
+    assert!(soon(|| has(&phone, "The boat is called Seabird.")));
+    let id = phone.remember(said("The harbour closes at ten.")).unwrap();
+    assert!(soon(|| has(&mac, "The harbour closes at ten.")));
+    let ask = Ask { patience: LONG, ..Ask::new("until when is the port open?") };
+    assert_eq!(texts(&mac.recall(&ask).unwrap())[0], "The harbour closes at ten.");
+    phone.forget(&[id]).unwrap();
+    assert!(soon(|| !has(&mac, "The harbour closes at ten.")));
+    assert_eq!(mac.recall(&ask).unwrap().hits.len(), 1);
+
+    // A folder that is gone is told of, and harms nothing.
+    std::fs::rename(&folder, dir.path().join("away")).unwrap();
+    phone.remember(said("The mooring is paid for.")).unwrap();
+    assert!(soon(|| phone.sharing_trouble().is_some()));
+    std::fs::rename(dir.path().join("away"), &folder).unwrap();
+    phone.sync(LONG, false).unwrap().unwrap();
+    assert_eq!(phone.sharing_trouble(), None);
+    // The other may have seen that the folder was gone, and then it takes its time.
+    mac.sync(LONG, false).unwrap().unwrap();
+    assert!(has(&mac, "The mooring is paid for."));
+    phone.stop_sharing().unwrap();
+    assert!(phone.sharing().unwrap().is_none() && has(&phone, "The mooring is paid for."));
+}

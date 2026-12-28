@@ -7,8 +7,8 @@
 //! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
 
 use crate::{
-    Ask, Entry, Error, Hit, Id, Imported, New, Page, Room, Rule, Shelves, Source, Took, Wax, Who,
-    wax_1_stores,
+    Ask, Device, Entry, Error, Hit, Id, Imported, New, Page, Room, Rule, Sharing, Shelves, Source, Took, Wax,
+    Who, wax_1_stores,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
@@ -181,6 +181,32 @@ enum Request {
     ImportWax1 {
         stores: Option<Vec<std::path::PathBuf>>,
     },
+    /// Shares the store with other devices through a `folder` of its own, which a service such as iCloud
+    /// Drive brings to all of them. `name` is what the user calls this device. Replies with the `code`
+    /// that another device needs to join.
+    Share {
+        folder: std::path::PathBuf,
+        name: String,
+    },
+    /// Makes this store and one that is shared already the same.
+    JoinSharing {
+        folder: std::path::PathBuf,
+        code: String,
+        name: String,
+    },
+    /// Replies with the `sharing`, or null: its `folder`, `code` and `name`, the `devices`, and the
+    /// `trouble` that there was the last time.
+    Sharing {},
+    /// Shares what is new now, for at most `patience` milliseconds. Replies whether it is `done`, and what
+    /// came of it. This also happens by itself, for as long as a program has the store open.
+    Sync {
+        patience: u64,
+    },
+    /// Takes a device that is lost off the list.
+    RemoveDevice {
+        id: String,
+    },
+    StopSharing {},
     /// Replies how many index files were `damaged`. They are made again.
     Check {},
     /// Closes all files. Until `resume`, all else is refused. Replies whether it is `paused`: not if
@@ -373,6 +399,43 @@ impl Wax {
                     "private": m.private,
                 })
             }
+            Request::Share { folder, name } => shared(&self.share(&folder, &name)?),
+            Request::JoinSharing { folder, code, name } => shared(&self.join(&folder, &code, &name)?),
+            Request::Sharing {} => {
+                let sharing = self.sharing()?.map(|s| {
+                    let mut all = shared(&s);
+                    // The folder may be out of reach now, which is no reason not to tell the rest.
+                    let (devices, trouble) = match self.devices() {
+                        Ok(d) => (d, self.sharing_trouble()),
+                        Err(e) => (Vec::new(), Some(e.to_string())),
+                    };
+                    all["devices"] = devices.iter().map(device).collect();
+                    all["trouble"] = json!(trouble);
+                    all
+                });
+                json!({ "sharing": sharing })
+            }
+            Request::Sync { patience } => match self.sync(Duration::from_millis(patience), false)? {
+                None => json!({"done": false}),
+                Some(s) => json!({
+                    "done": true,
+                    "new": s.new,
+                    "sent": s.sent,
+                    "erased": s.erased,
+                    "waiting": s.waiting,
+                    "unreadable": s.unreadable,
+                    "clean": s.clean,
+                    "devices": s.devices.iter().map(device).collect::<Vec<_>>(),
+                }),
+            },
+            Request::RemoveDevice { id } => {
+                self.remove_device(id.parse()?)?;
+                json!({})
+            }
+            Request::StopSharing {} => {
+                self.stop_sharing()?;
+                json!({})
+            }
             Request::Check {} => json!({"damaged": self.check()?}),
             Request::Pause { wait } => {
                 self.begin_pause();
@@ -386,6 +449,21 @@ impl Wax {
         };
         Ok(json!({ "ok": ok }))
     }
+}
+
+fn shared(s: &Sharing) -> Value {
+    json!({"folder": s.folder.to_string_lossy(), "code": s.code.to_string(), "name": s.name})
+}
+
+fn device(d: &Device) -> Value {
+    json!({
+        "id": d.id.to_string(),
+        "name": d.name,
+        "here": d.here,
+        "at": d.at,
+        "behind": d.behind,
+        "to_forget": d.to_forget,
+    })
 }
 
 fn brought(i: Imported) -> Value {
@@ -502,6 +580,7 @@ pub fn failure(e: &Error) -> Value {
         Error::Newer => "newer",
         Error::Changed => "changed",
         Error::Model(_) => "model",
+        Error::Folder(..) => "folder",
         Error::NotFound(_) => "not_found",
         Error::Invalid(_) => "invalid",
     };
