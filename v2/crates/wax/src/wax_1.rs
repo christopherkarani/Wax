@@ -2,7 +2,7 @@
 
 use crate::{Entry, Error, Id, New, Result, Wax, Who, secrets::without_secrets};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -59,8 +59,9 @@ impl Wax {
     /// forgotten here does not come back.
     pub fn import_wax_1(&self, stores: &[PathBuf]) -> Result<Moved> {
         let mut done = Moved::default();
+        let mut gone = HashSet::new();
         for store in stores {
-            match self.import_one(store, &mut done) {
+            match self.import_one(store, &mut done, &mut gone) {
                 Ok(()) => done.stores += 1,
                 Err(Stopped::Old(why)) => done.failed.push((store.clone(), why.to_string())),
                 Err(Stopped::New(e)) => return Err(e),
@@ -69,16 +70,31 @@ impl Wax {
         Ok(done)
     }
 
-    fn import_one(&self, store: &Path, done: &mut Moved) -> std::result::Result<(), Stopped> {
+    fn import_one(
+        &self,
+        store: &Path,
+        done: &mut Moved,
+        gone: &mut HashSet<String>,
+    ) -> std::result::Result<(), Stopped> {
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
-        let mut mover =
-            Mover { wax: self, now, done, new: Vec::new(), old: Vec::new(), spaces: HashMap::new() };
+        let mut mover = Mover {
+            wax: self,
+            now,
+            done,
+            gone,
+            gone_here: Vec::new(),
+            new: Vec::new(),
+            old: Vec::new(),
+            spaces: HashMap::new(),
+        };
         let all = wax_v1::read(store, now, |found| match found {
             Found::Memory(m) => mover.bring(m),
             Found::Gone(key, why) => mover.withdraw(key, why),
         });
         // Whatever could be read is worth keeping.
         mover.save()?;
+        let more = mover.gone_here;
+        gone.extend(more);
         all
     }
 }
@@ -87,6 +103,9 @@ struct Mover<'a> {
     wax: &'a Wax,
     now: i64,
     done: &'a mut Moved,
+    /// What the stores before this one do not remember any more. This may be an older copy.
+    gone: &'a HashSet<String>,
+    gone_here: Vec<String>,
     /// To be saved, and then to be forgotten.
     new: Vec<New>,
     old: Vec<Id>,
@@ -95,6 +114,9 @@ struct Mover<'a> {
 }
 impl Mover<'_> {
     fn bring(&mut self, mut m: Memory) -> std::result::Result<(), Stopped> {
+        if self.gone.contains(&m.key) {
+            return Ok(());
+        }
         // What was saved by itself may have a password in it. The first versions did not look.
         if m.notes.contains_key("wax.capture") {
             m.text = without_secrets(m.text);
@@ -144,6 +166,7 @@ impl Mover<'_> {
                 self.done.withdrawn += 1;
             }
         }
+        self.gone_here.push(key);
         if self.old.len() >= BATCH { self.save() } else { Ok(()) }
     }
 

@@ -570,12 +570,24 @@ fn follows_what_wax_1_does() {
 
     // Nothing changes any more, and an older copy does not bring anything back but what was only
     // forgotten there.
-    let again = wax.import_wax_1(&[later]).unwrap();
+    let again = wax.import_wax_1(std::slice::from_ref(&later)).unwrap();
     assert_eq!((again.new, again.withdrawn), (0, 0));
     assert_eq!(all(None), now);
-    wax.import_wax_1(&[earlier]).unwrap();
+    wax.import_wax_1(std::slice::from_ref(&earlier)).unwrap();
     assert!(find("My sister").unwrap().text.unwrap().ends_with("Anna . She likes tea."));
     assert_eq!(all(None), now);
+
+    // The same if both come in at once, whichever is first.
+    let at_once = |name: &str, stores: [&str; 2]| {
+        let wax = Wax::open(&dir.path().join(name), Reader::bundled()).unwrap();
+        wax.import_wax_1(&stores.map(old)).unwrap();
+        let mut all = wax.list(Page { most: 100, ..Page::default() }).unwrap();
+        all.sort_by(|a, b| a.key.cmp(&b.key));
+        all.into_iter().map(|e| e.text.unwrap()).collect::<Vec<_>>()
+    };
+    let both = at_once("b.wax", ["earlier", "later"]);
+    assert_eq!(at_once("c.wax", ["later", "earlier"]), both);
+    assert!(both.len() == 11 && !both.iter().any(|t| t.starts_with("The harbour")), "{both:?}");
 }
 
 /// A store that Wax 1 wrote.

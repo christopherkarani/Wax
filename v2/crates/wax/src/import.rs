@@ -20,6 +20,8 @@ pub struct Imported {
     pub new: usize,
     /// How many were left out because they are longer than a memory can be.
     pub too_long: usize,
+    /// Files with conversations that are written in a way that Wax does not know.
+    pub unread: usize,
 }
 
 /// What the user said in one line of a transcript of Claude Code, if that is what the line is.

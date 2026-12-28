@@ -321,7 +321,13 @@ impl Wax {
 }
 
 fn brought(i: Imported) -> Value {
-    json!({"conversations": i.conversations, "messages": i.messages, "new": i.new, "too_long": i.too_long})
+    json!({
+        "conversations": i.conversations,
+        "messages": i.messages,
+        "new": i.new,
+        "too_long": i.too_long,
+        "unread": i.unread,
+    })
 }
 
 /// JSON without halves of characters. A program writes those if it cuts a text in the middle of an

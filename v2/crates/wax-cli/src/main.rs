@@ -219,7 +219,15 @@ impl From<String> for Failure {
 }
 
 fn main() -> ExitCode {
-    let command = Command::parse();
+    let command = Command::try_parse().unwrap_or_else(|e| {
+        // An agent takes 2 for an objection of a hook. If this version does not know what one of
+        // another version wants, that is no reason to stop the user.
+        if std::env::args().any(|a| a == "hook") && e.use_stderr() {
+            tell(&e.to_string());
+            std::process::exit(1);
+        }
+        e.exit()
+    });
     // Not locked, because an agent gets its answers from several threads.
     let mut out = BufWriter::new(io::stdout());
     match run(command, &mut out).and_then(|()| Ok(out.flush()?)) {
@@ -296,6 +304,11 @@ fn in_words(agent: Agent, state: &State) -> String {
     if state.asks && !state.off {
         all += &format!(
             "But first it asks whether it may run the hooks of Wax. Start {name}, and choose to trust them.\n"
+        );
+    }
+    if state.complains {
+        all += &format!(
+            "You also have hooks in config.toml. {name} complains about that at each start, but runs all of them.\n"
         );
     }
     if let Some(old) = &state.wax_1 {
@@ -546,6 +559,10 @@ fn brought(wax: &Wax, i: Imported, out: &mut impl Write) -> Outcome {
     writeln!(out, "{messages} in {conversations}, {} of them new.", i.new)?;
     if i.too_long > 0 {
         writeln!(out, "Left out {} that are too long.", i.too_long)?;
+    }
+    if i.unread > 0 {
+        let files = count(i.unread, "file", "files");
+        writeln!(out, "Wax does not know how to read {files}, perhaps because they are too old.")?;
     }
     out.flush()?;
     read_all(wax)

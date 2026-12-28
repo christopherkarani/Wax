@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use wax::{Ask, Heard, NOWHERE, Reader, Room, Shelves, Wax, asked};
+use wax::{Ask, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked};
 
 /// Tokens for what was said last, and for what fits the first question. An agent can ask for more.
 const LATELY: usize = 1000;
@@ -103,7 +103,8 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
     let Some(transcript) = &now.transcript_path else { return Ok(None) };
     let heard = Heard { session: &now.session_id, turn: &now.turn_id, folder: &now.cwd, transcript };
     // The same as with `claude -p`.
-    if !heard.is_by_person() {
+    let asks = now.hook_event_name == "UserPromptSubmit";
+    if !heard.is_kept(if asks { Who::User } else { Who::Agent }) {
         return Ok(None);
     }
     match &*now.hook_event_name {
@@ -123,6 +124,10 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
         "Stop" => {
             let wax = Wax::open(folder, Reader::bundled())?;
             wax.save_answer(heard, now.last_assistant_message.as_deref().unwrap_or(""), since)?;
+            // Once in each conversation is enough.
+            if !heard.asked_before(|_| true) {
+                wax.follow_codex(heard, since)?;
+            }
             wax.settle(LONG)?;
             Ok(None)
         }

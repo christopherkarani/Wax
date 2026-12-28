@@ -293,9 +293,11 @@ public struct Imported: Decodable, Hashable, Sendable {
     public let new: Int
     /// How many were left out because they are longer than a memory can be.
     public let tooLong: Int
+    /// Files with conversations that are written in a way that Wax does not know.
+    public let unread: Int
 
     enum CodingKeys: String, CodingKey {
-        case conversations, messages, new
+        case conversations, messages, new, unread
         case tooLong = "too_long"
     }
 }

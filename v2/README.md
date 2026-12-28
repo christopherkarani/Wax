@@ -44,7 +44,8 @@ may run the hooks, when you next start it. It has to be version 0.148 or later.
 
 What looks like a password or a key is left out, and so is anything between `<private>` and
 `</private>`. Runs of `claude -p` and `codex exec` are not saved. Neither is what was said before you
-connected them, which `wax import claude-code` and `wax import codex` bring in.
+connected them, which `wax import claude-code` and `wax import codex` bring in. If you have a hook of
+your own that keeps some questions from being sent to Codex, those are saved all the same.
 
 If you used Wax 1, `wax import wax-1` brings in what it remembers, from any of its versions. What you
 had it forget or correct stays behind, and its stores are not changed. You can do it again at any time:

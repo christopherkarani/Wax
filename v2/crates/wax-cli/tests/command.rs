@@ -1,6 +1,7 @@
 //! The command as people and agents use it.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -665,13 +666,16 @@ fn connects_claude_code_and_lets_go_of_it() {
 
 /// Says what Codex tells a hook, and returns what the hook tells the agent.
 fn codex_hook(home_of: &Path, moment: &str, session: &str, more: Value) -> String {
+    codex_hook_since(home_of, moment, session, more, "0")
+}
+fn codex_hook_since(home_of: &Path, moment: &str, session: &str, more: Value, since: &str) -> String {
     let mut says = json!({
         "hook_event_name": moment, "session_id": session, "cwd": home_of.join("boat"),
         "transcript_path": home_of.join(format!(".codex/sessions/2026/12/28/rollout-1-{session}.jsonl")),
     });
     says.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
-    c.args(["hook", "codex", "--since", "0"]).envs(home(home_of));
+    c.args(["hook", "codex", "--since", since]).envs(home(home_of));
     let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     c.stdin.take().unwrap().write_all(says.to_string().as_bytes()).unwrap();
     let done = c.wait_with_output().unwrap();
@@ -746,6 +750,23 @@ fn conversations_with_codex_are_saved_too() {
     assert_eq!(codex_hook(user, "UserPromptSubmit", "c", unkept), "");
     assert_eq!(run(&["list"]).lines().count(), 4);
 
+    // Unless a person goes on with that of a program, or a program with that of a person.
+    let by = |turn: &str, who: &str| {
+        let how = json!({"turn_id": turn, "turn_trigger": who});
+        json!({"type": "task_started", "turn_id": turn, "turn_attribution": how})
+    };
+    write("b", &[begins("b", "exec"), started("t3"), by("t6", "user")]);
+    codex_hook(user, "UserPromptSubmit", "b", json!({"turn_id": "t6", "prompt": "Now sell the boat."}));
+    write("a", &[begins("a", "vscode"), started("t1"), by("t7", "exec")]);
+    codex_hook(user, "UserPromptSubmit", "a", json!({"turn_id": "t7", "prompt": "Answer in JSON."}));
+    codex_hook(user, "Stop", "a", json!({"turn_id": "t7", "last_assistant_message": "{}"}));
+    write("a", &[begins("a", "vscode"), started("t1"), by("t8", "automation")]);
+    codex_hook(user, "UserPromptSubmit", "a", json!({"turn_id": "t8", "prompt": "Every morning, do this."}));
+    let list = run(&["list"]);
+    assert!(list.lines().count() == 5 && list.contains("Now sell the boat."), "{list}");
+    write("a", &all);
+    std::fs::remove_file(sessions.join("rollout-1-b.jsonl")).unwrap();
+
     // The next one begins with how this ended, and with what fits its first question.
     write("d", &[begins("d", "cli")]);
     let told = codex_hook(user, "SessionStart", "d", json!({"source": "startup"}));
@@ -761,11 +782,23 @@ fn conversations_with_codex_are_saved_too() {
     assert_eq!(codex_hook(user, "UserPromptSubmit", "d", question), "");
 
     // Bringing in the files adds only what no hook heard.
+    std::fs::write(sessions.join("rollout-old.jsonl"), "{\"id\": \"old\"}\n").unwrap();
     let before = run(&["list"]).lines().count();
     let said = run(&["import", "codex"]);
     assert!(said.starts_with("4 messages in 2 conversations, 3 of them new."), "{said}");
+    assert!(said.contains("Wax does not know how to read 1 file,"), "{said}");
     assert_eq!(run(&["list"]).lines().count(), before + 3);
     assert!(run(&["import", "codex"]).starts_with("4 messages in 2 conversations, 0 of them new."));
+
+    // One that ended without a chance to save is saved with the next, if it was after connecting.
+    let sail = "The sail has a hole near the top.";
+    write("lost", &[begins("lost", "vscode"), started("t9"), asked(sail), done("I will patch it.")]);
+    write("e", &[begins("e", "cli"), started("t10")]);
+    let answer = json!({"turn_id": "t10", "last_assistant_message": "Hello."});
+    let late = codex_hook_since(user, "Stop", "e", answer.clone(), "4000000000000");
+    assert!(late.is_empty() && !run(&["list"]).contains(sail));
+    codex_hook(user, "Stop", "e", answer);
+    assert!(run(&["list"]).contains(sail));
 }
 
 #[cfg(unix)]
@@ -825,14 +858,35 @@ fn connects_codex_and_lets_go_of_it() {
     let tools = format!("[mcp_servers.wax]\ncommand = \"{own}\"\nargs = [\"mcp\"]\n");
     config(&tools);
     is(&["tools", "saves", "asks", "any"]);
-    let trusted = ["session_start", "user_prompt_submit", "stop"]
-        .map(|e| format!("[hooks.state.\"{}:{e}:0:0\"]\ntrusted_hash = \"sha256:1\"\n", hooks.display()));
+    let all: Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    let command = &all["hooks"]["Stop"][0]["hooks"][0]["command"];
+    let trusted = [
+        ("session_start", "false", 5, r#","matcher":"startup|clear""#),
+        ("user_prompt_submit", "false", 5, ""),
+        ("stop", "true", 120, ""),
+    ]
+    .map(|(event, aside, seconds, matcher)| {
+        let hook = format!(r#"{{"async":{aside},"command":{command},"timeout":{seconds},"type":"command"}}"#);
+        let hash = Sha256::digest(format!(r#"{{"event_name":"{event}","hooks":[{hook}]{matcher}}}"#));
+        let hash: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        format!("[hooks.state.\"{}:{event}:0:0\"]\ntrusted_hash = \"sha256:{hash}\"\n", hooks.display())
+    });
     config(&(tools.clone() + &trusted[..2].concat()));
     is(&["tools", "saves", "asks", "any"]);
     config(&(tools.clone() + &trusted.concat()));
     is(&["tools", "saves", "any"]);
-    config(&(tools.clone() + &trusted.concat() + "[features]\nhooks = false\n"));
-    is(&["tools", "off", "any"]);
+    for old in ["hooks", "codex_hooks"] {
+        config(&(tools.clone() + &trusted.concat() + &format!("[features]\n{old} = false\n")));
+        is(&["tools", "off", "any"]);
+    }
+    config(&(tools.clone() + "enabled = false\n" + &trusted.concat()));
+    is(&["saves", "any"]);
+    let others = "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"say done\"\n";
+    config(&(tools.clone() + others + &trusted.concat()));
+    assert!(wax(&["connect"]).unwrap().contains("Codex complains about that"));
+    // Another program in the same place is something else to trust.
+    config(&(tools.clone() + &trusted.concat().replace("sha256:", "sha256:0")));
+    is(&["tools", "saves", "asks", "any"]);
     config(&(tools.clone() + &trusted.concat()));
     let whole = fs::read_to_string(&hooks).unwrap();
     assert_eq!(whole.matches(" hook codex --since ").count(), 3, "{whole}");
@@ -854,5 +908,9 @@ fn connects_codex_and_lets_go_of_it() {
     assert_eq!(all["claude-code"]["any"], false);
     config(&tools);
     wax(&["disconnect", "codex"]).unwrap();
-    assert_eq!((fs::read_to_string(&hooks).unwrap(), asked()), ("{}\n".into(), "mcp remove wax\n".into()));
+    assert_eq!((hooks.exists(), asked()), (false, "mcp remove wax\n".into()));
+
+    // A version that does not know what a hook wants must not stop the user, as 2 would.
+    let old = Command::new(own).args(["hook", "codex", "--more"]).output().unwrap();
+    assert_eq!(old.status.code(), Some(1));
 }

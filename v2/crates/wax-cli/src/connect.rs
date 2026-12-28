@@ -6,6 +6,7 @@
 
 use clap::ValueEnum;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -99,6 +100,8 @@ pub struct State {
     pub off: bool,
     /// The user has not said yet that the agent may run them.
     pub asks: bool,
+    /// The user has hooks in another file too, and the agent complains about that at each start.
+    pub complains: bool,
     /// How Wax 1 is at work there besides its tools: one of its hooks, or its plugin.
     pub wax_1: Option<String>,
 }
@@ -167,6 +170,7 @@ impl Setup {
         let config = self.config()?;
         let tools = match Self::server(&config) {
             None => Tools::None,
+            Some(s) if s["enabled"] == false => Tools::None,
             Some(s) => {
                 let args = s["args"].as_array().into_iter().flatten();
                 let words: Vec<&str> =
@@ -180,7 +184,7 @@ impl Setup {
             }
         };
         let settings = read(&self.hooks)?.map(|s| s.0).unwrap_or_default();
-        let found = without_hooks(settings.clone()).1;
+        let found = self.without_hooks(settings.clone()).1;
         let hooks = match &found[..] {
             [] => Hooks::None,
             all if all.len() == self.agent.moments().len() && self.has_hooks(&settings, since(&all[0])) => {
@@ -189,18 +193,21 @@ impl Setup {
             _ => Hooks::Old,
         };
         let there = self.hooks.parent().is_some_and(Path::is_dir) || usual_program(self.agent).is_some();
-        let (off, asks) = match self.agent {
-            Agent::ClaudeCode => (settings.get("disableAllHooks") == Some(&Value::Bool(true)), false),
+        let (off, asks, complains) = match self.agent {
+            Agent::ClaudeCode => (settings.get("disableAllHooks") == Some(&Value::Bool(true)), false, false),
             Agent::Codex => {
+                // The second is what it was called before.
+                let off = ["hooks", "codex_hooks"].iter().any(|h| config["features"][h] == false);
                 let asks = hooks != Hooks::None && !self.is_trusted(&settings, &config);
-                (config["features"]["hooks"] == false, asks)
+                let others = config["hooks"].as_object().is_some_and(|h| h.keys().any(|k| k != "state"));
+                (off, asks, others && hooks != Hooks::None)
             }
         };
         let plugin = settings.get("enabledPlugins").is_some_and(|p| p[PLUGIN] == true);
-        let of_wax_1 = || without_wax_1(settings.clone()).1.first().map(text);
-        let wax_1 = shared(&settings, WAX_1).or_else(of_wax_1);
+        let of_wax_1 = || self.without_wax_1(settings.clone()).1.first().map(text);
+        let wax_1 = self.shared(&settings, WAX_1).or_else(of_wax_1);
         let wax_1 = wax_1.or_else(|| plugin.then(|| format!("the plugin {PLUGIN}")));
-        Ok(State { there, tools, hooks, off, asks, wax_1 })
+        Ok(State { there, tools, hooks, off, asks, complains, wax_1 })
     }
 
     /// Sets up both. What else goes by the name of Wax is only replaced if `replace` says so.
@@ -228,9 +235,9 @@ impl Setup {
         let add_hooks = |settings: Object| {
             self.alone(&settings, true)?;
             // If only the program was moved, go on where it was.
-            let old = without_hooks(settings.clone()).1;
+            let old = self.without_hooks(settings.clone()).1;
             let same = |hook: &&Value| words(hook).is_some_and(|w| w[1..w.len() - 4] == self.wax[1..]);
-            self.with_hooks(without_wax_1(settings).0, old.iter().find(same).map_or(now, since))
+            self.with_hooks(self.without_wax_1(settings).0, old.iter().find(same).map_or(now, since))
         };
         // Whatever stands in the way of the second step should do so before the first.
         add_hooks(read(&self.hooks)?.map(|s| s.0).unwrap_or_default())?;
@@ -249,7 +256,7 @@ impl Setup {
     /// Takes both away again, also those of another copy of this program, but nothing else that goes
     /// by the name of Wax.
     pub fn disconnect(&self) -> Result<(), String> {
-        self.change_hooks(|s| Ok(without_hooks(s).0))?;
+        self.change_hooks(|s| Ok(self.without_hooks(s).0))?;
         if matches!(self.state()?.tools, Tools::Ours | Tools::Old) {
             self.run(match self.agent {
                 Agent::ClaudeCode => &["mcp", "remove", "--scope", "user", "wax"],
@@ -305,7 +312,7 @@ impl Setup {
     fn with_hooks(&self, settings: Object, since: i64) -> Result<Object, String> {
         let odd =
             || format!("the hooks in {} are not what {} expects", self.hooks.display(), self.agent.name());
-        let mut settings = without_hooks(settings).0;
+        let mut settings = self.without_hooks(settings).0;
         // Nothing may also be written as null.
         fn at<'a>(all: &'a mut Object, name: &str, empty: Value) -> &'a mut Value {
             let there = all.entry(name).or_insert(Value::Null);
@@ -331,7 +338,11 @@ impl Setup {
             if let Some(kind) = kind {
                 group["matcher"] = (*kind).into();
             }
-            at(hooks, moment, json!([])).as_array_mut().ok_or_else(odd)?.push(group);
+            let groups = at(hooks, moment, json!([])).as_array_mut().ok_or_else(odd)?;
+            match groups.iter_mut().find(|g| self.agent == Agent::Codex && **g == nothing()) {
+                Some(place) => *place = group,
+                None => groups.push(group),
+            }
         }
         Ok(settings)
     }
@@ -345,16 +356,37 @@ impl Setup {
         })
     }
 
+    /// Settings without the hooks of Wax. Also returns those.
+    fn without_hooks(&self, settings: Object) -> (Object, Vec<Value>) {
+        // Codex knows which hooks the user trusts by their places.
+        without(settings, is_ours, self.agent == Agent::Codex)
+    }
+    /// The same for those of Wax 1.
+    fn without_wax_1(&self, settings: Object) -> (Object, Vec<Value>) {
+        let begins: Vec<&str> = WAX_1.split_whitespace().collect();
+        let is_old = |hook: &Value| {
+            words(hook).is_some_and(|words| words.get(1..=begins.len()).is_some_and(|w| w == begins))
+        };
+        without(settings, is_old, self.agent == Agent::Codex)
+    }
+    /// The first command with this in it that is not one of ours or of Wax 1.
+    fn shared(&self, settings: &Object, mark: &str) -> Option<String> {
+        let rest = self.without_wax_1(self.without_hooks(settings.clone()).0).0;
+        let groups = rest.get("hooks")?.as_object()?.values().filter_map(Value::as_array).flatten();
+        let mut hooks = groups.filter_map(|g| g["hooks"].as_array()).flatten().map(text);
+        hooks.find(|t| t.contains(mark))
+    }
+
     /// Whether the user has told Codex that it may run the hooks of Wax. It keeps that by where they
-    /// are, such as `/me/.codex/hooks.json:session_start:0:0`.
+    /// are, such as `/me/.codex/hooks.json:session_start:0:0`, with a checksum of each.
     fn is_trusted(&self, settings: &Object, config: &Value) -> bool {
         let empty = Map::new();
         let known = config["hooks"]["state"].as_object().unwrap_or(&empty);
         let own = self.hooks.canonicalize().ok();
-        let is_known = |place: &str| {
+        let is_known = |place: &str, hash: &str| {
             known.iter().any(|(at, s)| {
                 let file = at.strip_suffix(place).map(Path::new);
-                s["trusted_hash"].is_string()
+                s["trusted_hash"] == hash
                     && s["enabled"] != false
                     && file.is_some_and(|f| f == self.hooks || own.is_some() && f.canonicalize().ok() == own)
             })
@@ -371,7 +403,8 @@ impl Setup {
             let groups = settings.get("hooks").and_then(|h| h[moment].as_array()).into_iter().flatten();
             groups.enumerate().all(|(i, group)| {
                 let hooks = group["hooks"].as_array().into_iter().flatten().enumerate();
-                hooks.filter(|(_, h)| is_ours(h)).all(|(j, _)| is_known(&format!(":{event}:{i}:{j}")))
+                let mut ours = hooks.filter(|(_, h)| is_ours(h));
+                ours.all(|(j, h)| is_known(&format!(":{event}:{i}:{j}"), &hash(&event, group, h)))
             })
         })
     }
@@ -406,7 +439,11 @@ impl Setup {
                     file.display()
                 ));
             }
-            let text = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())? + "\n";
+            // Codex has this file for nothing else.
+            let text = match self.agent {
+                Agent::Codex if new.is_empty() => String::new(),
+                _ => serde_json::to_string_pretty(&new).map_err(|e| e.to_string())? + "\n",
+            };
             let trouble = |e: std::io::Error| format!("{}: {e}", file.display());
             if replace(file, &was, &text).map_err(trouble)? {
                 return Ok(());
@@ -420,7 +457,7 @@ impl Setup {
     fn alone(&self, settings: &Object, wax_1: bool) -> Result<(), String> {
         let marks = Agent::ALL.map(Agent::hook);
         let mut marks = marks.iter().map(String::as_str).chain(wax_1.then_some(WAX_1));
-        match marks.find_map(|m| shared(settings, m)) {
+        match marks.find_map(|m| self.shared(settings, m)) {
             Some(hook) => Err(format!(
                 "one of the hooks of {} runs Wax together with something else, so take Wax out of it by hand:\n  {hook}",
                 self.agent.name()
@@ -480,24 +517,23 @@ fn is_ours(hook: &Value) -> bool {
         && !since.is_empty() && since.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Settings without the hooks of Wax. Also returns those.
-fn without_hooks(settings: Object) -> (Object, Vec<Value>) {
-    without(settings, is_ours)
-}
-/// The same for those of Wax 1.
-fn without_wax_1(settings: Object) -> (Object, Vec<Value>) {
-    let begins: Vec<&str> = WAX_1.split_whitespace().collect();
-    without(settings, |hook| {
-        words(hook).is_some_and(|words| words.get(1..=begins.len()).is_some_and(|w| w == begins))
-    })
+/// A group without hooks.
+fn nothing() -> Value {
+    json!({ "hooks": [] })
 }
 
-/// The first command with this in it that is not one of ours or of Wax 1.
-fn shared(settings: &Object, mark: &str) -> Option<String> {
-    let rest = without_wax_1(without_hooks(settings.clone()).0).0;
-    let groups = rest.get("hooks")?.as_object()?.values().filter_map(Value::as_array).flatten();
-    let mut hooks = groups.filter_map(|g| g["hooks"].as_array()).flatten().map(text);
-    hooks.find(|t| t.contains(mark))
+/// The checksum by which Codex knows a hook that the user trusts.
+fn hash(event: &str, group: &Value, hook: &Value) -> String {
+    // The names are in order, and what is not said is as Codex takes it.
+    let on_the_side = hook["async"] == true;
+    let (command, seconds) = (&hook["command"], &hook["timeout"]);
+    let hook = json!({"async": on_the_side, "command": command, "timeout": seconds, "type": "command"});
+    let mut all = json!({"event_name": event, "hooks": [hook]});
+    if let Some(matcher) = group.get("matcher") {
+        all["matcher"] = matcher.clone();
+    }
+    let hash = Sha256::digest(all.to_string());
+    hash.iter().fold("sha256:".into(), |all, byte| format!("{all}{byte:02x}"))
 }
 
 /// What a hook runs, with everything that is said to it.
@@ -546,19 +582,33 @@ fn words(hook: &Value) -> Option<Vec<String>> {
 }
 
 /// Settings without some of the hooks, and without what is then empty because of that. Also returns
-/// those hooks.
-fn without(mut settings: Object, which: impl Fn(&Value) -> bool) -> (Object, Vec<Value>) {
+/// those hooks. If `in_place`, the groups after them stay where they are.
+fn without(mut settings: Object, which: impl Fn(&Value) -> bool, in_place: bool) -> (Object, Vec<Value>) {
     let mut gone = Vec::new();
     let Some(Value::Object(hooks)) = settings.get_mut("hooks") else { return (settings, gone) };
     hooks.retain(|_, groups| {
         let Value::Array(groups) = groups else { return true };
         let before = groups.len();
-        groups.retain_mut(|group| {
-            let Some(Value::Array(all)) = group.get_mut("hooks") else { return true };
+        let mut empty = Vec::new();
+        for (i, group) in groups.iter_mut().enumerate() {
+            let Some(Value::Array(all)) = group.get_mut("hooks") else { continue };
             let before = all.len();
             gone.extend(all.extract_if(.., |h| which(h)));
-            all.len() == before || !all.is_empty()
-        });
+            if all.len() < before && all.is_empty() {
+                empty.push(i);
+            }
+        }
+        for i in empty.iter().rev() {
+            if in_place {
+                groups[*i] = nothing();
+            } else {
+                groups.remove(*i);
+            }
+        }
+        // What was only there to keep a place has none to keep if nothing comes after it.
+        while in_place && !empty.is_empty() && groups.last() == Some(&nothing()) {
+            groups.pop();
+        }
         groups.len() == before || !groups.is_empty()
     });
     if !gone.is_empty() && hooks.is_empty() {
@@ -619,8 +669,8 @@ fn numbers(json: &str) -> Vec<&str> {
     all
 }
 
-/// Puts a new text in a file, all of it or nothing, if it still says what it `was`. Returns whether
-/// it did.
+/// Puts a new text in a file, all of it or nothing, if it still says what it `was`. If the new one is
+/// empty, the file goes. Returns whether it did.
 fn replace(file: &Path, was: &str, text: &str) -> std::io::Result<bool> {
     // Some keep their settings elsewhere, with a link to them here. Perhaps nothing is there yet.
     let mut file = file.to_owned();
@@ -642,7 +692,10 @@ fn replace(file: &Path, was: &str, text: &str) -> std::io::Result<bool> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => was.is_empty(),
             now => now? == was,
         };
-        if same { fs::rename(&new, &file) } else { fs::remove_file(&new) }.map(|()| same)
+        if same && text.is_empty() {
+            fs::remove_file(&file)?;
+        }
+        if same && !text.is_empty() { fs::rename(&new, &file) } else { fs::remove_file(&new) }.map(|()| same)
     };
     write().inspect_err(|_| _ = fs::remove_file(&new))
 }
@@ -762,18 +815,18 @@ mod tests {
         for old in all.map(object) {
             let new = c.with_hooks(old.clone(), 7).unwrap();
             assert_eq!(c.with_hooks(new.clone(), 7).unwrap(), new);
-            assert_eq!(without_hooks(new.clone()).1.iter().map(since).collect::<Vec<_>>(), [7; 4]);
+            assert_eq!(c.without_hooks(new.clone()).1.iter().map(since).collect::<Vec<_>>(), [7; 4]);
             // Another copy of Wax takes the place of the first.
             let moved = at(Path::new("/x"), &["/opt/wax", "--store", "/tmp/a store"]);
             let moved = moved.with_hooks(new.clone(), 9).unwrap();
             let text = Value::Object(moved.clone()).to_string();
-            assert!(without_hooks(moved.clone()).1.len() == 4 && !text.contains("My Wax.app"), "{text}");
+            assert!(c.without_hooks(moved.clone()).1.len() == 4 && !text.contains("My Wax.app"), "{text}");
             if cfg!(not(windows)) {
                 let hook = "\"/opt/wax --store '/tmp/a store' hook claude-code --since 9 || true\"";
                 assert_eq!(text.matches(hook).count(), 4, "{text}");
             }
             for with in [new, moved] {
-                let without = without_hooks(with).0;
+                let without = c.without_hooks(with).0;
                 // An empty list may go, as it means nothing.
                 let mut old = old.clone();
                 if let Some(Value::Object(h)) = old.get_mut("hooks") {
@@ -789,7 +842,7 @@ mod tests {
         let both = json!({"hooks": {"Stop": [
             {"hooks": [{"type": "command", "command": "'/a b/wax' mcp run-hook --host claude --role capture --wax-hook 1"}]},
             {"hooks": [{"type": "command", "command": "say done"}]}]}});
-        let (rest, gone) = without_wax_1(object(both));
+        let (rest, gone) = c.without_wax_1(object(both));
         assert_eq!(
             rest,
             object(json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}))
@@ -807,14 +860,51 @@ mod tests {
         ] {
             let own =
                 object(json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}));
-            assert_eq!(without_hooks(without_wax_1(own.clone()).0), (own.clone(), vec![]), "{command}");
-            assert_eq!(shared(&own, mark).as_deref(), Some(command));
+            assert_eq!(c.without_hooks(c.without_wax_1(own.clone()).0), (own.clone(), vec![]), "{command}");
+            assert_eq!(c.shared(&own, mark).as_deref(), Some(command));
             assert!(c.alone(&own, true).unwrap_err().contains(command));
         }
         let nothing = c.with_hooks(object(json!({"hooks": null})), 7).unwrap();
         assert_eq!(nothing, c.with_hooks(object(json!({"hooks": {"Stop": null}})), 7).unwrap());
         assert!(c.with_hooks(object(json!({"hooks": []})), 7).is_err());
         assert!(c.with_hooks(object(json!({"hooks": {"Stop": {}}})), 7).is_err());
+    }
+
+    #[test]
+    fn hooks_of_codex_keep_their_places() {
+        let c = Setup { agent: Agent::Codex, ..at(Path::new("/x"), &["/opt/wax"]) };
+        let hook = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
+        let places = |all: &Object| {
+            let groups = all["hooks"]["Stop"].as_array().unwrap().iter();
+            groups.map(|g| g["hooks"][0]["command"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>()
+        };
+        let own = "/opt/wax hook codex --since 7 || true";
+        let mut with = c.with_hooks(object(json!({"hooks": {"Stop": [hook("a")]}})), 7).unwrap();
+        with["hooks"]["Stop"].as_array_mut().unwrap().push(hook("b"));
+        if cfg!(not(windows)) {
+            assert_eq!(places(&with), ["a", own, "b"]);
+        }
+        // Another copy of Wax goes where the first was, and nothing moves if it is taken away.
+        let moved = Setup { agent: Agent::Codex, ..at(Path::new("/x"), &["/new/wax"]) };
+        let moved = moved.with_hooks(with.clone(), 7).unwrap();
+        assert_eq!((&*places(&moved)[0], &*places(&moved)[2]), ("a", "b"));
+        let mut without = c.without_hooks(moved).0;
+        assert_eq!(places(&without), ["a", "", "b"]);
+        assert_eq!(without["hooks"].as_object().unwrap().len(), 1);
+        assert_eq!(c.with_hooks(without.clone(), 7).unwrap(), with);
+        // Until there is nothing after it.
+        without["hooks"]["Stop"].as_array_mut().unwrap().pop();
+        let with = c.with_hooks(without, 7).unwrap();
+        assert_eq!(places(&c.without_hooks(with).0), ["a"]);
+    }
+
+    /// As Codex 0.180 wrote them down.
+    #[test]
+    fn what_codex_knows_a_hook_by() {
+        let command = "/home/user/wax/v2/target/release/wax hook codex --since 1798452633633 || true";
+        let stop = json!({"type": "command", "command": command, "timeout": 120, "async": true});
+        let known = "sha256:89099b354c23e73dbb1cd08b58c48e699e6818dee31ddc313d74c90fb000615b";
+        assert_eq!(hash("stop", &json!({"hooks": [stop]}), &stop), known);
     }
 
     #[test]
@@ -876,7 +966,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(at(dir.path(), &["/opt/new/wax"]).state().unwrap().hooks, Hooks::Old);
-        c.change_hooks(|s| Ok(without_hooks(s).0)).unwrap();
+        c.change_hooks(|s| Ok(c.without_hooks(s).0)).unwrap();
         assert_eq!(c.state().unwrap().hooks, Hooks::None);
         assert_eq!(fs::read_to_string(&c.hooks).unwrap(), "{\n  \"b\": 1,\n  \"a\": 2.5\n}\n");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);

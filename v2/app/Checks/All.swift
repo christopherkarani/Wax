@@ -198,8 +198,8 @@ extension Check {
         await bench.expect(fits.contains("sailmaker in Hoorn"), "The first question to Codex brings up what fits it.")
 
         try await setup.disconnect()
-        let left = try JSONSerialization.jsonObject(with: Data(contentsOf: codex.settings)) as? NSDictionary
-        await bench.expect(left == [:], "Disconnecting leaves nothing behind.")
+        let isLeft = FileManager.default.fileExists(atPath: codex.settings.path(percentEncoded: false))
+        await bench.expect(!isLeft, "Disconnecting leaves nothing behind.")
     }
 
     static let wax1 = Check(

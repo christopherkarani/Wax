@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use wax_core::checksum;
 use wax_store::LONGEST;
@@ -18,7 +18,12 @@ use wax_store::LONGEST;
 const KEY: &str = "codex:";
 /// What is in the names for turns that something else than the user began. Codex does not say which
 /// there are, so whatever is unknown counts as the user's.
-const NOT_BY_USER: [&str; 5] = ["exec", "auto", "schedule", "heartbeat", "agent"];
+const BY_ITSELF: [&str; 4] = ["auto", "schedule", "heartbeat", "agent"];
+/// How Codex asks for something that the user only gave a command for.
+const BY_COMMAND: &str = "Generate a file named AGENTS.md that serves as a contributor guide";
+/// A conversation may have ended without being saved while others went on, but hardly this long
+/// before the last of those was saved. In milliseconds.
+const LATE: i64 = 2 * 24 * 60 * 60 * 1000;
 /// How far from the end of a file the current turn is looked for.
 const NEAR: u64 = 4 << 20;
 
@@ -33,11 +38,11 @@ pub struct Heard<'a> {
     pub transcript: &'a Path,
 }
 impl Heard<'_> {
-    /// Whether a person has this conversation, and not a program, such as with `codex exec`, or
-    /// another agent.
-    pub fn is_by_person(&self) -> bool {
+    /// Whether what `who` says now is for later. It is not if a program asks, such as with `codex
+    /// exec`, or another agent, and something that runs every morning is not the user.
+    pub fn is_kept(&self, who: Who) -> bool {
         // Without the file nothing says that it is not.
-        self.talk(false).is_none_or(|t| !t.by_program)
+        self.talk().is_none_or(|t| t.keeps(who))
     }
 
     /// Whether the user asked something before this turn that is as `like` says.
@@ -57,28 +62,27 @@ impl Heard<'_> {
         false
     }
 
-    /// What its file tells about it, and, if `whole`, also what was said in this turn.
-    fn talk(&self, whole: bool) -> Option<Talk> {
+    /// What its file tells about it, with only what was said in this turn.
+    fn talk(&self) -> Option<Talk> {
         let mut file = File::open(self.transcript).ok()?;
         let mut talk = Talk::default();
         let mut first = Vec::new();
         BufReader::new(&file).take(NEAR).read_until(b'\n', &mut first).ok()?;
         talk.read(&first);
-        if whole {
-            let from = file.metadata().ok()?.len().saturating_sub(NEAR);
-            file.seek(SeekFrom::Start(from)).ok()?;
-            let mut rest = Vec::new();
-            file.take(NEAR).read_to_end(&mut rest).ok()?;
-            for line in rest.split(|b| *b == b'\n') {
-                let before = talk.turn.clone();
-                talk.read(line);
-                if talk.turn != before {
-                    talk.said.clear();
-                }
-            }
-            if talk.turn != self.turn {
+        let from = file.metadata().ok()?.len().saturating_sub(NEAR);
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut rest = Vec::new();
+        file.take(NEAR).read_to_end(&mut rest).ok()?;
+        for line in rest.split(|b| *b == b'\n') {
+            let before = talk.turn.clone();
+            talk.read(line);
+            if talk.turn != before {
                 talk.said.clear();
             }
+        }
+        if talk.turn != self.turn {
+            talk.said.clear();
+            talk.by = None;
         }
         Some(talk)
     }
@@ -99,7 +103,7 @@ impl Wax {
         let mut all = Vec::new();
         let saved = self.shared.store.with_key(&format!("{KEY}{}:", heard.turn))?;
         if !saved.iter().any(|e| e.who == Who::User) {
-            let said = heard.talk(true).map(|t| t.said).unwrap_or_default();
+            let said = heard.talk().map(|t| t.said).unwrap_or_default();
             let asked = said.into_iter().filter(|n| n.who == Who::User && n.at.is_some_and(|at| at >= since));
             all.extend(asked.map(|n| (n.who, n.text, n.at)));
         }
@@ -122,6 +126,17 @@ impl Wax {
         Ok(())
     }
 
+    /// Saves what ended without a chance to be saved, such as when the computer was turned off, but
+    /// nothing that was said before `since`.
+    pub fn follow_codex(&self, heard: Heard, since: i64) -> Result<()> {
+        let Some(all) = heard.transcript.ancestors().find(|f| f.ends_with("sessions")) else { return Ok(()) };
+        // Whatever was written to before the last time was looked at then.
+        let last = self.shared.store.last_saved(KEY)?.map_or(since, |last| since.max(last - LATE));
+        let from = SystemTime::UNIX_EPOCH + Duration::from_millis(last.max(0) as u64);
+        self.bring_codex(all, Some(from), since)?;
+        Ok(())
+    }
+
     /// Saves what was said in every conversation that Codex keeps in `folder`, which is usually
     /// `~/.codex`. Each project becomes a space and each conversation a thread. Doing it again adds
     /// only what is new. Of all that the agent says for one question, this takes the last.
@@ -129,6 +144,11 @@ impl Wax {
     /// What looks like a password or a key is left out, and so is what the user put between
     /// `<private>` and `</private>`.
     pub fn import_codex(&self, folder: &Path) -> Result<Imported> {
+        self.bring_codex(folder, None, i64::MIN)
+    }
+
+    /// Only from files that were written to after `from`, and only what was said after `since`.
+    fn bring_codex(&self, folder: &Path, from: Option<SystemTime>, since: i64) -> Result<Imported> {
         let mut done = Imported::default();
         let mut files = Vec::new();
         // Any folder with such files in it will do.
@@ -137,14 +157,20 @@ impl Wax {
         for file in files {
             // One file that cannot be read must not keep out the others.
             let Ok(file) = File::open(file) else { continue };
+            let written = file.metadata().and_then(|m| m.modified());
+            if from.is_some_and(|from| written.is_ok_and(|w| w < from)) {
+                continue;
+            }
             let mut lines = BufReader::with_capacity(1 << 16, file);
             let (mut talk, mut line) = (Talk::default(), Vec::new());
-            while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && !talk.by_program {
+            while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && !talk.by_agent {
                 talk.read(&line);
                 line.clear();
             }
             talk.is_over();
+            done.unread += talk.session.is_empty() as usize;
             let mut all = std::mem::take(&mut talk.said);
+            all.retain(|n| n.at.unwrap_or(i64::MAX) >= since);
             let long = |n: &New| n.text.len() > LONGEST;
             done.too_long += all.iter().filter(|n| long(n)).count();
             all.retain(|n| !long(n));
@@ -179,16 +205,27 @@ fn find(folder: &Path, deep: usize, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// Who began a turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    User,
+    Program,
+    /// The user did once, but not this time: a plan for every morning, or a review.
+    Itself,
+}
+
 /// A conversation, as far as it was read.
 #[derive(Default)]
 struct Talk {
     session: String,
     folder: String,
-    /// A program has it, or a helper of the agent.
+    /// A helper of the agent has it, or another agent.
+    by_agent: bool,
+    /// A program began it. The user may have gone on with it.
     by_program: bool,
     turn: String,
-    /// Something else than the user began this turn, such as a plan for every morning.
-    by_itself: bool,
+    /// Newer versions say this for each turn.
+    by: Option<By>,
     /// What the agent said last in this turn, and when.
     answer: Option<(String, Option<i64>)>,
     /// Whether this version says what the final answer is.
@@ -216,16 +253,27 @@ impl Talk {
                 p["id"].as_str()?.clone_into(&mut self.session);
                 p["cwd"].as_str().unwrap_or("").clone_into(&mut self.folder);
                 // For helpers this is more than a word.
-                let source = p["source"].as_str().unwrap_or(if p["source"].is_null() { "" } else { "exec" });
-                self.by_program = ["exec", "mcp"].contains(&source)
+                let source = p["source"].as_str().unwrap_or("");
+                self.by_program = source == "exec";
+                self.by_agent = !p["source"].is_null() && !p["source"].is_string()
+                    || source == "mcp"
                     || p["thread_source"].as_str().is_some_and(|s| s != "user")
                     || p["originator"] == "Claude Code";
             }
             ("turn_context", _) => self.begins(p["turn_id"].as_str()?),
             (_, "task_started" | "turn_started") => {
                 self.begins(p["turn_id"].as_str()?);
-                let by = p["turn_attribution"]["turn_trigger"].as_str().unwrap_or("");
-                self.by_itself = NOT_BY_USER.iter().any(|n| by.contains(n));
+                // Versions that say when it starts also say when it is complete, and with what answer.
+                self.says_final = true;
+                let how = &p["turn_attribution"];
+                let is_part = ["parent_turn_id", "initiating_agent_path"].iter().any(|k| how[k].is_string());
+                self.by = match how["turn_trigger"].as_str() {
+                    _ if is_part => Some(By::Itself),
+                    Some("user") => Some(By::User),
+                    Some(by) if by.contains("exec") => Some(By::Program),
+                    Some(by) if BY_ITSELF.iter().any(|n| by.contains(n)) => Some(By::Itself),
+                    _ => None,
+                };
             }
             (_, "user_message") => {
                 // Before turns had names, this is the only sign that the last one is over.
@@ -262,7 +310,7 @@ impl Talk {
     fn begins(&mut self, turn: &str) {
         if self.turn != turn {
             self.is_over();
-            (self.turn, self.by_itself) = (turn.to_owned(), false);
+            (self.turn, self.by) = (turn.to_owned(), None);
         }
     }
 
@@ -278,13 +326,19 @@ impl Talk {
         self.said.extend(self.message(who, text, at));
     }
 
+    fn keeps(&self, who: Who) -> bool {
+        let by_program = match self.by {
+            Some(by) => by == By::Program,
+            None => self.by_program,
+        };
+        !self.by_agent && !by_program && !(who == Who::User && self.by == Some(By::Itself))
+    }
+
     fn message(&self, who: Who, text: &str, at: Option<i64>) -> Option<New> {
-        if self.by_program || who == Who::User && self.by_itself {
-            return None;
-        }
         let words = if who == Who::User { asked(text) } else { text }.trim();
+        let by_command = who == Who::User && words.starts_with(BY_COMMAND);
         let text = without_secrets(words.to_owned());
-        if text.trim().is_empty() {
+        if !self.keeps(who) || by_command || text.trim().is_empty() {
             return None;
         }
         let turn = match &*self.turn {
@@ -292,16 +346,18 @@ impl Talk {
             "" => format!("{}:{}", self.session, at.unwrap_or(0)),
             turn => turn.to_owned(),
         };
-        // The same text comes from a hook and from the file, perhaps with other gaps in it.
-        let bare: String = words.split_whitespace().collect();
+        // The same text comes from a hook and from the file, perhaps with other gaps in it. This is
+        // only to tell apart the few in one turn. More of it would give away what a text said that
+        // was forgotten.
+        let bare: String = text.split_whitespace().collect();
         let by = if who == Who::User { 'u' } else { 'a' };
-        let hash = checksum(bare.as_bytes());
+        let hash = checksum(bare.as_bytes()) as u16;
         Some(New {
             text,
             who,
             thread: self.session.clone(),
             at,
-            key: Some(format!("{KEY}{turn}:{by}:{hash:016x}")),
+            key: Some(format!("{KEY}{turn}:{by}:{hash:04x}")),
             meta: (!self.folder.is_empty()).then(|| serde_json::json!({ "folder": self.folder }).to_string()),
             ..New::default()
         })
@@ -377,9 +433,22 @@ mod tests {
         // Something that runs every morning asks, not the user.
         let by_itself = started.replace(r#""turn_trigger":"user""#, r#""turn_trigger":"automation""#);
         assert_eq!(said(&all(&[META, &by_itself, &keel, done])), want[2..]);
-        // Programs and helpers.
+        // A review of the agent's work, and what it is told if the user types /init.
+        let review = started.replace(r#""turn_trigger""#, r#""parent_turn_id":"t0","turn_trigger""#);
+        assert_eq!(said(&all(&[META, &review, &keel, done])), want[2..]);
+        let init = item("UserMessage", &format!("{BY_COMMAND} for this repository."));
+        assert_eq!(said(&all(&[META, started, &init, done])), want[2..]);
+        // A program goes on with it, and a person with that of a program.
+        let program = started.replace(r#""turn_trigger":"user""#, r#""turn_trigger":"exec""#);
+        assert_eq!(all(&[META, &program, &keel, done]), []);
+        let of_program = META.replace(r#""source":"vscode""#, r#""source":"exec""#);
+        assert_eq!(said(&all(&[&of_program, started, &keel])), want[..1]);
+        assert_eq!(all(&[&of_program, &started.replace("turn_trigger", "x"), &keel, done]), []);
+        // It is not known yet what the answer will be.
+        assert_eq!(said(&all(&[META, started, &keel, &now])), want[..1]);
+        // Helpers.
         for (from, to) in [
-            (r#""source":"vscode""#, r#""source":"exec""#),
+            (r#""source":"vscode""#, r#""source":"mcp""#),
             (r#""source":"vscode""#, r#""source":{"subagent":{"thread_spawn":{"depth":1}}}"#),
             (r#""thread_source":"user""#, r#""thread_source":"subagent""#),
             (r#""originator":"codex-tui""#, r#""originator":"Claude Code""#),
