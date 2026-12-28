@@ -257,7 +257,8 @@ impl Talk {
                 self.by_program = source == "exec";
                 self.by_agent = !p["source"].is_null() && !p["source"].is_string()
                     || source == "mcp"
-                    || p["thread_source"].as_str().is_some_and(|s| s != "user")
+                    // Someone may have begun it in ChatGPT.
+                    || p["thread_source"].as_str().is_some_and(|s| s != "user" && s != "chatgpt_handoff")
                     || p["originator"] == "Claude Code";
             }
             ("turn_context", _) => self.begins(p["turn_id"].as_str()?),

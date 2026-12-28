@@ -26,7 +26,10 @@ pub struct Imported {
 
 /// What the user said in one line of a transcript of Claude Code, if that is what the line is.
 pub fn asked(line: &[u8]) -> Option<String> {
-    said(line, &mut None).filter(|n| n.who == Who::User).map(|n| n.text)
+    match heard(line, &mut None)? {
+        Heard::Said(n) if n.who == Who::User => Some(n.text),
+        _ => None,
+    }
 }
 
 /// The space of what was said outside of any project, such as in the user's own folder.
@@ -37,6 +40,56 @@ const KEY: &str = "claude-code:";
 /// A conversation may have ended without being saved while others went on, but hardly this long
 /// before the last of those was saved. In milliseconds.
 const LATE: i64 = 2 * 24 * 60 * 60 * 1000;
+
+/// While it works, the agent tells how it goes: "Now the tests." Of all that it says for one question
+/// only the last is kept, and what is at least this long, in bytes. Thousands of the others would take
+/// the places of what is worth knowing.
+const REPORT: usize = 300;
+
+/// Something in a transcript that matters.
+enum Heard {
+    Said(New),
+    /// Something else than the user had the agent go on: another agent, or a plan for every morning.
+    Itself,
+    /// A program asked, such as a script that lets the agent look at a thousand files, one by one.
+    Program,
+}
+
+/// What is worth keeping of what was heard, which is in order.
+fn kept(all: Vec<Heard>) -> Vec<New> {
+    let mut kept = Vec::new();
+    // What the agent said last, if that is short, and who had it go on.
+    let (mut last, mut by_user, mut by_program) = (None, true, false);
+    for h in all {
+        match h {
+            Heard::Said(n) if n.who == Who::Agent => {
+                last = None;
+                match n.text.len() {
+                    _ if by_program => {}
+                    REPORT.. => kept.push(n),
+                    _ => last = Some(n),
+                }
+                continue;
+            }
+            // Written while the agent was busy or after it was done, which looks the same.
+            Heard::Said(n) => {
+                kept.extend(last.take().filter(|_| by_user));
+                kept.push(n);
+                (by_user, by_program) = (true, false);
+            }
+            Heard::Itself => {
+                kept.extend(last.take().filter(|_| by_user));
+                (by_user, by_program) = (false, false);
+            }
+            Heard::Program => {
+                kept.extend(last.take().filter(|_| by_user));
+                (by_user, by_program) = (false, true);
+            }
+        }
+    }
+    kept.extend(last.filter(|_| by_user));
+    kept
+}
 
 /// One line of a transcript. Everything else in it is left out: commands, files that were read,
 /// what tools gave back, and the agent's thinking.
@@ -97,7 +150,8 @@ struct Block {
 impl Wax {
     /// Saves what was said in every conversation with Claude Code under `folder`, which is usually
     /// `~/.claude/projects`. Each project becomes a space and each conversation a thread. Doing it
-    /// again adds only what is new.
+    /// again adds only what is new. Of what the agent says while it works, this leaves out what is
+    /// short, and it leaves out all that programs asked.
     ///
     /// What looks like a password or a key is left out, and so is what the user put between
     /// `<private>` and `</private>`.
@@ -107,30 +161,25 @@ impl Wax {
             // One file that cannot be read must not keep out the others.
             let Ok(file) = File::open(file) else { continue };
             let mut lines = BufReader::with_capacity(1 << 16, file);
-            let (mut line, mut batch, mut any) = (Vec::new(), Vec::new(), false);
-            let (mut folder, mut space) = (None, None);
-            loop {
+            let (mut line, mut all, mut folder) = (Vec::new(), Vec::new(), None);
+            while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                all.extend(heard(&line, &mut folder));
                 line.clear();
-                let more = lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0);
-                if let Some(mut new) = said(&line, &mut folder) {
-                    new.space = self.space_once(&mut space, &folder)?;
-                    if new.text.len() <= LONGEST {
-                        batch.push(new);
-                    } else {
-                        done.too_long += 1;
-                    }
-                }
-                if batch.len() == 512 || !more && !batch.is_empty() {
-                    done.new += self.remember_all(&batch)?.new;
-                    done.messages += batch.len();
-                    any = true;
-                    batch.clear();
-                }
-                if !more {
-                    break;
-                }
             }
-            done.conversations += any as usize;
+            let mut all = kept(all);
+            let found = all.len();
+            all.retain(|n| n.text.len() <= LONGEST);
+            done.too_long += found - all.len();
+            if all.is_empty() {
+                continue;
+            }
+            let space = self.space_of(folder.as_deref().unwrap_or(""))?;
+            all.iter_mut().for_each(|n| n.space.clone_from(&space));
+            for batch in all.chunks(512) {
+                done.new += self.remember_all(batch)?.new;
+            }
+            done.messages += all.len();
+            done.conversations += 1;
         }
         Ok(done)
     }
@@ -141,8 +190,8 @@ impl Wax {
     pub fn follow_claude_code(&self, transcript: &Path, since: i64) -> Result<usize> {
         let mut file = File::open(transcript)?;
         let mut folder = began(&file)?;
-        let space = self.space_once(&mut None, &folder)?;
-        let mut new = Vec::new();
+        let space = self.space_of(folder.as_deref().unwrap_or(""))?;
+        let mut all = Vec::new();
         // Where the part that was looked at begins, and what is before its first whole line.
         let (mut at, mut rest) = (file.metadata()?.len(), Vec::new());
         'all: while at > 0 {
@@ -154,7 +203,13 @@ impl Wax {
             part.append(&mut rest);
             let first = if at == 0 { 0 } else { part.iter().position(|b| *b == b'\n').unwrap_or(part.len()) };
             for line in part[first..].rsplit(|b| *b == b'\n') {
-                let Some(mut said) = said(line, &mut folder) else { continue };
+                let said = match heard(line, &mut folder) {
+                    Some(Heard::Said(n)) => n,
+                    other => {
+                        all.extend(other);
+                        continue;
+                    }
+                };
                 if said.at.is_some_and(|at| at < since) {
                     break 'all;
                 }
@@ -166,15 +221,15 @@ impl Wax {
                     Some(_) => continue,
                     None => {}
                 }
-                if said.text.len() <= LONGEST {
-                    said.space.clone_from(&space);
-                    new.push(said);
-                }
+                all.push(Heard::Said(said));
             }
             part.truncate(first);
             rest = part;
         }
-        new.reverse();
+        all.reverse();
+        let mut new = kept(all);
+        new.retain(|n| n.text.len() <= LONGEST);
+        new.iter_mut().for_each(|n| n.space.clone_from(&space));
         for batch in new.chunks(512) {
             self.remember_all(batch)?;
         }
@@ -200,14 +255,6 @@ impl Wax {
             }
         }
         Ok(())
-    }
-
-    /// The space of a conversation, looked up only once.
-    fn space_once(&self, space: &mut Option<String>, folder: &Option<String>) -> Result<String> {
-        if space.is_none() {
-            *space = Some(self.space_of(folder.as_deref().unwrap_or(""))?);
-        }
-        Ok(space.clone().unwrap_or_default())
     }
 
     /// The space for what is said in a folder: the name of the project it is part of, which is the
@@ -286,7 +333,7 @@ fn began(file: &File) -> Result<Option<String>> {
     let mut lines = BufReader::new(file);
     let (mut line, mut folder) = (Vec::new(), None);
     while folder.is_none() && lines.read_until(b'\n', &mut line)? > 0 {
-        said(&line, &mut folder);
+        heard(&line, &mut folder);
         line.clear();
     }
     Ok(folder)
@@ -333,9 +380,9 @@ fn worktree_of(folder: &Path, git: &Path) -> Option<Project> {
     }
 }
 
-/// What a person or the agent said in one line of a transcript, if anything, still without its
-/// space. `folder` is the one that the conversation began in, once it is known.
-fn said(line: &[u8], folder: &mut Option<String>) -> Option<New> {
+/// What one line of a transcript says, if anything, still without its space. `folder` is the one that
+/// the conversation began in, once it is known.
+fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
     let l: Line = serde_json::from_slice(line).ok().or_else(|| {
         // Half an emoji makes it unreadable.
         serde_json::from_str(&mended(std::str::from_utf8(line).ok().filter(|l| l.contains("\\u"))?)).ok()
@@ -362,22 +409,35 @@ fn said(line: &[u8], folder: &mut Option<String>) -> Option<New> {
         }
         _ => return None,
     };
-    // Other agents write to this one too, and an agent can leave a message for itself.
-    if origin.is_some_and(|o| o.kind != "human")
-        || who == Who::User && l.turn_origin.is_some_and(|o| o != "human" && o != "sdk")
-    {
-        return None;
-    }
     let texts = match content {
         Content::Text(t) => vec![t],
         Content::Blocks(b) => b.into_iter().filter(|b| b.kind == "text").filter_map(|b| b.text).collect(),
     };
+    if texts.iter().all(|t| t.trim().is_empty()) {
+        return None;
+    }
+    // Other agents write to this one too, and an agent can leave a message for itself.
+    let by_human = origin.as_ref().map(|o| o.kind == "human");
+    if by_human == Some(false) {
+        return Some(Heard::Itself);
+    }
+    match l.turn_origin.as_deref() {
+        // Editors hand on what the user types in the same way as scripts, but only scripts do it in the
+        // name of the terminal or of the desktop app, when they were started from there.
+        Some("sdk") if who == Who::User && by_human.is_none() && !l.entrypoint.contains("vscode") => {
+            return Some(Heard::Program);
+        }
+        Some("human" | "sdk") | None => {}
+        Some(_) if who == Who::User => return Some(Heard::Itself),
+        Some(_) => {}
+    }
+    let there = texts.len();
     let texts: Vec<_> = texts.iter().filter_map(|t| words(t, who)).collect();
     let text = without_secrets(texts.join("\n\n"));
     if text.trim().is_empty() {
-        return None;
+        return (who == Who::User && there > 0).then_some(Heard::Itself);
     }
-    Some(New {
+    Some(Heard::Said(New {
         text,
         who,
         thread: l.session_id,
@@ -385,7 +445,7 @@ fn said(line: &[u8], folder: &mut Option<String>) -> Option<New> {
         key: Some(format!("{KEY}{}", l.uuid)),
         meta: folder.as_ref().map(|f| serde_json::json!({ "folder": f }).to_string()),
         ..New::default()
-    })
+    }))
 }
 
 /// The part of a text that somebody wrote, without what Claude Code puts in by itself.
@@ -394,15 +454,14 @@ fn words(text: &str, who: Who) -> Option<String> {
     const PUT_IN: [&str; 4] =
         ["system-reminder", "ide_opened_file", "ide_selection", "user-prompt-submit-hook"];
     /// How a message begins that is not from the user at all.
-    const NOT_SAID: [&str; 10] = [
-        "<local-command-",
+    const NOT_SAID: [&str; 9] = [
         "<bash-input>",
         "<bash-stdout>",
         "<bash-stderr>",
-        "<task-notification>",
-        "<teammate-message",
-        "<cross-session-message",
         "Caveat: The messages below",
+        "Another Claude session sent a message",
+        "A peer session sent a message",
+        "[MESSAGE FROM NON-USER SOURCE",
         "[Request interrupted",
         "This session is being continued from a previous conversation",
     ];
@@ -417,7 +476,10 @@ fn words(text: &str, who: Who) -> Option<String> {
                 text.replace_range(from..from + long + close.len(), "");
             }
         }
-        if NOT_SAID.iter().any(|n| text.trim_start().starts_with(n)) {
+        if text.trim_start().starts_with("<wake") {
+            return woken(&text);
+        }
+        if NOT_SAID.iter().any(|n| text.trim_start().starts_with(n)) || is_put_in(text.trim()) {
             return None;
         }
         let between = |tag: &str| {
@@ -434,6 +496,43 @@ fn words(text: &str, who: Who) -> Option<String> {
     }
     let text = text.trim();
     (!text.is_empty() && text != "(no content)").then(|| text.to_owned())
+}
+
+/// Whether a text is all inside of a tag such as `<task-notification>`. People do not write like that.
+fn is_put_in(text: &str) -> bool {
+    let name = |t: &str| -> Option<String> {
+        let long = t.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')?;
+        t[..long].contains('-').then(|| t[..long].to_owned())
+    };
+    // These come with others after them, and the last one is not always closed.
+    text.starts_with("<local-command-")
+        || text.strip_prefix('<').and_then(name).is_some_and(|n| text.ends_with(&format!("</{n}>")))
+}
+
+/// What the user wrote to an agent that works on a project with others. It gets that in an envelope,
+/// with who wrote what.
+fn woken(text: &str) -> Option<String> {
+    let mut all = Vec::new();
+    for (tag, sign) in [("message", "trust=\"principal\""), ("cited", "author=\"user\"")] {
+        for part in text.split(&format!("<{tag} ")).skip(1) {
+            let Some((how, rest)) = part.split_once('>') else { continue };
+            // Older messages may be there too, which it got before.
+            let is_new = tag == "cited" || how.contains("trigger=\"true\"");
+            if let Some((said, _)) = rest.split_once(&format!("</{tag}>"))
+                && is_new
+                && how.contains(sign)
+            {
+                all.push(
+                    said.replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&amp;", "&"),
+                );
+            }
+        }
+    }
+    let all = all.join("\n\n");
+    (!all.trim().is_empty()).then(|| all.trim().to_owned())
 }
 
 /// Milliseconds since 1970, from a time such as `2026-12-28T03:35:46.123Z`.
@@ -510,6 +609,96 @@ mod tests {
         // A repository inside another one is by itself.
         std::fs::write(dir.join("main/part/.git"), "gitdir: ../.git/modules/part\n").unwrap();
         assert_eq!(named("main/part/a"), "part");
+    }
+
+    /// What was said in a line, by the user or the agent.
+    fn said(line: &[u8], folder: &mut Option<String>) -> Option<New> {
+        match heard(line, folder)? {
+            Heard::Said(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn what_the_agent_says_on_its_way() {
+        let line = |kind: &str, text: &str, more: &str| {
+            let content = serde_json::json!(text);
+            let l = format!(
+                r#"{{"type":"{kind}","uuid":"u","sessionId":"s","entrypoint":"cli"{more},"message":{{"content":{content}}}}}"#
+            );
+            heard(l.as_bytes(), &mut None)
+        };
+        let user = |text: &str| line("user", text, r#","origin":{"kind":"human"},"turnOrigin":"human""#);
+        let agent = |text: &str| line("assistant", text, "");
+        let result = || {
+            let l = r#"{"type":"user","uuid":"u","message":{"content":[{"type":"tool_result","content":"a.txt"}]}}"#;
+            heard(l.as_bytes(), &mut None)
+        };
+        let texts = |all: Vec<Option<Heard>>| -> Vec<String> {
+            kept(all.into_iter().flatten().collect())
+                .into_iter()
+                .map(|n| n.text[..n.text.len().min(20)].into())
+                .collect()
+        };
+        let report = "The build is broken because ".repeat(20);
+        let start = &report[..20];
+        assert_eq!(
+            texts(vec![
+                user("Fix it."),
+                agent("Looking."),
+                result(),
+                agent(&report),
+                agent("Now the tests."),
+                result(),
+                agent("Done."),
+                user("Thanks."),
+                agent("Gladly."),
+            ]),
+            ["Fix it.", start, "Done.", "Thanks.", "Gladly."]
+        );
+        // Another agent writes, and later something runs every hour.
+        let other = "<cross-session-message from=\"a\">It passes.</cross-session-message>";
+        let hourly = || line("user", "Look again.", r#","turnOrigin":"scheduled""#);
+        assert_eq!(
+            texts(vec![
+                user("Go."),
+                agent("Waiting."),
+                user(other),
+                agent("Good."),
+                hourly(),
+                agent(&report)
+            ]),
+            ["Go.", "Waiting.", start]
+        );
+        // A script asks, which was started from the terminal.
+        let script = || line("user", "Is this right?", r#","turnOrigin":"sdk""#);
+        assert_eq!(
+            texts(vec![script(), agent(&report), agent("Yes."), user("Why?"), agent("So.")]),
+            ["Why?", "So."]
+        );
+    }
+
+    #[test]
+    fn what_is_put_in() {
+        let user = |t: &str| words(t, Who::User);
+        for t in [
+            "<side-sessions-event>\nIt ended.\n</side-sessions-event>",
+            "Another Claude session sent a message:\n<cross-session-message>hi</cross-session-message>",
+            "<local-command-stdout>ok</local-command-stdout>",
+            r#"<wake reason="x"><message trigger="true" from="bot" trust="relay">CI failed</message></wake>"#,
+        ] {
+            assert_eq!(user(t), None, "{t}");
+        }
+        for t in ["<b>Look</b>", "<my-tag> does not close", "<my-tag>a</my-tag> is what I get"] {
+            assert_eq!(user(t).as_deref(), Some(t));
+        }
+        let woken = r#"<wake reason="mention"><project id="a"><thread>
+            <message from="human" trust="principal" author="Ada">Old.</message>
+            <message trigger="true" from="human" trust="principal" author="Ada">Is a &lt; b &amp;&amp; c?</message>
+            </thread></project></wake>"#;
+        assert_eq!(user(woken).as_deref(), Some("Is a < b && c?"));
+        let passed_on = r#"<wake><relay from="coordinator"><cited author="user">Use tabs.</cited><note>Do it.</note></relay></wake>"#;
+        assert_eq!(user(passed_on).as_deref(), Some("Use tabs."));
     }
 
     #[test]
