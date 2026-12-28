@@ -56,7 +56,8 @@ struct RuleRow: View {
                 .help(text)
             HStack(spacing: 12) {
                 Text(rule.memory.at, format: .dateTime.year().month().day().hour().minute())
-                Button("Not a Rule") { Task { await model.setRule(false, for: rule.memory) } }.buttonStyle(.link)
+                Button("Remove from Rules") { Task { await model.setRule(false, for: rule.memory) } }
+                    .buttonStyle(.bordered).controlSize(.small)
                     .help("Agents are not told to keep to it any more. The memory stays.")
                 Spacer()
                 MemoryMenu(memory: rule.memory)

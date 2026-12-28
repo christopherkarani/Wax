@@ -4,11 +4,11 @@ import Wax
 /// Answers a question from the memories, and shows what the answer rests on.
 struct AskView: View {
     @Environment(Model.self) private var model
-    @AppStorage("asked") private var text = ""
     @AppStorage("tokens") private var tokens = LocalModel.room
     @State private var asked: Asked?
     /// Goes up with every question, so that asking the same one again starts over.
     @State private var turn = 0
+    /// The place in the brief of the source that was clicked on.
     @State private var pointedAt: Int?
     @FocusState private var isFocused: Bool
 
@@ -22,12 +22,18 @@ struct AskView: View {
     }
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                TextField("Ask a question about anything you saved", text: $text)
+                TextField("Ask a question about anything you saved", text: $model.toAsk)
                     .textFieldStyle(.plain)
                     .focused($isFocused)
                     .onSubmit(ask)
+                Picker("Room", selection: $tokens) {
+                    ForEach([500, 1000, LocalModel.room], id: \.self) { Text("Reads \($0.formatted()) tokens").tag($0) }
+                }
+                .labelsHidden().fixedSize().font(.body)
+                .help("How much of what you saved the language model gets to read before it answers.")
                 Button("Ask", action: ask)
             }
             .font(.title2)
@@ -48,9 +54,9 @@ struct AskView: View {
                     .environment(
                         \.openURL,
                         OpenURLAction { url in
-                            guard url.scheme == "source", let number = Int(url.host() ?? "") else { return .systemAction }
-                            pointedAt = number
-                            withAnimation { scroll.scrollTo(number, anchor: .center) }
+                            guard url.scheme == "source", let place = Int(url.host() ?? "") else { return .systemAction }
+                            pointedAt = place
+                            withAnimation { scroll.scrollTo(place, anchor: .center) }
                             return .handled
                         })
                 }
@@ -67,15 +73,9 @@ struct AskView: View {
             }
         }
         .navigationTitle("Ask")
-        .toolbar {
-            Picker("Room", selection: $tokens) {
-                ForEach([500, 1000, LocalModel.room], id: \.self) { Text("\($0.formatted()) tokens").tag($0) }
-            }
-            .help("How much of what you saved the language model gets to read before it answers.")
-        }
         .onAppear {
             isFocused = true
-            // At the start of the app, the last question is still there.
+            // Coming back from another page, the last question is still there.
             if asked == nil { ask() }
         }
         .onChange(of: tokens) { turn += 1 }
@@ -83,7 +83,7 @@ struct AskView: View {
     }
 
     private func ask() {
-        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = model.toAsk.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         asked = Asked(question: question)
         turn += 1
@@ -119,7 +119,7 @@ struct AskView: View {
     @ViewBuilder private func answer(_ asked: Asked) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !asked.answer.isEmpty {
-                Text(linked(asked.answer)).font(.title3).textSelection(.enabled)
+                Text(linked(asked)).font(.title3).textSelection(.enabled)
             } else if asked.isAnswering || (asked.brief == nil && asked.problem == nil) {
                 ProgressView().controlSize(.small)
             }
@@ -130,26 +130,28 @@ struct AskView: View {
     /// What the answer rests on, and out of the way what else there was to read.
     @ViewBuilder private func sources(_ brief: Brief, of asked: Asked) -> some View {
         let all = Array(brief.sources.indices)
-        let used = asked.isAnswering ? [] : numbers(in: asked.answer)
-        let known = all.filter { used.contains($0 + 1) }
-        if known.isEmpty {
+        let used = asked.isAnswering ? [] : cited(by: asked)
+        if used.isEmpty {
             list(all, of: brief)
         } else {
-            list(known, of: brief)
-            DisclosureGroup("What else it read (\(all.count - known.count))") {
-                list(all.filter { !used.contains($0 + 1) }, of: brief).padding(.top, 10)
+            list(used, of: brief, isNumbered: true)
+            let others = all.filter { !used.contains($0) }
+            DisclosureGroup("What else it read (\(others.count))") {
+                list(others, of: brief).padding(.top, 10)
             }
             .foregroundStyle(.secondary)
         }
     }
 
-    private func list(_ places: [Int], of brief: Brief) -> some View {
+    private func list(_ places: [Int], of brief: Brief, isNumbered: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             // What was forgotten since goes away, and the others keep their numbers.
-            ForEach(places.filter { !model.ended.contains(brief.sources[$0].memory.id) }, id: \.self) { i in
-                let source = brief.sources[i]
+            ForEach(places.filter { !model.ended.contains(brief.sources[$0].memory.id) }, id: \.self) { place in
+                let source = brief.sources[place]
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)
+                    if isNumbered, let number = places.firstIndex(of: place) {
+                        Text("\(number + 1)").monospacedDigit().foregroundStyle(.secondary)
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(source.shown).foregroundStyle(.primary).textSelection(.enabled)
                         HStack(spacing: 12) {
@@ -162,10 +164,10 @@ struct AskView: View {
                 }
                 .padding(12)
                 .background(
-                    pointedAt == i + 1 ? AnyShapeStyle(Color.accentColor.opacity(0.2)) : AnyShapeStyle(.quaternary.opacity(0.5)),
+                    pointedAt == place ? AnyShapeStyle(Color.accentColor.opacity(0.2)) : AnyShapeStyle(.quaternary.opacity(0.5)),
                     in: .rect(cornerRadius: 10)
                 )
-                .id(i + 1)
+                .id(place)
             }
         }
     }
@@ -193,25 +195,36 @@ struct AskView: View {
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
 
-    /// Makes each number in `[m3]` or `[m1, m2]` something to click on.
-    private func linked(_ answer: String) -> AttributedString {
+    /// Puts a number to click on in place of each `[m3]` or `[m1, m2]`. They go up from 1 in the order of the
+    /// answer, because the ones of the brief would look as if some were missing.
+    private func linked(_ asked: Asked) -> AttributedString {
+        let used = cited(by: asked)
         var result = AttributedString()
-        var rest = answer[...]
+        var rest = asked.answer[...]
         while let match = rest.firstMatch(of: Self.pointer) {
             result += AttributedString(rest[..<match.range.lowerBound])
-            for (i, digits) in match.output.split(whereSeparator: { !$0.isNumber }).enumerated() {
-                var number = AttributedString("[\(digits)]")
-                number.link = URL(string: "source://\(digits)")
-                result += i > 0 ? AttributedString(" ") + number : number
+            let numbers = places(in: match.output).compactMap { place in used.firstIndex(of: place).map { ($0 + 1, place) } }
+            for (i, (number, place)) in numbers.enumerated() {
+                var link = AttributedString("[\(number)]")
+                link.link = URL(string: "source://\(place)")
+                result += i > 0 ? AttributedString(" ") + link : link
             }
             rest = rest[match.range.upperBound...]
         }
         return result + AttributedString(rest)
     }
 
-    /// The numbers that an answer points to.
-    private func numbers(in answer: String) -> Set<Int> {
-        Set(answer.matches(of: Self.pointer).flatMap { $0.output.split { !$0.isNumber }.compactMap { Int($0) } })
+    /// The places in the brief that an answer points to, in the order of the answer.
+    private func cited(by asked: Asked) -> [Int] {
+        let there = asked.brief?.sources.indices ?? 0..<0
+        var all: [Int] = []
+        for place in asked.answer.matches(of: Self.pointer).flatMap({ places(in: $0.output) })
+        where there.contains(place) && !all.contains(place) { all.append(place) }
+        return all
+    }
+
+    private func places(in pointer: Substring) -> [Int] {
+        pointer.split { !$0.isNumber }.compactMap { Int($0) }.map { $0 - 1 }
     }
 
     private static var pointer: Regex<Substring> { /\[m\d+(?:\s*[,;]\s*m?\d+)*\]/ }

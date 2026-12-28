@@ -6,7 +6,6 @@ import Wax
 /// How to give the store to AI agents, and what they get to read from it.
 struct ConnectView: View {
     @Environment(Model.self) private var model
-    @AppStorage("tried") private var question = ""
     @State private var project = everything
     @State private var seen: Seen?
     @State private var isAsking = false
@@ -34,7 +33,7 @@ struct ConnectView: View {
                         }
                     }
                     part("What an agent sees") {
-                        Text("This starts the same server and asks it as an agent would. Below is every word that the agent gets. Without a question, it gets how your latest conversations ended.")
+                        Text("This starts the same server and asks it as an agent would. Below is every word that the agent gets: what fits best, in the order in which it was said. Without a question, it gets how your latest conversations ended.")
                         trial
                     }
                     part("Other apps") {
@@ -50,7 +49,7 @@ struct ConnectView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("Connect")
-        .task { if !question.isEmpty { await ask() } }
+        .task { if !model.toTry.isEmpty { await ask() } }
     }
 
     /// How to tell the command which store this is, if it would not know.
@@ -66,8 +65,9 @@ struct ConnectView: View {
     }
 
     @ViewBuilder private var trial: some View {
+        @Bindable var model = model
         HStack(spacing: 12) {
-            TextField("Ask about anything in the store", text: $question)
+            TextField("Ask about anything in the store", text: $model.toTry)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { Task { await ask() } }
             Picker("Project", selection: $project) {
@@ -101,7 +101,7 @@ struct ConnectView: View {
         do {
             let agent = try Agent(store: model.folder, in: .homeDirectory)
             _ = try await agent.connect()
-            let text = try await agent.call("recall", ["question": question, "project": project])
+            let text = try await agent.call("recall", ["question": model.toTry, "project": project])
             seen = Seen(text: text, isProblem: false, took: (clock.now - start) / .milliseconds(1))
         } catch {
             seen = Seen(text: error.localizedDescription, isProblem: true, took: (clock.now - start) / .milliseconds(1))
@@ -153,8 +153,15 @@ private struct SetupView: View {
                     .foregroundStyle(.orange)
             }
             if let other = state?.other {
-                Text("\(kind.name) already has something else called wax. Connecting puts this in its place:")
-                Text(other).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(
+                    state?.isWax1 == true
+                        ? "\(kind.name) still uses Wax 1. Connecting puts this in its place."
+                        : "\(kind.name) already has something else called wax. Connecting puts this in its place.")
+                DisclosureGroup("What it uses now") {
+                    Text(other).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                }
             }
             HStack(spacing: 12) {
                 if state?.isConnected != true {

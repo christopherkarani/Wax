@@ -14,7 +14,7 @@ struct MemoriesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            NewMemoryView(space: space ?? "")
+            NewMemoryView(space: $space)
             Divider()
             if model.stats?.current == 0 {
                 EmptyStoreView()
@@ -37,14 +37,6 @@ struct MemoriesView: View {
             }
         }
         .navigationTitle("Memories")
-        .toolbar {
-            Picker("Space", selection: $space) {
-                Text("All spaces").tag(String?.none)
-                ForEach(model.spaces, id: \.name) { space in
-                    Text("\(space.title) (\(space.current.formatted()))").tag(String?.some(space.name))
-                }
-            }
-        }
         .task(id: Shown(space: space, isOpen: model.wax != nil)) { await follow() }
     }
 
@@ -80,16 +72,18 @@ struct MemoriesView: View {
 /// Where a new memory is written.
 struct NewMemoryView: View {
     @Environment(Model.self) private var model
-    let space: String
+    /// The one that is shown, which a new memory goes to.
+    @Binding var space: String?
     @State private var text = ""
     @State private var saved: String?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             TextField("Something to remember", text: $text, axis: .vertical)
                 .textFieldStyle(.plain).font(.title3).lineLimit(1...8)
                 .onSubmit(save)
             if let saved { Text(saved).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+            SpacePicker(space: $space)
             Button("Save", action: save)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -103,10 +97,27 @@ struct NewMemoryView: View {
         Task {
             let clock = ContinuousClock()
             let start = clock.now
-            guard await model.attempt({ try await $0.remember(new, in: space) }) != nil else { return }
+            guard await model.attempt({ try await $0.remember(new, in: space ?? "") }) != nil else { return }
             saved = "On disk after \(milliseconds((clock.now - start) / .milliseconds(1)))"
             if text.trimmingCharacters(in: .whitespacesAndNewlines) == new { text = "" }
         }
+    }
+}
+
+/// Chooses a space, or all of them.
+struct SpacePicker: View {
+    @Environment(Model.self) private var model
+    @Binding var space: String?
+
+    var body: some View {
+        Picker("Space", selection: $space) {
+            Text("All spaces").tag(String?.none)
+            ForEach(model.spaces, id: \.name) { space in
+                Text("\(space.title) (\(space.current.formatted()))").tag(String?.some(space.name))
+            }
+        }
+        .labelsHidden().fixedSize()
+        .help("Which project or other space to look in")
     }
 }
 

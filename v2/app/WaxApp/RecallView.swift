@@ -4,7 +4,6 @@ import Wax
 
 struct RecallView: View {
     @Environment(Model.self) private var model
-    @AppStorage("question") private var text = ""
     @State private var space: String?
     @State private var who: Speaker?
     @State private var answer: Answer?
@@ -19,21 +18,32 @@ struct RecallView: View {
     }
     private var search: Search {
         Search(
-            question: text.trimmingCharacters(in: .whitespacesAndNewlines), space: space, who: who,
+            question: model.toRecall.trimmingCharacters(in: .whitespacesAndNewlines), space: space, who: who,
             isOpen: model.wax != nil)
     }
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Ask in your own words", text: $text)
+                TextField("Ask in your own words", text: $model.toRecall)
                     .textFieldStyle(.plain)
                     .focused($isFocused)
-                if !text.isEmpty {
-                    Button("Clear", systemImage: "xmark.circle.fill") { text = "" }
+                if !model.toRecall.isEmpty {
+                    Button("Clear", systemImage: "xmark.circle.fill") { model.toRecall = "" }
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                 }
+                Group {
+                    SpacePicker(space: $space)
+                    Picker("Said by", selection: $who) {
+                        Text("Anyone").tag(Speaker?.none)
+                        ForEach(Speaker.allCases, id: \.self) { Text($0.name).tag(Speaker?.some($0)) }
+                    }
+                    .labelsHidden().fixedSize()
+                    .help("Who said it")
+                }
+                .font(.body)
             }
             .font(.title2)
             .padding(16)
@@ -49,16 +59,6 @@ struct RecallView: View {
             }
         }
         .navigationTitle("Recall")
-        .toolbar {
-            Picker("Space", selection: $space) {
-                Text("All spaces").tag(String?.none)
-                ForEach(model.spaces, id: \.name) { Text($0.title).tag(String?.some($0.name)) }
-            }
-            Picker("Said by", selection: $who) {
-                Text("Anyone").tag(Speaker?.none)
-                ForEach(Speaker.allCases, id: \.self) { Text($0.name).tag(Speaker?.some($0)) }
-            }
-        }
         .onAppear { isFocused = true }
         .task(id: search) { await run(search) }
     }
@@ -125,7 +125,7 @@ struct RecallView: View {
             VStack(spacing: 8) {
                 Text("For the example memories, try").foregroundStyle(.secondary)
                 ForEach([1, 3, 4, 13], id: \.self) { i in
-                    Button(Examples.questions[i].0) { text = Examples.questions[i].0 }.buttonStyle(.link)
+                    Button(Examples.questions[i].0) { model.toRecall = Examples.questions[i].0 }.buttonStyle(.link)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -150,9 +150,9 @@ struct HitView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(highlighted).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 12) {
-                Text(hit.score.formatted(.number.precision(.fractionLength(2))))
+                Text("Fits \(hit.score.formatted(.percent.precision(.fractionLength(0))))")
                     .monospacedDigit()
-                    .help("How well it fits. 1 would be every word of the question found with exactly its meaning.")
+                    .help("100% would be every word of the question found with exactly its meaning. What answers a question often has a third of that.")
                 MemoryDetails(memory: hit.memory)
                 if isPart {
                     Button(showsAll ? "Show the part that fits" : "Show all") { showsAll.toggle() }.buttonStyle(.link)

@@ -40,6 +40,15 @@ final class Model {
 
     let checks = CheckRunner()
 
+    /// What is asked on each page. It stays while the app runs, and can be given as an argument.
+    var toRecall = argument("question")
+    var toAsk = argument("asked")
+    var toTry = argument("tried")
+
+    private static func argument(_ name: String) -> String {
+        UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[name] as? String ?? ""
+    }
+
     /// Opens the store and follows what happens to it.
     func run() async {
         do {

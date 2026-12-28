@@ -63,11 +63,14 @@ struct ChecksView: View {
         }
         .navigationTitle("Checks")
         .toolbar {
-            Button("Copy Report", systemImage: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(runner.report, forType: .string)
+            Group {
+                Button("Copy Report", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(runner.report, forType: .string)
+                }
+                Button("Run All", systemImage: "play.fill") { runner.run(Check.all) }.disabled(runner.isRunning)
             }
-            Button("Run All", systemImage: "play.fill") { runner.run(Check.all) }.disabled(runner.isRunning)
+            .labelStyle(.titleAndIcon)
         }
     }
 }

@@ -1,5 +1,6 @@
 //! The `wax` command.
 
+mod call;
 mod connect;
 mod hook;
 mod mcp;
@@ -14,9 +15,7 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use wax::{
-    Ask, Entry, Imported, Moment, New, Page, Reader, Room, Shelves, Wax, Who, json::failure, wax_1_stores,
-};
+use wax::{Ask, Entry, Imported, Moment, New, Page, Reader, Room, Shelves, Wax, Who, wax_1_stores};
 
 /// Memory for AI agents, kept on this computer.
 #[derive(Parser)]
@@ -144,7 +143,8 @@ enum What {
     },
     /// Do what a request in JSON says, for programs
     ///
-    /// Without a request, each line of standard input is one, and gets one line back.
+    /// Without a request, each line of standard input is one, and gets one line back. Those with an
+    /// "id" get it back with the reply, and are worked on at the same time.
     Call {
         /// Such as {"do": "stats"}
         request: Option<String>,
@@ -312,6 +312,7 @@ fn in_json(state: &State) -> serde_json::Value {
         "elsewhere": state.tools == Tools::Old || state.hooks == Hooks::Old,
         "any": matches!(state.tools, Tools::Ours | Tools::Old) || state.hooks != Hooks::None,
         "other": state.other(),
+        "wax_1": state.other().is_some_and(|o| state.wax_1.is_some() || o.contains("waxmcp")),
     })
 }
 
@@ -350,7 +351,7 @@ fn in_words(agent: Agent, state: &State) -> String {
     all
 }
 
-fn run(mut command: Command, out: &mut impl Write) -> Outcome {
+fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
     let none = "it is not clear where your files are; say where the store is with --store";
     let store = command.store.filter(|s| !s.as_os_str().is_empty());
     let folder = store.clone().or_else(usual_store).ok_or(none.to_owned())?;
@@ -586,20 +587,7 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
             }
         }
         What::Call { request: Some(r) } => writeln!(out, "{}", wax.call(&r))?,
-        What::Call { request: None } => {
-            for l in io::stdin().lock().split(b'\n') {
-                let l = l?;
-                if !l.trim_ascii().is_empty() {
-                    let reply = match std::str::from_utf8(&l) {
-                        Ok(l) => wax.call(l),
-                        Err(_) => failure(&wax::Error::Invalid("the request is not UTF-8 text")).to_string(),
-                    };
-                    writeln!(out, "{reply}")?;
-                    // The other side may wait for it before it goes on.
-                    out.flush()?;
-                }
-            }
-        }
+        What::Call { request: None } => call::serve(&wax, io::stdin().lock(), out)?,
         What::Mcp { .. } | What::Hook { .. } | What::Connect { .. } | What::Disconnect { .. } => {
             unreachable!()
         }

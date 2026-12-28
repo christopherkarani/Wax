@@ -111,7 +111,14 @@ public struct Setup: Sendable {
         public let any: Bool
         /// How something else that goes by the name of wax is started, such as Wax 1.
         public let other: String?
+        /// That is Wax 1.
+        public let isWax1: Bool
         public var isConnected: Bool { tools && saves && other == nil }
+
+        enum CodingKeys: String, CodingKey {
+            case there, tools, saves, off, asks, elsewhere, any, other
+            case isWax1 = "wax_1"
+        }
     }
     /// What the command says: this, or why it cannot tell.
     private struct Reply: Decodable {

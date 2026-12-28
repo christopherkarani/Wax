@@ -121,7 +121,8 @@ struct EmptyStoreView: View {
         } description: {
             Text("Everything stays on this Mac.")
         } actions: {
-            AddButtons()
+            VStack(spacing: 8) { AddButtons() }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

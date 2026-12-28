@@ -1,0 +1,60 @@
+//! Requests of another program, line by line: how the libraries for other languages use Wax.
+
+use serde_json::{Map, Value};
+use std::{
+    io::{self, BufRead, Write},
+    sync::{Arc, Mutex, mpsc::channel},
+    thread::scope,
+};
+use wax::{Error, Wax, json::failure};
+
+/// How many requests are worked on at the same time.
+const AT_ONCE: usize = 8;
+
+/// Answers each line of `lines` with one line. Requests with an `id` are answered as soon as they are
+/// done, with that `id`, and the others one after the other.
+pub fn serve(wax: &Wax, lines: impl BufRead, out: impl Write + Send) -> io::Result<()> {
+    let out = Mutex::new(out);
+    let say = |line: &str| -> io::Result<()> {
+        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(out, "{line}")?;
+        // The other side may wait for it before it goes on.
+        out.flush()
+    };
+    let (give, take) = channel::<(Value, String)>();
+    let take = Arc::new(Mutex::new(take));
+    scope(|s| {
+        for _ in 0..AT_ONCE {
+            let (take, say) = (take.clone(), &say);
+            s.spawn(move || {
+                loop {
+                    // Not in the condition of the loop, which would hold the lock until it is done.
+                    let next = take.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((id, request)) = next else { return };
+                    let reply = wax.call(&request);
+                    // If nobody listens any more, reading the next line ends it.
+                    let _ = say(&format!("{{\"id\":{id},{}", &reply[1..]));
+                }
+            });
+        }
+        let give = give;
+        for line in lines.split(b'\n') {
+            let line = line?;
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let Ok(line) = str::from_utf8(&line) else {
+                say(&failure(&Error::Invalid("the request is not UTF-8 text")).to_string())?;
+                continue;
+            };
+            match serde_json::from_str::<Map<String, Value>>(line) {
+                Ok(mut request) if request.contains_key("id") => {
+                    let id = request.remove("id").unwrap_or_default();
+                    let _ = give.send((id, Value::Object(request).to_string()));
+                }
+                _ => say(&wax.call(line))?,
+            }
+        }
+        Ok(())
+    })
+}
