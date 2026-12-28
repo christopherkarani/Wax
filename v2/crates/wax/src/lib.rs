@@ -4,8 +4,7 @@
 //! # fn main() -> wax::Result<()> {
 //! use wax::{Ask, New, Reader, Wax};
 //!
-//! let reader = Reader::open("e5-small-v2.waxm".as_ref())?;
-//! let wax = Wax::open("memory.wax".as_ref(), reader)?;
+//! let wax = Wax::open("memory.wax".as_ref(), Reader::bundled())?;
 //! wax.remember(New { text: "The deploy key is in the blue vault.".into(), ..New::default() })?;
 //! for hit in wax.recall(&Ask::new("where is the deploy key?"))?.hits {
 //!     println!("{:.2} {}", hit.score, hit.text());
@@ -15,6 +14,7 @@
 //! ```
 
 mod engine;
+pub mod json;
 #[doc(hidden)]
 pub mod reader;
 mod recall;

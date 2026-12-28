@@ -23,7 +23,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Loads the model file.
+    /// Loads a model file.
     pub fn open(path: &Path) -> wax_store::Result<Arc<Self>> {
         let model = Model::open(path).map_err(|e| match e {
             ModelError::Io(e) => Error::Io(std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
@@ -31,6 +31,22 @@ impl Reader {
         })?;
         Ok(Arc::new(Self::new(model, Cut::default())))
     }
+
+    /// The model that is part of this program, loaded once.
+    #[cfg(feature = "bundled-model")]
+    pub fn bundled() -> Arc<Self> {
+        #[repr(C, align(64))]
+        struct Aligned<T: ?Sized>(T);
+        static FILE: &Aligned<[u8]> =
+            &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/e5-small-v2.waxm")));
+        static READER: std::sync::OnceLock<Arc<Reader>> = std::sync::OnceLock::new();
+        let load = || {
+            let model = wax_model::ModelFile::from_static(&FILE.0).and_then(|f| Model::load(&f));
+            Arc::new(Self::new(model.expect("the model in this program is whole"), Cut::default()))
+        };
+        READER.get_or_init(load).clone()
+    }
+
     pub fn new(model: Model, cut: Cut) -> Self {
         assert!(cut.most <= wax_model::MAX_PIECES);
         Self { model, cut }

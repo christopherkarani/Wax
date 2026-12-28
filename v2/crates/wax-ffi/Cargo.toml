@@ -1,0 +1,21 @@
+[package]
+name = "wax-ffi"
+description = "Wax for every language that can call C"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+wax = { path = "../wax" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,33 +1,8 @@
 //! The whole of Wax with the real model.
 
-use std::{
-    path::Path,
-    sync::{Arc, OnceLock},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use wax::*;
 
-/// The model, made from the files of Wax 1.
-fn reader() -> Arc<Reader> {
-    static READER: OnceLock<Arc<Reader>> = OnceLock::new();
-    READER
-        .get_or_init(|| {
-            let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-            let sources = here.join("../../../Sources");
-            let read = |p| std::fs::read(p).unwrap();
-            let data = wax_model::pack::from_core_ml(
-                &sources.join("WaxVectorSearchE5/Resources/e5-small-v2.mlmodelc"),
-                &read(sources.join("WaxBertTokenizer/Resources/bert_tokenizer_vocab.txt")),
-                &read(here.join("../wax-model/data/e5-small-v2.lean")),
-            );
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("model.waxm");
-            std::fs::write(&file, data.unwrap()).unwrap();
-            // The file is mapped, so it stays readable once its name is gone.
-            Reader::open(&file).unwrap()
-        })
-        .clone()
-}
 fn said(text: &str) -> New {
     New { text: text.into(), ..New::default() }
 }
@@ -39,7 +14,7 @@ const LONG: Duration = Duration::from_secs(120);
 #[test]
 fn finds_what_was_said_by_meaning_and_right_away() {
     let dir = tempfile::tempdir().unwrap();
-    let wax = Wax::open(&dir.path().join("a.wax"), reader()).unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
     let all = [
         "The deploy key for staging is kept in the blue vault.",
         "Mira is allergic to peanuts and carries an EpiPen.",
@@ -75,7 +50,7 @@ fn finds_what_was_said_by_meaning_and_right_away() {
 #[test]
 fn looks_only_where_it_is_told_to() {
     let dir = tempfile::tempdir().unwrap();
-    let wax = Wax::open(dir.path(), reader()).unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
     let mut all = Vec::new();
     for (i, space) in ["work", "home"].iter().enumerate() {
         for (j, who) in [Who::User, Who::Agent].into_iter().enumerate() {
@@ -105,7 +80,7 @@ fn looks_only_where_it_is_told_to() {
 #[test]
 fn says_which_part_of_a_long_text_fits_and_why() {
     let dir = tempfile::tempdir().unwrap();
-    let wax = Wax::open(dir.path(), reader()).unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
     let filler = "The weather was mild and the train was late again, as it often is in spring. ".repeat(60);
     let needle = "The spare key to the cabin hangs behind the red shutter.";
     wax.remember(said(&format!("{filler}\n\n{needle}\n\n{filler}"))).unwrap();
@@ -131,9 +106,9 @@ fn a_program_that_ends_at_once_leaves_the_rest_to_the_next() {
     let dir = tempfile::tempdir().unwrap();
     let all: Vec<New> = (0..300).map(|i| said(&format!("Ticket {i} is about the login page"))).collect();
     let begun = Instant::now();
-    Wax::open(dir.path(), reader()).unwrap().remember_all(&all).unwrap();
+    Wax::open(dir.path(), Reader::bundled()).unwrap().remember_all(&all).unwrap();
     let closing = begun.elapsed();
-    let wax = Wax::open(dir.path(), reader()).unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
     assert!(wax.settle(LONG).unwrap());
     let stats = wax.stats().unwrap();
     assert_eq!((stats.current, stats.unread, wax.check().unwrap()), (300, 0, 0));
@@ -144,7 +119,7 @@ fn a_program_that_ends_at_once_leaves_the_rest_to_the_next() {
 #[test]
 fn two_programs_see_each_others_memories() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || Wax::open(dir.path(), reader()).unwrap();
+    let open = || Wax::open(dir.path(), Reader::bundled()).unwrap();
     let (a, b) = (open(), open());
     for i in 0..10 {
         let text = format!("Fact number {i} is about whales");

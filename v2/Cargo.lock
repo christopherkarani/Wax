@@ -207,6 +207,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -315,6 +316,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "wax"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "serde",
  "serde_json",
  "tempfile",
  "wax-core",
@@ -325,6 +327,15 @@ dependencies = [
 [[package]]
 name = "wax-core"
 version = "2.0.0-alpha.1"
+
+[[package]]
+name = "wax-ffi"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "wax",
+]
 
 [[package]]
 name = "wax-model"

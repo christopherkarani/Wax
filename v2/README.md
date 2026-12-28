@@ -10,17 +10,13 @@ stays the released version until Wax 2 replaces it.
 | `wax-core` | Codes, the index and search, with no files, clock or network |
 | `wax-store` | The log in SQLite, and the index files beside it |
 | `wax` | Puts them together: remember, recall, correct, forget |
+| `wax-ffi` | The same as a C library, with JSON in and JSON out |
 
 ## Build
 
-The model file is made from the copy that Wax 1 ships:
-
 ```sh
 cd v2
-cargo run --release --bin pack-model -- \
-  ../Sources/WaxVectorSearchE5/Resources/e5-small-v2.mlmodelc \
-  ../Sources/WaxBertTokenizer/Resources/bert_tokenizer_vocab.txt \
-  crates/wax-model/data/e5-small-v2.lean \
-  models/e5-small-v2.waxm
 cargo test --release
 ```
+
+The model is made from the copy that Wax 1 ships, and becomes part of the program.

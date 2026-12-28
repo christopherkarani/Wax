@@ -33,6 +33,7 @@ impl From<std::io::Error> for ModelError {
 enum Bytes {
     Mapped(memmap2::Mmap),
     Owned(Vec<Aligned>),
+    Static(&'static [u8]),
 }
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
@@ -42,6 +43,7 @@ impl Bytes {
     fn get(&self) -> &[u8] {
         match self {
             Self::Mapped(m) => m,
+            Self::Static(b) => b,
             // SAFETY: `Aligned` is plain bytes with no padding, so the whole vector is initialised.
             Self::Owned(v) => unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), v.len() * ALIGN) },
         }
@@ -113,6 +115,15 @@ impl ModelFile {
             a.0[..c.len()].copy_from_slice(c);
         }
         Self::parse(Bytes::Owned(v))
+    }
+
+    /// Uses bytes that are part of the program in place, if they start on a 64-byte boundary.
+    pub fn from_static(data: &'static [u8]) -> Result<Self, ModelError> {
+        if data.as_ptr().cast::<Aligned>().is_aligned() {
+            Self::parse(Bytes::Static(data))
+        } else {
+            Self::from_bytes(data)
+        }
     }
 
     fn parse(bytes: Bytes) -> Result<Self, ModelError> {
