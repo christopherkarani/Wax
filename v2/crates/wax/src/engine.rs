@@ -13,13 +13,23 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use wax_store::{Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Stats, Store, Todo, Who};
+use wax_store::{
+    Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Shelves, Stats, Store, Todo, Who,
+};
 
 const ALL: RangeInclusive<u64> = 0..=u64::MAX;
 /// Text the background thread takes on at once, in bytes. A search may have to wait for it.
 const BATCH: usize = 1 << 15;
 /// Text that a search reads itself at once, and a text that others do not have to wait for.
 const SHORT: usize = 1 << 14;
+
+/// Something that the user asked for from now on.
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub entry: Entry,
+    /// The parts of the text that say so, in bytes.
+    pub parts: Vec<Range<usize>>,
+}
 
 /// An open store of memories. Any number of threads may use it at once, and so may other programs.
 ///
@@ -110,6 +120,17 @@ impl Wax {
         let done = self.shared.store.forget(ids)?;
         self.shared.wake();
         Ok(done)
+    }
+
+    /// What the user asked for from now on, such as "always run the tests first", the newest first.
+    /// Wax finds it in the user's own words by itself, but only if they are English.
+    pub fn rules(&self, look: &Shelves) -> Result<Vec<Rule>> {
+        let all = self.shared.store.rules(look, i64::MIN..i64::MAX, usize::MAX)?;
+        Ok(all.into_iter().map(|(entry, parts)| Rule { entry, parts }).collect())
+    }
+    /// Says that something the user said is a rule, all of it, or that nothing in it is one.
+    pub fn set_rule(&self, id: Id, rule: bool) -> Result<()> {
+        self.shared.store.set_rule(id, rule)
     }
 
     pub fn get(&self, id: Id) -> Result<Option<Entry>> {

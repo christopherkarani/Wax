@@ -1,11 +1,11 @@
 {
-  "locomo 2000": 0.825,
-  "locomo 4000": 0.889,
-  "locomo 8000": 0.946,
-  "beam 2000": 0.658,
-  "beam 4000": 0.726,
-  "beam 8000": 0.78,
-  "longmemeval 2000": 0.935,
-  "longmemeval 4000": 0.971,
-  "longmemeval 8000": 0.985
+  "locomo 2000": 0.835,
+  "locomo 4000": 0.897,
+  "locomo 8000": 0.951,
+  "beam 2000": 0.733,
+  "beam 4000": 0.809,
+  "beam 8000": 0.884,
+  "longmemeval 2000": 0.975,
+  "longmemeval 4000": 0.99,
+  "longmemeval 8000": 0.995
 }

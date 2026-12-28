@@ -36,11 +36,16 @@ target/release/wax connect claude-code
 target/release/wax connect codex
 ```
 
-From then on, they save every conversation by themselves and begin each new one with how the last ones
-about the same project ended, whichever of the two those were with. The agent gets four tools: recall,
+From then on, they save every conversation by themselves and begin each new one with your rules and with
+how the last ones about the same project ended, whichever of the two those were with. The agent gets four tools: recall,
 remember, correct and forget. This adds hooks to `~/.claude/settings.json` or `~/.codex/hooks.json`
 and a server called `wax`, and `wax disconnect` takes them away again. Codex asks you once whether it
 may run the hooks, when you next start it. It has to be version 0.148 or later.
+
+A rule is something you asked for from now on, such as "always run the tests first". Wax finds rules in
+what you say, by looking for such words in English, and never in what an agent, a tool or a document
+says. `wax rules` lists them, `wax rules add` writes one, and `wax rules off m12` says that something is
+none. Where two disagree, agents are told that the newer one counts.
 
 What looks like a password or a key is left out, and so is anything between `<private>` and
 `</private>`. Runs of `claude -p` and `codex exec` are not saved. Neither is what was said before you

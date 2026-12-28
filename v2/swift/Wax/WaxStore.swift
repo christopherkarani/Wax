@@ -141,6 +141,23 @@ public final class WaxStore: Sendable {
         try await call(Plain(do: "stats"))
     }
 
+    // MARK: Rules
+
+    /// What the user asked for from now on, such as "always run the tests first", the newest first.
+    /// Wax finds it in the user's own words by itself, but only if they are English. A brief begins
+    /// with those that may matter.
+    ///
+    /// Look only in these spaces, or in all of them if there are none.
+    public func rules(in spaces: String...) async throws -> [Rule] {
+        let reply: Rules = try await call(ForRules(spaces: spaces))
+        return reply.rules
+    }
+
+    /// Says that something the user said is a rule, all of it, or that nothing in it is one.
+    public func setRule(_ isRule: Bool, for id: Memory.ID) async throws {
+        let _: Nothing = try await call(SetRule(id: id, rule: isRule))
+    }
+
     // MARK: Bringing in what is already there
 
     /// Saves what was said in every conversation with Claude Code in a folder, which is usually
@@ -251,6 +268,9 @@ private struct Memories: Decodable {
 private struct Spaces: Decodable {
     let spaces: [Space]
 }
+private struct Rules: Decodable {
+    let rules: [Rule]
+}
 private struct Settled: Decodable {
     let settled: Bool
 }
@@ -304,6 +324,17 @@ private struct ForBrief: Encodable {
         try c.encode(tokens, forKey: .tokens)
         try c.encodeIfPresent(ahead, forKey: .ahead)
     }
+}
+
+private struct ForRules: Encodable {
+    let `do` = "rules"
+    let spaces: [String]
+}
+
+private struct SetRule: Encodable {
+    let `do` = "set_rule"
+    let id: Memory.ID
+    let rule: Bool
 }
 
 private struct Import: Encodable {

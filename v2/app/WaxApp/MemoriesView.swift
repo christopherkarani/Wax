@@ -135,6 +135,7 @@ struct MemoryMenu: View {
             }
             Button("Correct…") { model.sheet = .correct(memory) }
             if memory.replaces != nil { Button("History…") { model.sheet = .history(memory) } }
+            if memory.who == .user { Button("Make It a Rule") { Task { await model.setRule(true, for: memory) } } }
             Divider()
             Button("Forget…", role: .destructive) { model.toForget = memory }
         }

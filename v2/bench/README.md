@@ -15,9 +15,13 @@ more than a point lower than in [expected.json](expected.json).
 
 | Evidence in a brief of | 2,000 tokens | 4,000 | 8,000 | p50 with 4,000 | Messages |
 | --- | --- | --- | --- | --- | --- |
-| LoCoMo, 1,535 questions | 82.5% | 88.9% | 94.6% | 9 ms | 5,882 |
-| LongMemEval-S, 479 questions | 93.5% | 97.1% | 98.5% | 31 ms | 246,595 |
-| BEAM 100K, 355 questions | 65.8% | 72.6% | 78.0% | 13 ms | 5,732 |
+| LoCoMo, 1,535 questions | 83.5% | 89.7% | 95.1% | 8 ms | 5,882 |
+| LongMemEval-S, 479 questions | 97.5% | 99.0% | 99.5% | 34 ms | 246,595 |
+| BEAM 100K, 355 questions | 73.3% | 80.9% | 88.4% | 17 ms | 5,732 |
+
+A message counts if any of it is there, because a brief tells the parts that fit the question and only
+begins others. The command also says how much of the text of the evidence was told. With 4,000 tokens
+that is 88.1%, 95.9% and 68.9%.
 
 The times are from a virtual machine with four cores. A few questions do not say where their answer is,
 so they do not count here.

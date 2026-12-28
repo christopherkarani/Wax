@@ -1,10 +1,10 @@
 //! What was said last, for when there is no question yet.
 
 use crate::{
-    Ask, Brief, Room, Source, Wax, Who,
-    brief::{LABEL, Told, write},
+    Ask, Brief, Room, Wax, Who,
+    brief::{LABEL, RULES_LATELY, Told},
 };
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, collections::HashMap, ops::Range};
 use wax_core::brief::tokens;
 use wax_store::{Entry, Result};
 
@@ -16,14 +16,16 @@ const SHORT: usize = 16;
 const FEW: usize = 16;
 
 impl Wax {
-    /// How the latest conversations ended, the way [`brief`](Self::brief) writes it. Each message
+    /// What the user asked for from now on, and how the latest conversations ended, the way [`brief`](Self::brief) writes it. Each message
     /// is only there up to some length. What was saved outside of a conversation comes first, but
     /// gets no more than a third of the room. Of `ask`, only where and when to look counts.
-    pub(crate) fn lately(&self, ask: &Ask, Room { tokens: room, ahead, lasting }: Room) -> Result<Brief> {
-        let s = &self.shared;
+    pub(crate) fn lately(&self, ask: &Ask, how: Room) -> Result<Brief> {
+        let (s, room) = (&self.shared, how.tokens);
+        let rules = self.rules_for(ask, room / RULES_LATELY, &HashMap::new())?;
         let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
         let all = s.store.latest(&ask.shelves, time, MOST)?;
         let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
+        let untold = |e: &&Entry| !rules.tell(e.seq);
 
         let mut chosen: Vec<(&Entry, Range<usize>)> = Vec::new();
         // How much of a memory fits into `most` and what is left, if that is worth having.
@@ -38,8 +40,8 @@ impl Wax {
                 0..end
             })
         };
-        let mut left = room.saturating_sub(4 * LABEL);
-        let mut notes: Vec<&Entry> = notes.into_iter().flatten().collect();
+        let mut left = (room - rules.tokens).saturating_sub(4 * LABEL);
+        let mut notes: Vec<&Entry> = notes.into_iter().flatten().filter(untold).collect();
         notes.sort_unstable_by_key(|e| Reverse(e.seq));
         let mut share = left / 3;
         left -= share;
@@ -52,7 +54,7 @@ impl Wax {
             let mut share = if i + 1 == talks.len() { left } else { left / 2 };
             left -= share;
             let long = |e: &&Entry| e.text.as_deref().is_some_and(|t| t.len() >= SHORT);
-            let mut asked = talk.iter().filter(|e| e.who == Who::User).filter(long);
+            let mut asked = talk.iter().filter(|e| e.who == Who::User).filter(long).filter(untold);
             let answer = talk.iter().find(|e| e.who == Who::Agent);
             // The answer may be long, but should leave some of the room to what it was about.
             let first = asked.next().map(|e| (e, room / 8));
@@ -66,21 +68,15 @@ impl Wax {
 
         let mut brief = Brief { complete: true, ..Brief::default() };
         // Headings are not counted above, so perhaps the last ones do not fit.
-        while !chosen.is_empty() {
+        while !(chosen.is_empty() && rules.all.is_empty()) {
             let told =
                 chosen.iter().map(|(entry, part)| Told { entry, score: 0.0, parts: vec![part.clone()] });
-            let times: Vec<i64> = chosen.iter().map(|c| c.0.at).collect();
-            let (text, told) = write(told.collect(), s.store.calendar(&times, ahead)?, lasting);
-            let long = tokens(s.reader.pieces(&text).len(), text.len());
-            if long <= room {
-                let own = |(i, t): (usize, Told)| Source {
-                    number: t.number(i, lasting),
-                    entry: t.entry.clone(),
-                    score: t.score,
-                    parts: t.parts,
-                };
-                brief.sources = told.into_iter().enumerate().map(own).collect();
-                (brief.text, brief.tokens) = (text, long);
+            let next = self.written(&rules, told.collect(), how)?;
+            if next.tokens <= room {
+                brief = Brief { complete: true, ..next };
+                break;
+            }
+            if chosen.is_empty() {
                 break;
             }
             chosen.pop();
@@ -90,7 +86,7 @@ impl Wax {
 
     /// Where to end a text so that it takes no more than so many tokens, between two words if there
     /// are any, and how many it takes then.
-    fn beginning(&self, text: &str, most: usize) -> (usize, usize) {
+    pub(crate) fn beginning(&self, text: &str, most: usize) -> (usize, usize) {
         // Hardly any text has more letters to a token.
         let mut end = text.floor_char_boundary(most.saturating_mul(12));
         loop {

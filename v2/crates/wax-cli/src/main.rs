@@ -54,6 +54,17 @@ enum What {
         #[arg(long, default_value_t = 2000)]
         tokens: usize,
     },
+    /// List what you want agents to do from now on, such as "always run the tests first"
+    ///
+    /// Wax finds such rules in what you say, if you say it in English, and tells them to every
+    /// agent that works on the same project.
+    Rules {
+        #[command(subcommand)]
+        change: Option<Change>,
+        /// Only those for this project. May be given several times
+        #[arg(long)]
+        space: Vec<String>,
+    },
     /// List memories, the newest first
     List {
         /// Only what belongs to this
@@ -136,6 +147,27 @@ enum What {
     Call {
         /// Such as {"do": "stats"}
         request: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Change {
+    /// Save a new rule
+    Add {
+        text: String,
+        /// The project that it is for [default: every project]
+        #[arg(long, default_value = "", hide_default_value = true)]
+        space: String,
+    },
+    /// Make a rule of something you said
+    On {
+        /// Its name, such as m12
+        memory: String,
+    },
+    /// Say that something is no rule. The memory stays
+    Off {
+        /// Its name, such as m12
+        memory: String,
     },
 }
 
@@ -371,7 +403,13 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
         _ => {}
     }
     // Only what saves something makes a store. Otherwise a mistake in its name would go unseen.
-    let saves = matches!(command.what, What::Remember { .. } | What::Import { .. } | What::Call { .. });
+    let saves = matches!(
+        command.what,
+        What::Remember { .. }
+            | What::Import { .. }
+            | What::Call { .. }
+            | What::Rules { change: Some(Change::Add { .. }), .. }
+    );
     if !saves && !folder.exists() {
         return Err(format!("there is no store in {} yet", folder.display()).into());
     }
@@ -401,6 +439,31 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
                 tell("Nothing was found.\n");
             }
             write!(out, "{}", b.text)?;
+        }
+        What::Rules { change: None, space } => {
+            let all = wax.rules(&Shelves { spaces: space, ..Shelves::default() })?;
+            let moments = wax.moments(&all.iter().map(|r| r.entry.at).collect::<Vec<_>>())?;
+            for (r, m) in all.iter().zip(moments) {
+                let text = r.entry.text.as_deref().unwrap_or("");
+                let parts: Vec<&str> = r.parts.iter().filter_map(|p| text.get(p.clone())).collect();
+                let (name, text) = (name::Name(r.entry.seq), line(&parts.join(" … "), 200));
+                writeln!(out, "{name:<8} {}  {}: {text}", Time(m), space_of(&r.entry))?;
+            }
+            if all.is_empty() {
+                tell("There are no rules yet.\n");
+            }
+        }
+        What::Rules { change: Some(Change::Add { text, space }), .. } => {
+            let id = wax.remember(New { text, space, ..New::default() })?;
+            wax.set_rule(id, true)?;
+            wax.settle(Duration::from_secs(1))?;
+            writeln!(out, "{}", name::of(&wax, id)?)?;
+        }
+        What::Rules { change: Some(Change::On { memory }), .. } => {
+            wax.set_rule(name::current(&wax, &memory)?.id, true)?;
+        }
+        What::Rules { change: Some(Change::Off { memory }), .. } => {
+            wax.set_rule(name::current(&wax, &memory)?.id, false)?;
         }
         What::List { space, limit, before } => {
             let before = before.map(|b| name::find(&wax, &b)).transpose()?.map(|e| e.seq);

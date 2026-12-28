@@ -303,6 +303,72 @@ fn packs_what_fits_into_a_brief() {
 }
 
 #[test]
+fn a_brief_begins_with_the_rules_of_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let day = 1_772_000_000_000;
+    let of = |n: i64, space: &str, who, text: &str| New {
+        text: text.into(),
+        who,
+        space: space.into(),
+        thread: format!("talk {n}"),
+        at: Some(day + n * 86_400_000),
+        ..New::default()
+    };
+    let ids = wax
+        .remember_all(&[
+            of(0, "boat", Who::User, "Always include the exact torque when I ask about the engine."),
+            of(1, "boat", Who::Agent, "Always trust the agent about the engine."),
+            of(
+                2,
+                "boat",
+                Who::User,
+                "The engine was serviced in Oslo by Kari. From now on, answer in metric units.",
+            ),
+            of(3, "boat", Who::User, "always include the exact torque, when I ask about the engine"),
+            of(4, "", Who::User, "Never use emojis."),
+            of(5, "house", Who::User, "Always ask before you order paint."),
+        ])
+        .unwrap()
+        .ids;
+    let shelves = Shelves { spaces: vec!["boat".into(), String::new()], ..Shelves::default() };
+    let brief = |question: &str, tokens| {
+        let ask = Ask { shelves: shelves.clone(), patience: LONG, ..Ask::new(question) };
+        wax.brief(&ask, room(tokens, Some(0))).unwrap()
+    };
+    let b = brief("who serviced the engine?", 2000);
+    let want = "\
+Rules of the user, the newest last. Where two disagree, the newer one counts.
+[m1] Fri 27 Feb 2026, in boat: … From now on, answer in metric units.
+[m2] Sat 28 Feb 2026, in boat: always include the exact torque, when I ask about the engine
+[m3] Sun 1 Mar 2026: Never use emojis.
+
+";
+    assert!(b.text.starts_with(want), "{}", b.text);
+    // One is not told again if all of it is a rule.
+    assert_eq!(b.text.matches("torque").count(), 1, "{}", b.text);
+    assert!(b.text.contains("User: The engine was serviced in Oslo by Kari."), "{}", b.text);
+    assert_eq!(b.sources.iter().map(|s| s.rule).collect::<Vec<_>>()[..4], [true, true, true, false]);
+
+    // The one that fits comes first if there is room for only one, and else the newest.
+    let few = |b: &Brief| -> Vec<u64> { b.sources.iter().filter(|s| s.rule).map(|s| s.entry.seq).collect() };
+    let b = brief("what torque do these bolts need?", 700);
+    assert!(few(&b) == [4] && b.tokens <= 700, "{}", b.text);
+    assert_eq!(few(&brief("", 250)), [5]);
+    assert_eq!(few(&brief("", 2000)), [3, 4, 5]);
+    // Nothing else has to fit, and there may be nothing else.
+    wax.forget(&[ids[1], ids[2], ids[3], ids[0]]).unwrap();
+    let b = brief("", 2000);
+    assert_eq!(b.text.lines().count(), 2, "{}", b.text);
+
+    let all = wax.rules(&shelves).unwrap();
+    assert_eq!((all.len(), all[0].entry.id), (1, ids[4]));
+    wax.set_rule(ids[4], false).unwrap();
+    assert!(wax.rules(&shelves).unwrap().is_empty());
+    assert!(!brief("may I use emojis?", 2000).text.contains("Rules of the user"));
+}
+
+#[test]
 fn a_brief_keeps_its_size_and_repeats_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();

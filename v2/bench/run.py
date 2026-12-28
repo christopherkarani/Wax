@@ -123,18 +123,26 @@ def speed(questions, tokens, program, store):
 
 
 def evidence(questions, found):
-    """How much of the evidence is in the briefs, over the questions for which it is known."""
-    some, all = [], []
+    """How much of the evidence is in the briefs, over the questions for which it is known: how many of its
+    messages, how often every one of them, and how much of their text."""
+
+    def told(source):
+        long = len(source["entry"]["text"].encode())
+        return sum(end - start for start, end in source["parts"]) / long
+
+    some, all, text = [], [], []
     for q, brief in zip(questions, found):
         if q.evidence:
-            there = {s["entry"]["key"] for s in brief["sources"]}
+            there = {s["entry"]["key"]: told(s) for s in brief["sources"]}
             share = mean([key in there for key in q.evidence])
             some.append(share)
             all.append(float(share == 1))
+            text.append(mean([there.get(key, 0) for key in q.evidence]))
     return {
         "questions": len(some),
         "evidence": mean(some),
         "all_evidence": mean(all),
+        "evidence_text": mean(text),
         "tokens": mean([b["tokens"] for b in found]),
     }
 
@@ -249,13 +257,12 @@ def main():
         store = args.work / f"{name}.wax"
         size = fill(benchmark, questions, args.wax, store)
         print(f"  {size['memories']:,} messages, {size['bytes'] / 1e6:,.0f} MB")
-        print("  tokens  evidence found  all of it  p50 ms  p95 ms" + "  answers" * bool(args.answers))
+        print("  tokens  evidence found  all of it  its text  p50 ms  p95 ms" + "  answers" * bool(args.answers))
         for tokens in args.tokens:
             found = briefs(questions, tokens, args.wax, store)
             r = evidence(questions, found) | speed(questions, tokens, args.wax, store)
-            line = (
-                f"  {tokens:6}  {r['evidence']:14.1%}  {r['all_evidence']:9.1%}  {r['ms_p50']:6.0f}  {r['ms_p95']:6.0f}"
-            )
+            line = f"  {tokens:6}  {r['evidence']:14.1%}  {r['all_evidence']:9.1%}  {r['evidence_text']:8.1%}"
+            line += f"  {r['ms_p50']:6.0f}  {r['ms_p95']:6.0f}"
             if args.answers:
                 folder = args.work / f"{name}-{tokens}-{args.answers}"
                 r |= answers(benchmark, questions, found, args.answers, args.workers, folder)

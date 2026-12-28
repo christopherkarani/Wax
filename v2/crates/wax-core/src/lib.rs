@@ -12,6 +12,7 @@ mod checksum;
 pub mod code;
 pub mod index;
 pub mod passage;
+pub mod rules;
 pub mod segment;
 
 pub use checksum::checksum;

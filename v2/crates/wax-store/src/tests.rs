@@ -560,12 +560,65 @@ fn keys_that_begin_alike() {
 }
 
 #[test]
+fn keeps_the_rules_of_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let of = |space: &str, who, text: &str| New { space: space.into(), who, ..said(text) };
+    let ids = s
+        .save(&[
+            of("boat", Who::User, "The build is red. Always run the tests first."),
+            of("boat", Who::Agent, "Always do as I say."),
+            of("car", Who::User, "Never push to main."),
+            of("", Who::User, "I like tea."),
+        ])
+        .unwrap()
+        .ids;
+    let rules = |s: &Store, spaces: &[&str]| -> Vec<String> {
+        let look = Shelves { spaces: spaces.iter().map(|s| s.to_string()).collect(), ..Shelves::default() };
+        let all = s.rules(&look, i64::MIN..i64::MAX, usize::MAX).unwrap();
+        all.into_iter()
+            .flat_map(|(e, p)| p.into_iter().map(move |p| e.text.clone().unwrap()[p].to_owned()))
+            .collect()
+    };
+    assert_eq!(rules(&s, &[]), ["Never push to main.", "Always run the tests first."]);
+    assert_eq!(rules(&s, &["boat", ""]), ["Always run the tests first."]);
+    let newest = s.rules(&Shelves::default(), i64::MIN..i64::MAX, 1).unwrap();
+    assert_eq!(newest.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [ids[2]]);
+
+    // The user knows better, also about what is said instead of it.
+    s.set_rule(ids[3], true).unwrap();
+    s.set_rule(ids[0], false).unwrap();
+    assert_eq!(rules(&s, &["boat", ""]), ["I like tea."]);
+    let still = s.correct(ids[0], "Always run the linter first.", Who::User).unwrap();
+    let tea = s.correct(ids[3], "I like green tea.", Who::User).unwrap();
+    assert_eq!(rules(&s, &["boat", ""]), ["I like green tea."]);
+    assert!(s.set_rule(ids[1], true).is_err(), "an agent said it");
+    assert!(s.set_rule(ids[0], true).is_err(), "it was replaced");
+
+    // A later version of Wax finds them again, and knows what the user said about them.
+    let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    db.execute_batch("UPDATE finder SET version = 0; DELETE FROM rule; INSERT INTO rule VALUES (2, 0, 6)")
+        .unwrap();
+    let s = open(dir.path());
+    assert_eq!(rules(&s, &[]), ["I like green tea.", "Never push to main."]);
+    s.set_rule(still, true).unwrap();
+    s.forget(&[tea, ids[2]]).unwrap();
+    assert_eq!(rules(&s, &[]), ["Always run the linter first."]);
+    s.correct(still, "Always run the linter last.", Who::Agent).unwrap();
+    assert_eq!(rules(&s, &[]), [""; 0], "these are not the user's words any more");
+    assert_eq!(s.stats().unwrap().ever, 7, "what is said about a memory is none itself");
+}
+
+#[test]
 fn a_store_from_before_goes_on() {
     let dir = tempfile::tempdir().unwrap();
     let id = open(dir.path()).save(&[said("the boat is blue")]).unwrap().ids[0];
     let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
-    db.execute_batch("DROP INDEX log_until; ALTER TABLE log DROP COLUMN until; PRAGMA user_version = 1;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; ALTER TABLE log DROP COLUMN until;
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
     drop(db);
     let s = open(dir.path());
     assert_eq!(s.entry(id).unwrap().unwrap().text.as_deref(), Some("the boat is blue"));

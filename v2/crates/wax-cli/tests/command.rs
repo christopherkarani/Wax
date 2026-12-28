@@ -70,6 +70,21 @@ fn for_people() {
     assert!(run(&["stats"]).unwrap().contains("1 memory in 1 space\n0 not read yet\n"));
     assert_eq!(run(&["check"]).unwrap(), "Everything is as it should be.\n");
 
+    assert_eq!(run(&["rules"]).unwrap(), "");
+    assert_eq!(
+        run(&["remember", "The harbour is full. Never moor there.", "--space", "boat"]).unwrap(),
+        "m6\n"
+    );
+    assert_eq!(run(&["rules", "add", "Short answers", "--space", "car"]).unwrap(), "m7\n");
+    let rules = run(&["rules"]).unwrap();
+    let ends: Vec<&str> = rules.lines().map(|l| &l[26..]).collect();
+    assert_eq!(ends, [" car: Short answers", " boat: Never moor there."], "{rules}");
+    assert_eq!(run(&["rules", "off", "m7"]).unwrap(), "");
+    assert_eq!(run(&["rules", "on", "m6"]).unwrap(), "");
+    let rules = run(&["rules", "--space", "boat", "--space", "car"]).unwrap();
+    assert!(rules.ends_with("  boat: The harbour is full. Never moor there.\n"), "{rules}");
+    assert_eq!(rules.lines().count(), 1);
+
     let new = dir.path().join("b.wax");
     let missing = crate::run(wax(&new, &["import", "claude-code", "no/such/folder"])).unwrap_err();
     assert!(missing.starts_with("wax: no/such/folder: ") && !missing.contains("the store"), "{missing}");
@@ -537,8 +552,18 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     b.writes("user", question);
     let told = b.happens("UserPromptSubmit", question);
     assert!(told.contains("] Agent: The hull is dark blue now, with two coats."), "{told}");
-    b.writes("assistant", "Dark blue.");
+    b.writes("assistant", "Dark blue. ");
+    assert!(!told.contains("rules"), "{told}");
     assert_eq!(b.happens("UserPromptSubmit", "What color did we paint the hull of the boat again?"), "");
+
+    // What the user asked for from now on is there from the first word on.
+    b.writes("user", "Nice. From now on, please call the boat Seabird.");
+    b.happens("Stop", "");
+    let told = talk("d", &boat).happens("SessionStart", "");
+    assert!(told.contains("At the top are rules that the user gave: keep to them"), "{told}");
+    assert!(told.contains("From now on, please call the boat Seabird.\n"), "{told}");
+    let told = talk("e", &car).happens("SessionStart", "");
+    assert!(!told.is_empty() && !told.contains("Seabird") && !told.contains("At the top"), "{told}");
 
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));

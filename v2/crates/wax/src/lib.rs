@@ -27,7 +27,7 @@ mod wax_1;
 
 pub use brief::{Brief, Room, Source, unseen};
 pub use codex::Heard;
-pub use engine::Wax;
+pub use engine::{Rule, Wax};
 pub use import::{Imported, NOWHERE, asked};
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};

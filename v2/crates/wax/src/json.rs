@@ -7,7 +7,8 @@
 //! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
 
 use crate::{
-    Ask, Entry, Error, Hit, Id, Imported, New, Page, Room, Shelves, Source, Took, Wax, Who, wax_1_stores,
+    Ask, Entry, Error, Hit, Id, Imported, New, Page, Room, Rule, Shelves, Source, Took, Wax, Who,
+    wax_1_stores,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
@@ -119,6 +120,17 @@ enum Request {
         lasting: bool,
         /// In milliseconds.
         patience: Option<u64>,
+    },
+    /// Replies with the `rules` that the user gave, the newest first: the `entry` and which `parts`
+    /// of its text are one.
+    Rules {
+        #[serde(default)]
+        spaces: Vec<String>,
+    },
+    /// Whether something the user said is a `rule`.
+    SetRule {
+        id: String,
+        rule: bool,
     },
     /// Replies with the `memory`, or null.
     Get {
@@ -258,7 +270,13 @@ impl Wax {
                 let b = self.brief(&ask, Room { tokens, ahead, lasting })?;
                 let source = |s: &Source| {
                     let parts: Vec<_> = s.parts.iter().map(range).collect();
-                    json!({"number": s.number, "entry": entry(&s.entry), "score": s.score, "parts": parts})
+                    json!({
+                        "number": s.number,
+                        "entry": entry(&s.entry),
+                        "score": s.score,
+                        "parts": parts,
+                        "rule": s.rule,
+                    })
                 };
                 json!({
                     "text": b.text,
@@ -268,6 +286,15 @@ impl Wax {
                     "passages": b.passages,
                     "took": times(&b.took),
                 })
+            }
+            Request::Rules { spaces } => {
+                let rule = |r: &Rule| json!({"entry": entry(&r.entry), "parts": r.parts.iter().map(range).collect::<Vec<_>>()});
+                let all = self.rules(&Shelves { spaces, ..Shelves::default() })?;
+                json!({"rules": all.iter().map(rule).collect::<Vec<_>>()})
+            }
+            Request::SetRule { id, rule } => {
+                self.set_rule(id.parse()?, rule)?;
+                json!({})
             }
             Request::Get { id } => json!({"memory": self.get(id.parse()?)?.as_ref().map(entry)}),
             Request::History { id } => json!({"memories": entries(&self.history(id.parse()?)?)}),

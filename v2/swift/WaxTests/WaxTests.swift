@@ -31,9 +31,9 @@ private func temporary() -> URL {
     #expect(abs(hit.why.map(\.share).reduce(0, +) - 1) < 0.001)
 
     let brief = try await wax.brief(question, tokens: 500, minutesAheadOfUTC: 120)
-    let source = try #require(brief.sources.first { $0.id == ids[0] })
+    let source = try #require(brief.sources.first { $0.memory.id == ids[0] })
     #expect(brief.isComplete && (1...500).contains(brief.tokens) && source.parts.map { source.memory.text![$0] } == [hit.text])
-    let number = brief.sources.firstIndex { $0.id == ids[0] }! + 1
+    let number = brief.sources.firstIndex { $0.memory.id == ids[0] }! + 1
     #expect(brief.text.hasPrefix("Sun 15 Jun 2025"))
     #expect(brief.text.contains("[m\(number)] User: Das Café heißt »Mokka« ☕️, and it opens at eight.\n"))
 
@@ -54,6 +54,26 @@ private func temporary() -> URL {
     let stats = try await wax.stats()
     #expect(stats.current == 1 && stats.unread == 0 && stats.trouble == nil)
     #expect(try await wax.spaces().map(\.name).contains(""))
+}
+
+@Test func knowsTheRulesOfTheUser() async throws {
+    let folder = temporary()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let wax = try await WaxStore.open(at: folder)
+    let ids = try await wax.remember([
+        NewMemory("Der Bäcker öffnet um 7. Always answer in German, please.", in: "berlin"),
+        NewMemory("Always answer in English.", from: .agent, in: "berlin"),
+        NewMemory("I like tea.", in: "home"),
+    ])
+    let rule = try #require(try await wax.rules().first)
+    #expect(rule.id == ids[0] && rule.parts.map { rule.memory.text![$0] } == ["Always answer in German, please."])
+    let brief = try await wax.brief("When does the baker open?")
+    #expect(brief.sources.map(\.isRule) == [true, false, false, false] && brief.sources[1].memory.id == ids[0])
+    try await wax.setRule(true, for: ids[2])
+    #expect(try await wax.rules(in: "home").map(\.id) == [ids[2]])
+    try await wax.setRule(false, for: ids[0])
+    #expect(try await wax.rules().map(\.id) == [ids[2]])
+    await #expect { try await wax.setRule(true, for: ids[1]) } throws: { ($0 as? WaxError)?.kind == .invalid }
 }
 
 @Test func saysWhatIsWrong() async throws {

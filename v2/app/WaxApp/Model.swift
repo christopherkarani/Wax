@@ -87,6 +87,8 @@ final class Model {
         do {
             let done = try await work(wax)
             await look()
+            // Not every change shows in the numbers.
+            changes += 1
             return done
         } catch {
             problem = error.localizedDescription
@@ -99,6 +101,10 @@ final class Model {
         guard await attempt({ try await $0.correct(memory.id, to: text) }) != nil else { return false }
         ended.insert(memory.id)
         return true
+    }
+
+    func setRule(_ isRule: Bool, for memory: Memory) async {
+        await attempt { try await $0.setRule(isRule, for: memory.id) }
     }
 
     func forget(_ memory: Memory) async {

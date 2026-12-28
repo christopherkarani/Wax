@@ -146,7 +146,7 @@ struct AskView: View {
     private func list(_ places: [Int], of brief: Brief) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             // What was forgotten since goes away, and the others keep their numbers.
-            ForEach(places.filter { !model.ended.contains(brief.sources[$0].id) }, id: \.self) { i in
+            ForEach(places.filter { !model.ended.contains(brief.sources[$0].memory.id) }, id: \.self) { i in
                 let source = brief.sources[i]
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)

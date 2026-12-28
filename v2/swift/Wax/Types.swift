@@ -226,9 +226,30 @@ public struct Hit: Decodable, Identifiable, Sendable {
     }
 }
 
+/// Something that the user asked for from now on.
+public struct Rule: Decodable, Identifiable, Sendable {
+    public let memory: Memory
+    /// The parts of its text that say so.
+    public let parts: [Range<String.Index>]
+
+    public var id: UUID { memory.id }
+
+    enum CodingKeys: CodingKey {
+        case entry, parts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        memory = try c.decode(Memory.self, forKey: .entry)
+        let text = memory.text ?? ""
+        parts = try c.decode([[Int]].self, forKey: .parts).map(text.range)
+    }
+}
+
 /// What a language model should read before it answers a question.
 public struct Brief: Decodable, Sendable {
-    /// What was said, the oldest first, under the date it was said on. In front of each source is its
+    /// What was said, the oldest first, under the date it was said on. Above it is what the user
+    /// asked for from now on, if there is any that may matter. In front of each source is its
     /// number, such as `[m3]`, so that an answer can point to it.
     ///
     /// Nothing in a memory can pass for another source or for someone else. It can still say what is
@@ -249,23 +270,26 @@ public struct Brief: Decodable, Sendable {
         case isComplete = "complete"
     }
 
-    public struct Source: Decodable, Identifiable, Sendable {
+    public struct Source: Decodable, Sendable {
         public let memory: Memory
         /// 1 would be every word of the question found with exactly its meaning.
         public let score: Double
         /// The parts of its text that are in the brief. All of it, unless it is long.
         public let parts: [Range<String.Index>]
+        /// Whether it is there because the user asked for it from now on. The rest of the same memory
+        /// may be another source.
+        public let isRule: Bool
 
-        public var id: UUID { memory.id }
-
-        enum CodingKeys: CodingKey {
+        enum CodingKeys: String, CodingKey {
             case entry, score, parts
+            case isRule = "rule"
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             memory = try c.decode(Memory.self, forKey: .entry)
             score = try c.decode(Double.self, forKey: .score)
+            isRule = try c.decode(Bool.self, forKey: .isRule)
             let text = memory.text ?? ""
             parts = try c.decode([[Int]].self, forKey: .parts).map(text.range)
         }
