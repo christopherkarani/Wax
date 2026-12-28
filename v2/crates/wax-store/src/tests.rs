@@ -475,6 +475,10 @@ fn the_latest_conversations() {
     assert!(s.last_saved("a").unwrap().is_some() && s.last_saved("A").unwrap().is_none());
     // Only a text by that name counts, and not one that is deeper inside.
     let folder = || s.latest_meta("wax", "folder").unwrap();
+    // Everybody has to be able to read them, and not only SQLite.
+    for odd in ["{", r#"{"x":1e999}"#, r#"{"x":"\ud800"}"#] {
+        assert!(s.save(&[New { meta: Some(odd.into()), ..said("hello") }]).is_err(), "{odd}");
+    }
     assert_eq!(folder(), None);
     for (key, meta) in [
         ("a4", r#"{"folder": "/wax"}"#),

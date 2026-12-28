@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use tempfile::TempDir;
 use wax_seal::Seal;
@@ -181,6 +182,17 @@ fn strangers(phones: &[Phone], on: usize) -> Vec<Id> {
     all.iter().map(|d| d.id).filter(|id| !own.contains(id)).collect()
 }
 
+/// Takes those off the list, as a user would.
+fn take_strangers_off(phones: &mut [Phone], rng: &mut Rng) {
+    while let Some(on) = (0..phones.len()).find(|i| !strangers(phones, *i).is_empty()) {
+        for old in strangers(phones, on) {
+            phones[on].store().remove_device(old).unwrap();
+        }
+        upload(phones, on);
+        settle_all(phones, rng);
+    }
+}
+
 fn same_everywhere(phones: &[Phone], code: &Code) {
     let first = phones[0].state();
     for p in &phones[1..] {
@@ -334,14 +346,7 @@ fn simulate(seed: u64, mishaps: bool) {
             }
         }
         settle_all(&mut phones, &mut rng);
-        // Somebody takes the devices off the list that are not there any more.
-        while let Some(on) = (0..phones.len()).find(|i| !strangers(&phones, *i).is_empty()) {
-            for old in strangers(&phones, on) {
-                phones[on].store().remove_device(old).unwrap();
-            }
-            upload(&mut phones, on);
-            settle_all(&mut phones, &mut rng);
-        }
+        take_strangers_off(&mut phones, &mut rng);
         same_everywhere(&phones, &code);
         let state = phones[0].state();
         if mishaps {
@@ -439,6 +444,7 @@ fn a_store_that_is_set_back_loses_nothing() {
     phones[0].store().forget(&[ids[1]]).unwrap();
     upload(&mut phones, 0);
     settle_all(&mut phones, &mut rng);
+    take_strangers_off(&mut phones, &mut rng);
     same_everywhere(&phones, &code);
     let mut all = texts(&phones[1]);
     all.sort_unstable();
@@ -635,6 +641,11 @@ fn a_number_that_was_given_twice_hides_nothing() {
     upload(&mut phones, 0);
     upload(&mut phones, 1);
     settle_all(&mut phones, &mut rng);
+    // For all that is known, there may be a clone that still has the secret.
+    let old = strangers(&phones, 1);
+    let devices = phones[1].store().devices().unwrap();
+    assert!(devices.iter().any(|d| old.contains(&d.id) && d.to_forget > 0), "{devices:?}");
+    take_strangers_off(&mut phones, &mut rng);
     same_everywhere(&phones, &code);
     for p in &phones {
         let mut all = texts(p);
@@ -699,27 +710,92 @@ fn nobody_waits_for_the_service() {
 
 #[test]
 fn a_file_that_is_damaged_later_is_written_again() {
-    let mut rng = Rng(7);
-    let (mut phones, code) = shared(3);
-    save(&phones[0], "the boat is blue");
-    phones[0].sync();
-    let name = parts(&phones[0]).pop().unwrap();
-    fs::copy(phones[0].cloud().join(&name), phones[1].cloud().join(&name)).unwrap();
-    phones[1].sync();
-    let at = phones[1].cloud().join(&name);
-    fs::write(&at, "").unwrap();
-    // Not at once, as the service may be at it.
-    let done = phones[1].sync();
-    assert_eq!((done.unreadable, parts(&phones[1])), (1, vec![name.clone()]));
-    let before = std::time::SystemTime::now() - Duration::from_secs(90_000);
-    fs::File::options().write(true).open(&at).unwrap().set_modified(before).unwrap();
-    assert_eq!(phones[1].sync().unreadable, 0);
-    assert!(!parts(&phones[1]).contains(&name));
-    fs::remove_file(phones[0].cloud().join(&name)).unwrap();
-    upload(&mut phones, 1);
-    settle_all(&mut phones, &mut rng);
-    same_everywhere(&phones, &code);
-    assert_eq!(texts(&phones[2]), ["the boat is blue"]);
+    let (phones, code) = shared(3);
+    let (a, b, c) = (&phones[0], &phones[1], &phones[2]);
+    let id = save(a, "the boat is blue");
+    a.sync();
+    let name = parts(a).pop().unwrap();
+    let at = b.cloud().join(&name);
+    let sealed = fs::read(a.cloud().join(&name)).unwrap();
+    fs::write(&at, &sealed).unwrap();
+    b.sync();
+    let write = |what: &[u8], when: SystemTime| {
+        fs::write(&at, what).unwrap();
+        fs::File::options().write(true).open(&at).unwrap().set_modified(when).unwrap();
+    };
+    let day = Duration::from_secs(90_000);
+    let (now, readable) = (SystemTime::now(), |p: &Phone| {
+        let lines = lines_in(&p.cloud(), &code);
+        lines.iter().any(|(n, l)| *n == name && l.id == id && l.has_text())
+    });
+    // Also if it is as long as before, or if its date makes no sense.
+    for (what, when) in [(vec![], now - day), (vec![0; sealed.len()], now - day), (vec![7; 99], now + day)] {
+        write(&what, now);
+        // Not at once, as the service may be at it.
+        assert_eq!((b.sync().unreadable, fs::read(&at).unwrap()), (1, what.clone()));
+        write(&what, when);
+        let done = b.sync();
+        assert!(done.unreadable == 0 && done.damaged.is_empty() && readable(b), "{done:?}");
+    }
+    // So another device can still get what was in it.
+    fs::copy(&at, c.cloud().join(&name)).unwrap();
+    assert_eq!((c.sync().new, texts(c)), (1, vec!["the boat is blue".to_owned()]));
+
+    // One that nobody here has ever read is for the user to delete, and keeps nobody busy.
+    let odd = c.cloud().join(format!("log/{}.wax", "0".repeat(32)));
+    fs::write(&odd, "x").unwrap();
+    fs::File::options().write(true).open(&odd).unwrap().set_modified(now - day).unwrap();
+    let done = c.sync();
+    assert_eq!((done.unreadable, &done.damaged), (0, &vec![odd]));
+    assert!(!c.store().has_news().unwrap());
+    c.store().forget(&[id]).unwrap();
+    assert!(!c.sync().clean);
+}
+
+#[test]
+fn files_that_cannot_be_read_do_not_keep_others_from_being_packed() {
+    let (phones, _) = shared(1);
+    let p = &phones[0];
+    save(p, "the first");
+    p.sync();
+    let at = p.cloud().join(parts(p).pop().unwrap());
+    let long = fs::read(&at).unwrap().len();
+    fs::write(&at, vec![0; long]).unwrap();
+    for i in 0..40 {
+        save(p, &format!("memory {i}"));
+        p.sync();
+    }
+    assert!(parts(p).len() <= 16, "{}", parts(p).len());
+}
+
+/// After it has joined the same folder again, a store does not know what is in its files.
+#[cfg(unix)]
+#[test]
+fn does_not_send_again_what_is_on_its_way() {
+    use std::os::unix::fs::PermissionsExt;
+    let (phones, code) = shared(1);
+    let p = &phones[0];
+    for i in 0..5 {
+        save(p, &format!("memory {i}"));
+        p.sync();
+    }
+    p.store().stop_sharing().unwrap();
+    p.store().join(&p.cloud(), &code.to_string(), "phone").unwrap();
+    let mode = |m| {
+        for name in parts(p) {
+            fs::set_permissions(p.cloud().join(name), fs::Permissions::from_mode(m)).unwrap();
+        }
+    };
+    mode(0o1600);
+    let before = parts(p);
+    let done = p.sync();
+    assert_eq!((done.sent, done.unreadable), (0, 5));
+    std::thread::sleep(Duration::from_millis(2));
+    save(p, "something new");
+    assert_eq!(p.sync().sent, 1);
+    mode(0o600);
+    let done = p.sync();
+    assert_eq!((done.sent, done.unreadable, parts(p).len()), (0, 0, before.len() + 1));
 }
 
 #[test]
@@ -791,6 +867,8 @@ fn does_not_wait_for_other_programs_to_let_go() {
     let (phones, _) = shared(2);
     let (a, b) = (&phones[0], &phones[1]);
     let id = save(a, "the secret is 1234");
+    let over = New { until: Some(log::now() + 300), ..said("the parcel comes at noon") };
+    a.store().save(&[over]).unwrap();
     a.sync();
     let bring = || {
         for name in files(&a.cloud()).keys() {
@@ -806,8 +884,10 @@ fn does_not_wait_for_other_programs_to_let_go() {
     // Another program does upkeep, so the old text may still be in a file of this store.
     let lock = segments::lock(&b.dir.path().join("store/lock")).unwrap();
     lock.lock().unwrap();
+    // Something is over in the meantime, too.
+    std::thread::sleep(Duration::from_millis(320));
     let start = Instant::now();
-    assert_eq!(b.sync().erased, 1);
+    assert_eq!((b.sync().erased, texts(b).len()), (1, 0));
     assert!(start.elapsed() < Duration::from_secs(2));
     let held = |p: &Phone| {
         fs::read(p.cloud().join(format!(

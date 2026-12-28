@@ -49,7 +49,8 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
             list(wax, &wax.devices()?, out)
         }
         Some(Share::Remove { device }) => {
-            let all: Vec<Device> = wax.devices()?.into_iter().filter(|d| d.name == device).collect();
+            let all: Vec<Device> =
+                wax.devices()?.into_iter().filter(|d| !d.here && d.name == device).collect();
             match &*all {
                 [] => Err(format!("there is no device called {device}").into()),
                 [one] => Ok(wax.remove_device(one.id)?),
@@ -102,6 +103,7 @@ fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
         }
     };
     let Synced { new, sent, erased, waiting, unreadable, .. } = done;
+    let damaged = &done.damaged;
     writeln!(out, "Sent {}, and got {new}.", count(sent, "memory", "memories"))?;
     if erased > 0 {
         let some = count(erased, "memory", "memories");
@@ -110,6 +112,9 @@ fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
     if waiting + unreadable > 0 {
         let some = count(waiting + unreadable, "file", "files");
         writeln!(out, "{some} in the folder cannot be read yet. They may still be on their way.")?;
+    }
+    for f in damaged {
+        writeln!(out, "{} must be damaged. You can delete it.", f.display())?;
     }
     list(wax, &done.devices, out)
 }
@@ -126,7 +131,7 @@ pub fn after_forgetting(wax: &Wax, out: &mut impl Write) -> Outcome {
         )?);
     };
     if !done.clean {
-        let still = if done.unreadable + done.waiting == 0 {
+        let still = if done.unreadable + done.waiting + done.damaged.len() == 0 {
             "It is still in the shared folder."
         } else {
             "It may still be in the shared folder, where some files cannot be read yet."
@@ -134,17 +139,24 @@ pub fn after_forgetting(wax: &Wax, out: &mut impl Write) -> Outcome {
         writeln!(out, "{still} Wax tries again later.")?;
     }
     let left: Vec<String> =
-        done.devices.iter().filter(|d| d.to_forget > 0).map(|d| line(&d.name, 40)).collect();
+        done.devices.iter().filter(|d| d.to_forget > 0).map(|d| called(d, &done.devices)).collect();
     if !left.is_empty() {
         writeln!(out, "Not yet erased on {}. That happens when Wax next runs there.", left.join(", "))?;
     }
     Ok(())
 }
 
+/// The name of a device, unless this one has it too. Then the other may be from before a backup was
+/// restored, or it is a clone.
+fn called(d: &Device, all: &[Device]) -> String {
+    let same = !d.here && all.iter().any(|h| h.here && h.name == d.name);
+    line(&d.name, 40) + if same { " (another copy)" } else { "" }
+}
+
 fn list(wax: &Wax, devices: &[Device], out: &mut impl Write) -> Outcome {
     let moments = wax.moments(&devices.iter().map(|d| d.at).collect::<Vec<_>>())?;
     for (d, at) in devices.iter().zip(moments) {
-        let name = line(&d.name, 40);
+        let name = called(d, devices);
         if d.here {
             writeln!(out, "{name}: this device")?;
             continue;

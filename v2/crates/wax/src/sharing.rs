@@ -16,6 +16,35 @@ pub(crate) const OFTEN: Duration = Duration::from_secs(60);
 /// and somebody waits for them.
 pub(crate) const FIRST: Duration = Duration::from_secs(3);
 
+/// If the service has brought nothing for so long, it is stuck.
+const STUCK: Duration = Duration::from_secs(20);
+
+/// Waits for files that the service was asked for, for as long as that leads to something.
+struct Patience {
+    end: Instant,
+    brought: u64,
+    stuck: Instant,
+}
+impl Patience {
+    fn new(end: Instant) -> Self {
+        Self { end, brought: 0, stuck: Instant::now() + STUCK }
+    }
+    /// Waits for a moment. Returns false if there is nothing to wait for.
+    fn is_worth_it(&mut self, wax: &Wax) -> Result<bool> {
+        let store = wax.shared.store()?;
+        let (now, brought) = (Instant::now(), store.brought());
+        if brought != self.brought {
+            (self.brought, self.stuck) = (brought, now + STUCK);
+        }
+        if !store.is_waiting() || now >= self.end.min(self.stuck) || wax.shared.is_paused() {
+            return Ok(false);
+        }
+        drop(store);
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(true)
+    }
+}
+
 impl Wax {
     /// Shares the store through a folder that is empty or not there yet. Every other device needs the
     /// folder and the code that this gives back to [join](Self::join).
@@ -30,7 +59,13 @@ impl Wax {
 
     /// Makes this store and one that is shared through a folder already the same. Both keep all they have.
     pub fn join(&self, folder: &Path, code: &str, name: &str) -> Result<Sharing> {
-        let sharing = self.shared.store()?.join(folder, code, name)?;
+        let mut patience = Patience::new(Instant::now() + STUCK);
+        let sharing = loop {
+            match self.shared.store()?.join(folder, code, name) {
+                Err(Error::Folder(..)) if patience.is_worth_it(self)? => {}
+                done => break done?,
+            }
+        };
         self.shared.share_now();
         Ok(sharing)
     }
@@ -62,6 +97,7 @@ impl Wax {
         let end = Instant::now() + most;
         let nap = || std::thread::sleep(Duration::from_millis(50));
         let mut before: Option<Synced> = None;
+        let mut patience = Patience::new(end);
         loop {
             // Another program may be at it. It may not have seen what was saved last.
             let mut done = match self.shared.sync(Some(end)) {
@@ -70,6 +106,7 @@ impl Wax {
                     continue;
                 }
                 Err(Error::Paused) if Instant::now() >= end => return Ok(before),
+                Err(Error::Folder(..)) if !hurry && patience.is_worth_it(self)? => continue,
                 Ok(Some(done)) => done,
                 other => return other,
             };
@@ -82,11 +119,9 @@ impl Wax {
             if hurry || done.unreadable == 0 || stuck {
                 return Ok(Some(done));
             }
-            while self.shared.store()?.is_waiting() {
-                if Instant::now() >= end || self.shared.is_paused() {
-                    return Ok(Some(done));
-                }
-                nap();
+            while patience.is_worth_it(self)? {}
+            if self.shared.store()?.is_waiting() || Instant::now() >= end {
+                return Ok(Some(done));
             }
             before = Some(done);
         }

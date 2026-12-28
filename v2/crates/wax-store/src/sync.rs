@@ -29,13 +29,13 @@ use crate::{
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File, TryLockError},
     io::{ErrorKind, Write},
     ops::Bound,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Mutex, MutexGuard},
 };
 use wax_seal::{Broken, Code, Seal};
 
@@ -95,6 +95,8 @@ pub struct Synced {
     pub waiting: usize,
     /// Files that cannot be read. They may still be on their way.
     pub unreadable: usize,
+    /// Files that nobody could read for a long time. They must be damaged, and the user can delete them.
+    pub damaged: Vec<PathBuf>,
     /// Nothing that is forgotten here has its text in the folder any more. False as well if some files
     /// cannot be read, as nobody knows what they hold.
     pub clean: bool,
@@ -111,6 +113,9 @@ struct Whose {
 }
 
 /// What a file in `devices` says.
+///
+/// A store that was set back to a backup, or that is a clone, gets another name once it knows. The file under
+/// the old name stays, because there may still be a device behind it, until the user takes it off the list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct About {
     name: String,
@@ -333,23 +338,59 @@ fn is_away(m: &fs::Metadata) -> bool {
     }
 }
 
-static BRINGING: AtomicBool = AtomicBool::new(false);
+/// Files that the service was asked to bring.
+struct Coming {
+    next: VecDeque<PathBuf>,
+    /// Those that a thread waits for.
+    now: BTreeSet<PathBuf>,
+    /// How many have come, or cannot.
+    done: u64,
+}
+static COMING: Mutex<Coming> = Mutex::new(Coming { next: VecDeque::new(), now: BTreeSet::new(), done: 0 });
+/// So many at the same time, so that one that hangs does not keep the others from coming.
+const BRING: usize = 4;
 
-/// Reads files on a thread of its own, so that the service brings them.
+fn coming() -> MutexGuard<'static, Coming> {
+    COMING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads files on threads of their own, so that the service brings them.
 fn bring(files: Vec<PathBuf>) {
-    if files.is_empty() || BRINGING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let read = move || {
-        for f in files {
-            // If it cannot get at one now, another sync asks for it again.
-            let _ = File::open(f).and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()));
+    let mut c = coming();
+    for f in files {
+        if !c.now.contains(&f) && !c.next.contains(&f) {
+            c.next.push_back(f);
         }
-        BRINGING.store(false, Ordering::SeqCst);
-    };
-    if std::thread::Builder::new().name("wax bring".into()).spawn(read).is_err() {
-        BRINGING.store(false, Ordering::SeqCst);
     }
+    for _ in c.now.len()..BRING {
+        let Some(first) = c.next.pop_front() else { return };
+        c.now.insert(first.clone());
+        let this = first.clone();
+        let read = move || {
+            let mut next = Some(first);
+            while let Some(f) = next {
+                // If it cannot get at one now, another sync asks for it again.
+                let _ = File::open(&f).and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()));
+                let mut c = coming();
+                c.now.remove(&f);
+                c.done += 1;
+                next = c.next.pop_front();
+                c.now.extend(next.clone());
+            }
+        };
+        if std::thread::Builder::new().name("wax bring".into()).spawn(read).is_err() {
+            c.now.remove(&this);
+            return;
+        }
+    }
+}
+
+/// Whether nobody has written a file for so long that the service must be done with it. A date in the
+/// future says as little as one long ago.
+fn is_old(m: &fs::Metadata) -> bool {
+    let now = std::time::SystemTime::now();
+    m.modified()
+        .is_ok_and(|t| now.duration_since(t).unwrap_or_else(|e| e.duration()).as_millis() > LATE as u128)
 }
 
 fn part_name(file: Id) -> String {
@@ -547,6 +588,9 @@ impl Store {
     /// says so, and after that another sync finds more.
     pub fn sync(&self, go: &dyn Fn() -> bool) -> Result<Option<Synced>> {
         self.same_file()?;
+        if log::is_newer(&self.reader().db)? {
+            return Err(Error::Newer);
+        }
         let syncing = Syncing(lock(&self.folder.join("lock-sync"))?);
         match syncing.0.try_lock() {
             Err(TryLockError::WouldBlock) => return Ok(None),
@@ -556,7 +600,8 @@ impl Store {
         let folder = Folder::open(&s.folder, id, &s.code)?;
         // Nothing that is over goes out.
         while self.expire()? {}
-        let mut sync = Sync { store: self, folder, id, go, done: Synced::default(), last: None };
+        let mut sync =
+            Sync { store: self, folder, id, go, done: Synced::default(), last: None, unread: None };
         let devices = sync.folder.devices()?;
         sync.fetch()?;
         let before = self.last()?;
@@ -566,8 +611,13 @@ impl Store {
         sync.pack()?;
         let told = sync.say_what_is_here(&s.name, &devices)?;
         sync.done.devices = self.compare(sync.folder.devices()?)?;
-        let seen = (told && sync.done.unreadable == 0 && sync.done.waiting == 0 && sync.done.clean)
-            .then_some((before, sync.folder.list("log")?, log::now()));
+        // Files that are damaged for good do not change that. Another look now and then is enough.
+        let clean = sync.done.clean || !sync.done.damaged.is_empty();
+        let seen = (told && sync.done.unreadable == 0 && sync.done.waiting == 0 && clean).then_some((
+            before,
+            sync.folder.list("log")?,
+            log::now(),
+        ));
         if seen.is_none() {
             sync.folder.bring()?;
         }
@@ -577,7 +627,12 @@ impl Store {
 
     /// Whether the service is bringing files that a [`sync`](Self::sync) asked for.
     pub fn is_waiting(&self) -> bool {
-        BRINGING.load(Ordering::SeqCst)
+        let c = coming();
+        !c.next.is_empty() || !c.now.is_empty()
+    }
+    /// How many it has brought so far, or could not.
+    pub fn brought(&self) -> u64 {
+        coming().done
     }
 
     /// Whether [`sync`](Self::sync) may find something to do that it did not find the last time.
@@ -612,6 +667,8 @@ struct Sync<'a> {
     done: Synced,
     /// The greatest name of a file that is known here.
     last: Option<Id>,
+    /// And of one that may be read later.
+    unread: Option<Id>,
 }
 
 impl Sync<'_> {
@@ -638,8 +695,10 @@ impl Sync<'_> {
         if !gone.is_empty() {
             self.store.change(|t| gone.iter().try_for_each(|f| leave(t, *f)))?;
         }
-        for (file, size) in known.iter().filter(|(f, _)| there.contains(f)) {
-            self.look_after(*file, *size)?;
+        // Each time, one of them is read to see whether it is as it was. All of them would take too long.
+        let one = log::now() as usize % known.len().max(1);
+        for (i, (file, size)) in known.iter().enumerate().filter(|(_, (f, _))| there.contains(f)) {
+            self.look_after(*file, *size, i == one)?;
         }
         let mut left: Vec<Id> = there.into_iter().filter(|f| !known.contains_key(f)).collect();
         if left.is_empty() {
@@ -657,7 +716,13 @@ impl Sync<'_> {
                     Got::There(part) => part,
                     Got::Gone => continue,
                     Got::Unreadable => {
-                        self.done.unreadable += 1;
+                        let path = self.folder.at.join(part_name(file));
+                        if fs::metadata(&path).is_ok_and(|m| !is_away(&m) && is_old(&m)) {
+                            self.done.damaged.push(path);
+                        } else {
+                            self.done.unreadable += 1;
+                            self.unread = self.unread.max(Some(file));
+                        }
                         continue;
                     }
                 };
@@ -706,36 +771,51 @@ impl Sync<'_> {
     }
 
     /// Sees to it that a file that is known here can still be read by those who do not know it yet.
-    fn look_after(&mut self, file: Id, size: u64) -> Result<()> {
+    fn look_after(&mut self, file: Id, size: u64, read: bool) -> Result<()> {
         let Ok(m) = fs::metadata(self.folder.at.join(part_name(file))) else { return Ok(()) };
-        if m.len() == size || is_away(&m) {
+        if m.len() == size && !read || is_away(&m) {
             return Ok(());
         }
         self.go()?;
         match self.folder.part(file)? {
-            Got::There(_) => self.store.change(|t| {
-                t.execute("UPDATE shared_file SET size = ? WHERE file = ?", params![m.len(), file])?;
-                Ok(())
-            }),
-            Got::Gone => self.store.change(|t| leave(t, file)),
-            // The service may still be at it.
-            Got::Unreadable if m.modified()?.elapsed().is_ok_and(|t| t.as_millis() > LATE as u128) => {
-                let mut lines = Vec::new();
-                for r in self.files()?.remove(&file).unwrap_or_default().iter() {
-                    lines.extend(self.store.lines(r, usize::MAX)?.0);
-                }
-                self.put(lines)?;
-                self.delete(file).map(|_| ())
-            }
+            Got::There(_) if m.len() == size => {}
+            Got::There(_) => self.note_size(file, m.len())?,
+            Got::Gone => self.store.change(|t| leave(t, file))?,
             Got::Unreadable => {
-                self.done.unreadable += 1;
-                Ok(())
+                if !self.mend(file)? {
+                    self.done.unreadable += 1;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Writes a file again that is known here and cannot be read. Returns whether it did: not as long as the
+    /// service may be at it.
+    fn mend(&self, file: Id) -> Result<bool> {
+        let name = part_name(file);
+        if !fs::metadata(self.folder.at.join(&name)).is_ok_and(|m| !is_away(&m) && is_old(&m)) {
+            return Ok(false);
+        }
+        let mut part = Part { by: self.store.own_origins()?.first().copied(), lines: Vec::new() };
+        for r in self.files()?.remove(&file).unwrap_or_default().iter() {
+            part.lines.extend(self.store.lines(r, usize::MAX)?.0);
+        }
+        // Under its own name, so that the service cannot take the damaged one for something else.
+        let size = self.folder.write(&name, &serde_json::to_vec(&part).expect("it is plain text"))?;
+        self.note_size(file, size)?;
+        Ok(true)
+    }
+
+    fn note_size(&self, file: Id, size: u64) -> Result<()> {
+        self.store.change(|t| {
+            t.execute("UPDATE shared_file SET size = ? WHERE file = ?", params![size, file])?;
+            Ok(())
+        })
     }
 
     /// Writes lines to the folder that are not in it: those that were saved here, and those of devices
-    /// that are not on the list any more.
+    /// that are not on the list any more. Not those that may be in a file that is still on its way.
     fn publish(&mut self, devices: &BTreeMap<Id, About>) -> Result<()> {
         let own = self.store.own_origins()?;
         let others: BTreeSet<Id> =
@@ -749,7 +829,9 @@ impl Sync<'_> {
             while first <= end {
                 let (mut lines, last) = self.store.lines(first..=end, FULL - size)?;
                 first = last + 1;
-                lines.retain(|l| !others.contains(&l.origin));
+                lines.retain(|l| {
+                    !others.contains(&l.origin) && self.unread.is_none_or(|u| l.id.time() > u.time())
+                });
                 size += lines.iter().map(Line::bytes).sum::<usize>();
                 self.done.sent += lines.iter().filter(|l| l.text.is_some()).count();
                 part.extend(lines);
@@ -840,7 +922,8 @@ impl Sync<'_> {
             (texts, q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
         };
         // Who knows what is in the files that cannot be read, if anything was ever forgotten.
-        let mut clean = self.done.unreadable + self.done.waiting == 0 || {
+        let all = self.done.unreadable + self.done.waiting + self.done.damaged.len() == 0;
+        let mut clean = all || {
             let r = self.store.reader();
             !r.db.prepare_cached("SELECT 1 FROM log WHERE kind < 2 AND text IS NULL")?.exists([])?
         };
@@ -861,7 +944,7 @@ impl Sync<'_> {
                     }
                 }
                 Got::Gone => self.store.change(|t| leave(t, file))?,
-                Got::Unreadable => clean = false,
+                Got::Unreadable => clean &= self.mend(file)?,
             }
         }
         if clean && !texts.is_empty() {
@@ -916,7 +999,10 @@ impl Sync<'_> {
                 break;
             }
             self.go()?;
-            let Got::There(part) = self.folder.part(file)? else { return Ok(false) };
+            let Got::There(part) = self.folder.part(file)? else {
+                self.mend(file)?;
+                continue;
+            };
             for l in part.lines {
                 let same = lines.entry(l.id).or_insert_with(|| l.clone());
                 // One of the two may be from before it was forgotten.
@@ -926,6 +1012,9 @@ impl Sync<'_> {
             }
             size += long;
             old.push(file);
+        }
+        if old.len() < 2 {
+            return Ok(false);
         }
         let mut lines: Vec<Line> = lines.into_values().collect();
         lines.sort_by_key(|l| (l.origin, l.n));
@@ -955,13 +1044,6 @@ impl Sync<'_> {
         });
         if !same {
             self.folder.write(&device_name(id), &serde_json::to_vec(&now).expect("it is plain text"))?;
-        }
-        if before.is_none() {
-            // It had another name before it was set back to an earlier state. If that is the name of a
-            // clone, the clone puts it there again.
-            for old in now.origins[1..].iter().filter(|o| devices.contains_key(o)) {
-                self.folder.remove(&device_name(*old));
-            }
         }
         self.folder.sweep()?;
         Ok(true)

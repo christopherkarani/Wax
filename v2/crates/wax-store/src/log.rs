@@ -737,7 +737,8 @@ impl Store {
                 }
             }
             if let Some(meta) = &n.meta
-                && !t.prepare_cached("SELECT json_valid(?)")?.query_row([meta], |r| r.get(0))?
+                // SQLite takes some things for JSON that others do not, such as half a character.
+                && serde_json::from_str::<serde_json::Value>(meta).is_err()
             {
                 return Err(Error::Invalid("the notes on a memory have to be JSON"));
             }
@@ -943,6 +944,14 @@ impl Store {
 
     /// Erases memories, and every version of them, for good. All or nothing.
     pub fn forget(&self, ids: &[Id]) -> Result<Forgotten> {
+        let ids = self.forget_soon(ids)?;
+        // The text is gone from the log. If cleaning up fails, it is tried again later.
+        let complete = self.purge().unwrap_or(false);
+        Ok(Forgotten { ids, complete })
+    }
+
+    /// The same, but leaves it to [`tidy`](Self::tidy) to clean the files that had the text.
+    fn forget_soon(&self, ids: &[Id]) -> Result<Vec<Id>> {
         self.same_file()?;
         let mut erased = Vec::new();
         {
@@ -970,12 +979,11 @@ impl Store {
             }
             done(t)?;
         }
-        // The text is gone from the log. If cleaning up fails, it is tried again later.
-        let complete = self.purge().unwrap_or(false);
-        Ok(Forgotten { ids: erased, complete })
+        Ok(erased)
     }
 
-    /// Forgets everything that is over by now. Returns whether there was any.
+    /// Forgets everything that is over by now. Returns whether there was any. Nobody asked for it just now,
+    /// so nobody has to wait until it is gone from all files.
     pub fn expire(&self) -> Result<bool> {
         let over: Vec<Id> = {
             let r = self.reader();
@@ -983,7 +991,7 @@ impl Store {
                 r.db.prepare_cached("SELECT id FROM log WHERE until <= ? AND text IS NOT NULL LIMIT 1000")?;
             q.query_map([now()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
-        Ok(!over.is_empty() && !self.forget(&over)?.ids.is_empty())
+        Ok(!over.is_empty() && !self.forget_soon(&over)?.is_empty())
     }
 
     /// Everything that was saved with a [`key`](New::key) that begins like this, whether it can

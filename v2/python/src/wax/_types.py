@@ -333,6 +333,8 @@ class Synced:
     """Files that have to wait for others, which may still be on their way."""
     unreadable: int
     """Files that cannot be read yet."""
+    damaged: list[str]
+    """Files that nobody could read for a long time. They must be damaged, and the user can delete them."""
     clean: bool
     """Nothing that is forgotten here is in the folder any more."""
     devices: list[Device]

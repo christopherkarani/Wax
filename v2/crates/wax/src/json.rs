@@ -424,6 +424,7 @@ impl Wax {
                     "erased": s.erased,
                     "waiting": s.waiting,
                     "unreadable": s.unreadable,
+                    "damaged": s.damaged.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
                     "clean": s.clean,
                     "devices": s.devices.iter().map(device).collect::<Vec<_>>(),
                 }),

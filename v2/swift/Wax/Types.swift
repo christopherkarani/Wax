@@ -459,12 +459,14 @@ public struct Synced: Decodable, Hashable, Sendable {
     public let erased: Int
     /// Files that cannot be read yet, or that have to wait for others. They may still be on their way.
     public let waiting: Int
-    /// Nothing that is forgotten here is in the folder any more.
+    /// Files that nobody could read for a long time. They must be damaged, and the user can delete them.
+    public let damaged: [URL]
+    /// Nothing that is forgotten here is in the folder any more, as far as all files can be read.
     public let isClean: Bool
     public let devices: [Device]
 
     enum CodingKeys: String, CodingKey {
-        case new, sent, erased, waiting, unreadable, devices
+        case new, sent, erased, waiting, unreadable, damaged, devices
         case isClean = "clean"
     }
     public init(from decoder: any Decoder) throws {
@@ -473,6 +475,7 @@ public struct Synced: Decodable, Hashable, Sendable {
         sent = try c.decode(Int.self, forKey: .sent)
         erased = try c.decode(Int.self, forKey: .erased)
         waiting = try c.decode(Int.self, forKey: .waiting) + c.decode(Int.self, forKey: .unreadable)
+        damaged = try c.decode([String].self, forKey: .damaged).map { URL(filePath: $0) }
         isClean = try c.decode(Bool.self, forKey: .isClean)
         devices = try c.decode([Device].self, forKey: .devices)
     }

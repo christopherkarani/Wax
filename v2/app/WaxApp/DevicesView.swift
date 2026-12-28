@@ -47,7 +47,7 @@ struct DevicesView: View {
             ForEach(sharing.devices) { device in
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(device.name)
+                        Text(name(of: device, in: sharing))
                         Text(state(of: device)).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -97,6 +97,11 @@ struct DevicesView: View {
             }
     }
 
+    /// Another one with the name of this Mac may be from before a backup was restored, or is a clone.
+    private func name(of device: Device, in sharing: Sharing) -> String {
+        !device.isHere && device.name == sharing.name ? "\(device.name) (another copy)" : device.name
+    }
+
     private func look() async {
         guard let wax = model.wax else { return }
         do { (sharing, isKnown) = (try await wax.sharing(), true) } catch {}
@@ -122,6 +127,7 @@ struct DevicesView: View {
                     "Sent \($0.sent.formatted()), got \($0.new.formatted())"
                         + ($0.erased > 0 ? ", erased \($0.erased.formatted())" : "")
                         + ($0.waiting > 0 ? ". \($0.waiting.formatted()) files are still on their way" : "")
+                        + ($0.damaged.isEmpty ? "" : ". Damaged files, which you can delete: " + $0.damaged.map(\.lastPathComponent).formatted())
                         + ($0.isClean ? "" : ". Something that you had it forget may still be in the folder")
                 } ?? "There is more to share. It goes on by itself."
             }

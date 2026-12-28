@@ -170,6 +170,8 @@ export interface Synced {
   waiting: number;
   /** Files that cannot be read yet. */
   unreadable: number;
+  /** Files that nobody could read for a long time. They must be damaged, and the user can delete them. */
+  damaged: string[];
   /** Nothing that is forgotten here is in the folder any more. */
   clean: boolean;
   devices: Device[];

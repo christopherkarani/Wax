@@ -71,6 +71,8 @@ struct State {
     /// When the background thread last shared, and when it will next.
     shared: Option<Instant>,
     share: Instant,
+    /// Something was not there yet the last time, or did not work.
+    unfinished: bool,
 }
 
 impl Wax {
@@ -99,6 +101,7 @@ impl Wax {
             sharing_trouble: None,
             shared: None,
             share: Instant::now() + FIRST,
+            unfinished: false,
         });
         let shared = Arc::new(Shared {
             place: store.place(),
@@ -343,7 +346,9 @@ impl Shared {
         }
         // To see whether something came is quick. To try again what did not work is not.
         let now = Instant::now();
-        (s.shared, s.share) = (Some(now), now + if is_done { SOON } else { OFTEN });
+        // The first time, a file may just have been on its way.
+        let again = if is_done || !s.unfinished { SOON } else { OFTEN };
+        (s.shared, s.share, s.unfinished) = (Some(now), now + again, !is_done);
         s.sharing_trouble = done.err().map(|e| e.to_string());
         Ok(())
     }
