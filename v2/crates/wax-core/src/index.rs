@@ -247,7 +247,8 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Found {
     pub entry: u64,
-    /// The passage of the entry that fits best: which part, and which passage in it.
+    /// The passage that fits: which part, and which passage in it. A search gives the best of each
+    /// entry.
     pub part: u32,
     pub passage: u32,
     /// 1 would be every word of the question found with exactly its meaning. Below about 0.2 there
@@ -257,7 +258,7 @@ pub struct Found {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Results {
-    /// The best first, one passage of each entry.
+    /// The best first.
     pub found: Vec<Found>,
     /// Some passages were left out because the limits are too low for them.
     pub more: bool,
@@ -273,6 +274,16 @@ fn place(part: usize, i: usize) -> Place {
 ///
 /// `parts` must be in log order.
 pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results {
+    let mut all = passages(parts, q, f, limits);
+    // One passage for each entry, then the best entries first.
+    all.found.sort_unstable_by(|a, b| a.entry.cmp(&b.entry).then(best_first(a, b)));
+    all.found.dedup_by_key(|f| f.entry);
+    all.found.sort_unstable_by(best_first);
+    all
+}
+
+/// Like [`search`], but with every passage that fits, so that one entry can be there many times.
+pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results {
     let total: usize = parts.iter().map(|p| p.segment.len()).sum();
     // "Everything" is a fair thing to ask for, but not a size to set memory aside for.
     let (by_words_most, by_meaning_most) = (limits.by_words.min(total), limits.by_meaning.min(total));
@@ -293,26 +304,26 @@ pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Results 
     places.dedup();
 
     let mut near = vec![0u16; q.probes.len()];
-    let mut found: Vec<(f32, Place, u64)> = places
-        .iter()
-        .map(|&at| {
-            let (part, i) = ((at >> 32) as usize, at as u32 as usize);
-            let s = parts[part].segment;
-            code::nearest(&q.probes, s.codes(i), &mut near);
-            (q.score(near.iter().map(|&d| d as u32)), at, s.entries()[i])
-        })
-        .collect();
-    // One passage for each entry, then the best entries first.
-    found.sort_unstable_by(|a, b| a.2.cmp(&b.2).then(b.0.total_cmp(&a.0)).then(a.1.cmp(&b.1)));
-    found.dedup_by_key(|f| f.2);
-    found.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
-    let one = |(score, at, entry)| Found { entry, part: (at >> 32) as u32, passage: at as u32, score };
-    Results { found: found.into_iter().map(one).collect(), more }
+    let one = |&at: &Place| {
+        let (part, passage) = ((at >> 32) as u32, at as u32);
+        let s = parts[part as usize].segment;
+        code::nearest(&q.probes, s.codes(passage as usize), &mut near);
+        let score = q.score(near.iter().map(|&d| d as u32));
+        Found { entry: s.entries()[passage as usize], part, passage, score }
+    };
+    let mut found: Vec<Found> = places.iter().map(one).collect();
+    found.sort_unstable_by(best_first);
+    Results { found, more }
 }
 
-/// The natural logarithm of a number of at least 1, the same to the last digit everywhere, which
+/// The best first, and of two that are equal, the newest entry and its first passage.
+fn best_first(a: &Found, b: &Found) -> std::cmp::Ordering {
+    b.score.total_cmp(&a.score).then(b.entry.cmp(&a.entry)).then(a.passage.cmp(&b.passage))
+}
+
+/// The natural logarithm of an ordinary number above 0, the same to the last digit everywhere, which
 /// the system's own is not.
-fn ln(x: f64) -> f64 {
+pub(crate) fn ln(x: f64) -> f64 {
     let bits = x.to_bits();
     let mut power = (bits >> 52) as i32 - 1023;
     let mut m = f64::from_bits((bits & ((1 << 52) - 1)) | 1023 << 52);
@@ -682,6 +693,7 @@ mod tests {
         for i in 0..4000 {
             let x = 1.0 + i as f64 * i as f64 * 0.37;
             assert!((ln(x) - x.ln()).abs() < 1e-13 * (1.0 + x.ln()), "{x}");
+            assert!((ln(1.0 / x) + x.ln()).abs() < 1e-13 * (1.0 + x.ln()), "1/{x}");
         }
     }
 }

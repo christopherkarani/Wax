@@ -15,7 +15,7 @@ mod segments;
 mod tests;
 mod view;
 
-pub use log::{Entry, Forgotten, Id, LONGEST, New, Page, Saved, Shelves, Stats, Who};
+pub use log::{Entry, Forgotten, Id, LONGEST, Moment, New, Page, Saved, Shelves, Stats, Who};
 pub use segments::{Read, Ready, Todo};
 pub use view::View;
 

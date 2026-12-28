@@ -13,6 +13,7 @@
 //! # }
 //! ```
 
+mod brief;
 mod engine;
 mod import;
 pub mod json;
@@ -20,6 +21,7 @@ pub mod json;
 pub mod reader;
 mod recall;
 
+pub use brief::{Brief, Source};
 pub use engine::Wax;
 pub use import::Imported;
 pub use reader::Reader;

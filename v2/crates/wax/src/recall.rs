@@ -92,21 +92,30 @@ pub struct Took {
     pub fetching: Duration,
 }
 
+/// Measures one step after another.
+pub(crate) struct Laps(Instant);
+impl Laps {
+    pub fn start() -> Self {
+        Self(Instant::now())
+    }
+    /// The time since the last call.
+    pub fn lap(&mut self) -> Duration {
+        let now = Instant::now();
+        now - std::mem::replace(&mut self.0, now)
+    }
+}
+
 impl Wax {
     /// Finds the memories that fit a question.
     pub fn recall(&self, ask: &Ask) -> Result<Answer> {
         let s = &self.shared;
         let mut took = Took::default();
-        let mut clock = Instant::now();
-        let mut lap = || {
-            let now = Instant::now();
-            now - std::mem::replace(&mut clock, now)
-        };
+        let mut laps = Laps::start();
         // Nobody waits for very long texts.
         let complete = s.catch_up(1 << 16, ask.patience)?;
-        took.waiting = lap();
+        took.waiting = laps.lap();
         let (pieces, question) = s.reader.question(&ask.question);
-        took.reading = lap();
+        took.reading = laps.lap();
 
         let view = s.store.view()?;
         let parts = view.parts();
@@ -127,7 +136,7 @@ impl Wax {
                 most *= 4;
             }
         }
-        took.searching = lap();
+        took.searching = laps.lap();
 
         // A little more than asked for, in case some are forgotten at this very moment.
         found.truncate(ask.limit.saturating_add(8));
@@ -165,7 +174,7 @@ impl Wax {
             };
             hits.push(Hit { entry, score: f.score, passage, why });
         }
-        took.fetching = lap();
+        took.fetching = laps.lap();
         Ok(Answer { hits, complete, passages: view.passages(), took })
     }
 }

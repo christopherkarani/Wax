@@ -6,7 +6,7 @@
 //! later, so pass over what you do not know. Times are milliseconds since 1970, places in a text are
 //! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
 
-use crate::{Answer, Ask, Entry, Error, Hit, Id, New, Page, Shelves, Wax, Who};
+use crate::{Ask, Entry, Error, Hit, Id, New, Page, Shelves, Source, Took, Wax, Who};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
 use std::{
@@ -95,6 +95,24 @@ enum Request {
         #[serde(default)]
         explain: bool,
     },
+    /// Packs what fits a question into about so many `tokens` for a language model. Replies with
+    /// the `text` and its `sources`, whose numbers in the text start at 1.
+    Brief {
+        question: String,
+        #[serde(default)]
+        spaces: Vec<String>,
+        #[serde(default)]
+        who: Vec<Speaker>,
+        thread: Option<String>,
+        not_thread: Option<String>,
+        since: Option<i64>,
+        until: Option<i64>,
+        tokens: usize,
+        /// Dates are those of a clock so many minutes ahead of UTC, instead of this computer's.
+        ahead: Option<i32>,
+        /// In milliseconds.
+        patience: Option<u64>,
+    },
     /// Replies with the `memory`, or null.
     Get {
         id: String,
@@ -146,7 +164,6 @@ impl Wax {
     }
 
     fn answer(&self, r: Request) -> crate::Result<Value> {
-        let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let ok = match r {
             Request::Remember { memories } => {
                 let new = |m: Memory| New {
@@ -192,17 +209,46 @@ impl Wax {
                     explain,
                     ..or
                 })?;
-                let Answer { hits, complete, passages, took } = a;
                 json!({
-                    "hits": hits.iter().map(hit).collect::<Vec<_>>(),
-                    "complete": complete,
-                    "passages": passages,
-                    "took": {
-                        "waiting": ms(took.waiting),
-                        "reading": ms(took.reading),
-                        "searching": ms(took.searching),
-                        "fetching": ms(took.fetching),
-                    },
+                    "hits": a.hits.iter().map(hit).collect::<Vec<_>>(),
+                    "complete": a.complete,
+                    "passages": a.passages,
+                    "took": times(&a.took),
+                })
+            }
+            Request::Brief {
+                question,
+                spaces,
+                who,
+                thread,
+                not_thread,
+                since,
+                until,
+                tokens,
+                ahead,
+                patience,
+            } => {
+                let or = Ask::new(question);
+                let who = who.into_iter().map(Who::from).collect();
+                let ask = Ask {
+                    shelves: Shelves { spaces, who, thread, not_thread },
+                    since,
+                    until,
+                    patience: patience.map_or(or.patience, Duration::from_millis),
+                    ..or
+                };
+                let b = self.brief(&ask, tokens, ahead)?;
+                let source = |s: &Source| {
+                    let parts: Vec<_> = s.parts.iter().map(range).collect();
+                    json!({"entry": entry(&s.entry), "score": s.score, "parts": parts})
+                };
+                json!({
+                    "text": b.text,
+                    "tokens": b.tokens,
+                    "sources": b.sources.iter().map(source).collect::<Vec<_>>(),
+                    "complete": b.complete,
+                    "passages": b.passages,
+                    "took": times(&b.took),
                 })
             }
             Request::Get { id } => json!({"memory": self.get(id.parse()?)?.as_ref().map(entry)}),
@@ -272,8 +318,21 @@ fn entry(e: &Entry) -> Value {
     })
 }
 
+fn times(t: &Took) -> Value {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    json!({
+        "waiting": ms(t.waiting),
+        "reading": ms(t.reading),
+        "searching": ms(t.searching),
+        "fetching": ms(t.fetching),
+    })
+}
+
+fn range(r: &std::ops::Range<usize>) -> Value {
+    json!([r.start, r.end])
+}
+
 fn hit(h: &Hit) -> Value {
-    let range = |r: &std::ops::Range<usize>| json!([r.start, r.end]);
     let mut v = json!({"entry": entry(&h.entry), "score": h.score, "passage": range(&h.passage)});
     if !h.why.is_empty() {
         let why = h.why.iter().map(|w| {

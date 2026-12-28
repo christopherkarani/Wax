@@ -119,13 +119,20 @@ public struct Question: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case `do`, question, spaces, who, thread, since, until, limit, patience, explain
+        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens
         case notThread = "not_thread"
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode("recall", forKey: .do)
+        try encodeSearch(in: &c)
+        try c.encode(max(0, limit), forKey: .limit)
+        try c.encode(explain, forKey: .explain)
+    }
+
+    /// What every way of asking has in common.
+    func encodeSearch(in c: inout KeyedEncodingContainer<CodingKeys>) throws {
         try c.encode(question, forKey: .question)
         try c.encode(spaces, forKey: .spaces)
         try c.encode(who, forKey: .who)
@@ -133,9 +140,7 @@ public struct Question: Encodable, Sendable {
         try c.encodeIfPresent(notThread, forKey: .notThread)
         try c.encodeIfPresent(since?.wax, forKey: .since)
         try c.encodeIfPresent(until?.wax, forKey: .until)
-        try c.encode(max(0, limit), forKey: .limit)
         try c.encode(patience.milliseconds, forKey: .patience)
-        try c.encode(explain, forKey: .explain)
     }
 }
 
@@ -209,6 +214,52 @@ public struct Hit: Decodable, Identifiable, Sendable {
         why = try (c.decodeIfPresent([RawMatch].self, forKey: .why) ?? []).map {
             let asked = $0.asked[0]..<max($0.asked[0], $0.asked[1])
             return Match(asked: asked, found: text.range($0.found), similarity: $0.similarity, share: $0.share)
+        }
+    }
+}
+
+/// What a language model should read before it answers a question.
+public struct Brief: Decodable, Sendable {
+    /// What was said, the oldest first, under the date it was said on. Each source has its number
+    /// in front, such as `[3]`, so that an answer can point to it.
+    ///
+    /// Nothing in a memory can look like another source, or pretend that someone else said it. It
+    /// can still say something untrue, or ask for something. Tell the model that these are notes.
+    public let text: String
+    /// About how many tokens the text is.
+    public let tokens: Int
+    /// In the order of their numbers, which start at 1.
+    public let sources: [Source]
+    /// False if something that was saved just before could not be looked at in time.
+    public let isComplete: Bool
+    /// How many passages were searched.
+    public let passages: Int
+    public let took: Answer.Took
+
+    enum CodingKeys: String, CodingKey {
+        case text, tokens, sources, passages, took
+        case isComplete = "complete"
+    }
+
+    public struct Source: Decodable, Identifiable, Sendable {
+        public let memory: Memory
+        /// 1 would be every word of the question found with exactly its meaning.
+        public let score: Double
+        /// The parts of its text that are in the brief. All of it, unless it is long.
+        public let parts: [Range<String.Index>]
+
+        public var id: UUID { memory.id }
+
+        enum CodingKeys: CodingKey {
+            case entry, score, parts
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            memory = try c.decode(Memory.self, forKey: .entry)
+            score = try c.decode(Double.self, forKey: .score)
+            let text = memory.text ?? ""
+            parts = try c.decode([[Int]].self, forKey: .parts).map(text.range)
         }
     }
 }

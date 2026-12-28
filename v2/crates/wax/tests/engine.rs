@@ -250,3 +250,42 @@ fn finds_as_many_as_it_is_asked_for() {
     let found = |limit| wax.recall(&Ask { limit, ..Ask::new("where are the boxes?") }).unwrap().hits.len();
     assert_eq!((found(5), found(700), found(2000)), (5, 700, 900));
 }
+
+#[test]
+fn packs_what_fits_into_a_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let day = 86_400_000;
+    let of =
+        |text: &str, who, thread: &str, at| New { who, thread: thread.into(), at: Some(at), ..said(text) };
+    let filler = "The weather stayed the same all week, and nobody had much to say about it. ".repeat(60);
+    let long = format!("{filler}The boiler in the cellar was made by Vaillant in 2009. {filler}");
+    let ids = wax
+        .remember_all(&[
+            of("Which boiler do we have in the cellar?", Who::User, "a", 0),
+            of("It is a Vaillant.", Who::Agent, "a", 60_000),
+            of("Which boiler do we have in the cellar?", Who::User, "b", 5 * day),
+            of(&long, Who::Document, "", 9 * day),
+            of("Mira is allergic to peanuts.", Who::User, "", 9 * day),
+        ])
+        .unwrap()
+        .ids;
+    let ask = Ask { patience: LONG, ..Ask::new("who made the boiler in the cellar?") };
+    let b = wax.brief(&ask, 2000, Some(0)).unwrap();
+    assert!(b.complete && b.tokens <= 2000, "{b:?}");
+    let sources: Vec<Id> = b.sources.iter().map(|s| s.entry.id).collect();
+    assert!(sources.contains(&ids[1]) && sources.contains(&ids[3]), "{}", b.text);
+    assert_eq!(b.text.matches("Which boiler").count(), 1, "the same words only once");
+    assert!(b.text.contains("Thu 1 Jan 1970\n[1] ") && b.text.contains("Sat 10 Jan 1970\n"), "{}", b.text);
+    let part = b.sources.iter().find(|s| s.entry.id == ids[3]).unwrap();
+    let told: String = part.parts.iter().map(|p| &long[p.clone()]).collect();
+    assert!(told.contains("Vaillant in 2009") && told.len() < long.len() / 2);
+
+    let small = wax.brief(&ask, 60, Some(0)).unwrap();
+    assert!(!small.sources.is_empty() && small.tokens <= 60, "{small:?}");
+    let none = wax.brief(&ask, 5, None).unwrap();
+    assert_eq!((none.text.as_str(), none.tokens, none.sources.len()), ("", 0, 0));
+    assert!(wax.brief(&Ask::new("  "), 500, None).unwrap().text.is_empty());
+    let all = wax.brief(&ask, usize::MAX, None).unwrap();
+    assert!(all.sources.len() >= b.sources.len());
+}

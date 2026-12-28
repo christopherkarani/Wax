@@ -30,6 +30,12 @@ private func temporary() -> URL {
     #expect(hit.memory.text![opens.found] == "opens")
     #expect(abs(hit.why.map(\.share).reduce(0, +) - 1) < 0.001)
 
+    let brief = try await wax.brief(question, tokens: 500)
+    let source = try #require(brief.sources.first { $0.id == ids[0] })
+    #expect(brief.isComplete && (1...500).contains(brief.tokens) && source.parts.map { source.memory.text![$0] } == [hit.text])
+    let number = brief.sources.firstIndex { $0.id == ids[0] }! + 1
+    #expect(brief.text.contains("[\(number)] User: Das Café heißt »Mokka« ☕️, and it opens at eight.\n"))
+
     question.spaces = ["hamburg"]
     #expect(try await wax.recall(question).hits.isEmpty)
 

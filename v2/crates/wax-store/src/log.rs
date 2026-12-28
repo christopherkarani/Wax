@@ -261,6 +261,19 @@ pub struct Shelves {
     pub not_thread: Option<String>,
 }
 
+/// A time as people write it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Moment {
+    pub year: u32,
+    /// From 1.
+    pub month: u32,
+    pub day: u32,
+    /// From 0, which is Sunday.
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
 const ENTRY: &str = "SELECT log.seq, id, text, who, space, thread, at, saved, key, meta, kind, target, ended
   FROM log JOIN shelf USING (shelf)";
 
@@ -580,6 +593,37 @@ impl Store {
             }
         }
         Ok(Some(bits))
+    }
+
+    /// The space and the thread of each of these shelves.
+    pub fn threads(&self, shelves: impl Iterator<Item = u32>) -> Result<Vec<(String, String)>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT space, thread FROM shelf WHERE shelf = ?")?;
+        let all: rusqlite::Result<_> =
+            shelves.map(|s| q.query_row([s], |r| Ok((r.get(0)?, r.get(1)?)))).collect();
+        Ok(all?)
+    }
+
+    /// What a clock and a calendar show at these times: here, or this many minutes ahead of UTC.
+    /// `None` for times before the year 0 or after the year 9999.
+    pub fn calendar(&self, at: &[i64], ahead: Option<i32>) -> Result<Vec<Option<Moment>>> {
+        let r = self.reader();
+        let mut here =
+            r.db.prepare_cached("SELECT strftime('%Y %m %d %w %H %M', ?, 'unixepoch', 'localtime')")?;
+        let mut there = r.db.prepare_cached("SELECT strftime('%Y %m %d %w %H %M', ?, 'unixepoch')")?;
+        let one = |&at: &i64| {
+            let seconds = at.div_euclid(1000);
+            let text: Option<String> = match ahead {
+                None => here.query_row([seconds], |r| r.get(0))?,
+                Some(m) => there.query_row([seconds.saturating_add(m as i64 * 60)], |r| r.get(0))?,
+            };
+            let n: Option<Vec<u32>> = text.and_then(|t| t.split(' ').map(|n| n.parse().ok()).collect());
+            Ok(n.and_then(|n| {
+                let &[year, month, day, weekday, hour, minute] = n.as_slice() else { return None };
+                Some(Moment { year, month, day, weekday, hour, minute })
+            }))
+        };
+        at.iter().map(one).collect()
     }
 
     /// The spaces in use and how many memories each holds, the largest first.

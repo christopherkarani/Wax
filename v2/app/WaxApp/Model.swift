@@ -51,6 +51,12 @@ final class Model {
         }
     }
 
+    /// The store, once it is open. Nil if that did not work or the task was cancelled.
+    func opened() async -> WaxStore? {
+        while wax == nil && problem == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        return wax
+    }
+
     private func look() async {
         guard let wax, let now = try? await wax.stats(), now != stats else { return }
         stats = now

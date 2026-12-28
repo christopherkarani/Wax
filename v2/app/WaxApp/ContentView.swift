@@ -1,11 +1,12 @@
 import SwiftUI
 
 enum Section: String, CaseIterable, Identifiable {
-    case recall, memories, checks
+    case ask, recall, memories, checks
 
     var id: Self { self }
     var title: String {
         switch self {
+        case .ask: "Ask"
         case .recall: "Recall"
         case .memories: "Memories"
         case .checks: "Checks"
@@ -13,6 +14,7 @@ enum Section: String, CaseIterable, Identifiable {
     }
     var symbol: String {
         switch self {
+        case .ask: "bubble.left.and.text.bubble.right"
         case .recall: "magnifyingglass"
         case .memories: "tray.full"
         case .checks: "checkmark.shield"
@@ -34,6 +36,7 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
         } detail: {
             switch section {
+            case .ask: AskView()
             case .recall: RecallView()
             case .memories: MemoriesView()
             case .checks: ChecksView()

@@ -94,6 +94,17 @@ public final class WaxStore: Sendable {
         try await call(question)
     }
 
+    /// Packs what fits a question into about so many tokens, for a language model to read.
+    public func brief(_ question: String, tokens: Int = 2000) async throws -> Brief {
+        try await brief(Question(question), tokens: tokens)
+    }
+
+    /// Packs what fits a question into about so many tokens, for a language model to read. The
+    /// question's `limit` and `explain` do not count here.
+    public func brief(_ question: Question, tokens: Int = 2000) async throws -> Brief {
+        try await call(ForBrief(question: question, tokens: max(0, tokens)))
+    }
+
     // MARK: Looking around
 
     public func memory(_ id: Memory.ID) async throws -> Memory? {
@@ -255,6 +266,18 @@ private struct List: Encodable {
     let before: UInt64?
     let ended: Bool
     let limit: Int
+}
+
+private struct ForBrief: Encodable {
+    let question: Question
+    let tokens: Int
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: Question.CodingKeys.self)
+        try c.encode("brief", forKey: .do)
+        try question.encodeSearch(in: &c)
+        try c.encode(tokens, forKey: .tokens)
+    }
 }
 
 private struct Import: Encodable {
