@@ -623,14 +623,14 @@ impl Store {
         Ok(q.query_row([key], |r| r.get(0)).optional()?)
     }
 
-    /// The notes of the newest entry in a space that has any.
-    pub fn latest_meta(&self, space: &str) -> Result<Option<String>> {
+    /// The notes of the newest entry in a space whose notes have this word in quotes in them.
+    pub fn latest_meta(&self, space: &str, word: &str) -> Result<Option<String>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached(
-            "SELECT meta FROM log WHERE meta IS NOT NULL AND shelf IN (SELECT shelf FROM shelf WHERE space = ?)
+            "SELECT meta FROM log WHERE instr(meta, ?2) AND shelf IN (SELECT shelf FROM shelf WHERE space = ?1)
              ORDER BY seq DESC LIMIT 1",
         )?;
-        Ok(q.query_row([space], |r| r.get(0)).optional()?)
+        Ok(q.query_row(params![space, format!("\"{word}\"")], |r| r.get(0)).optional()?)
     }
 
     /// The conversations that something was said in last, the newest first: `most.0` of them, and

@@ -8,19 +8,23 @@ import Glibc
 
 /// The `wax` command that belongs to this program: in the app, or in the folder it was built in.
 public enum Command {
-    public static let url: URL? = {
+    public static let url = url(of: "Helpers/wax", or: "target/release/wax")
+
+    /// Something that belongs to this program: in the app, or, if this is not the app, in the folder
+    /// that all of Wax is built in.
+    static func url(of part: String, or built: String) -> URL? {
         let program = (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0])).resolvingSymlinksInPath()
-        let isThere = { (url: URL) in FileManager.default.isExecutableFile(atPath: url.path(percentEncoded: false)) }
+        let isThere = { (url: URL) in FileManager.default.isReadableFile(atPath: url.path(percentEncoded: false)) }
         var folder = program.deletingLastPathComponent()
-        let inApp = folder.deletingLastPathComponent().appending(path: "Helpers/wax")
+        let inApp = folder.deletingLastPathComponent().appending(path: part)
         if isThere(inApp) { return inApp }
         while folder.pathComponents.count > 1 {
-            let built = folder.appending(path: "target/release/wax")
-            if isThere(built) { return built }
+            let place = folder.appending(path: built)
+            if isThere(place) { return place }
             folder.deleteLastPathComponent()
         }
         return nil
-    }()
+    }
 
     static func program() throws -> URL {
         guard let url else { throw Problem("The wax command is not where it should be.") }
@@ -92,7 +96,7 @@ public struct ClaudeCode: Sendable {
         public let any: Bool
         /// How something else that goes by the name of wax is started, such as Wax 1.
         public let other: String?
-        public var isConnected: Bool { tools && saves }
+        public var isConnected: Bool { tools && saves && other == nil }
     }
 
     /// Without a store, this is about the usual one.

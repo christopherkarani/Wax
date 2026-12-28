@@ -11,11 +11,13 @@ swift build -c release
 
 app=build/Wax.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp .build/release/WaxApp "$app/Contents/MacOS/Wax"
 cp .build/release/wax-check "$app/Contents/MacOS/wax-check"
 # In a folder of its own, because for most Macs "wax" and "Wax" are the same name.
 cp ../target/release/wax "$app/Contents/Helpers/wax"
+# For one of the checks: a store that Wax 1 wrote.
+cp ../crates/wax-v1/tests/everything.wax.gz "$app/Contents/Resources/wax-1.gz"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -221,7 +221,7 @@ impl Wax {
         // Where whoever uses each of these names now is.
         let mut users = Vec::new();
         for name in &names {
-            let notes = self.shared.store.latest_meta(name)?;
+            let notes = self.shared.store.latest_meta(name, "folder")?;
             let folder = notes.and_then(|m| serde_json::from_str::<Notes>(&m).ok()?.folder);
             users.push(folder.and_then(|f| Project::of(&f)?.root.canonicalize().ok()));
         }

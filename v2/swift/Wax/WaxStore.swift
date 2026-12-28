@@ -151,6 +151,18 @@ public final class WaxStore: Sendable {
         try await call(Import(folder: folder.path(percentEncoded: false)))
     }
 
+    /// Saves what Wax 1 remembers: in these files, or else in `~/.wax/memory.wax` and the sessions
+    /// of its agents. What was forgotten or replaced there is left out. Its projects become spaces
+    /// and its sessions threads. If several people share a store, each gets spaces of their own, as
+    /// in `alice` and `alice/garden`.
+    ///
+    /// Those files are not changed, and Wax 1 can be using them. Doing it again adds only what is
+    /// new.
+    @discardableResult
+    public func importWax1(from stores: [URL]? = nil) async throws -> Moved {
+        try await call(ImportWax1(stores: stores?.map { $0.path(percentEncoded: false) }))
+    }
+
     // MARK: Upkeep
 
     /// Waits until everything that was saved can be found. False if that takes longer than
@@ -290,6 +302,11 @@ private struct ForBrief: Encodable {
 private struct Import: Encodable {
     let `do` = "import_claude_code"
     let folder: String
+}
+
+private struct ImportWax1: Encodable {
+    let `do` = "import_wax_1"
+    let stores: [String]?
 }
 
 private struct Settle: Encodable {

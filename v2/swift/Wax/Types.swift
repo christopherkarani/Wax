@@ -292,6 +292,36 @@ public struct Imported: Decodable, Hashable, Sendable {
     }
 }
 
+/// What was brought in from stores of Wax 1.
+public struct Moved: Decodable, Hashable, Sendable {
+    /// How many of the stores could be read.
+    public let stores: Int
+    /// Those that could not, and why.
+    public let failed: [Failed]
+    /// What the others remembered.
+    public let memories: Int
+    /// How many of these were not in the store yet.
+    public let new: Int
+    /// How many were left out because they were deleted or forgotten there,
+    public let forgotten: Int
+    /// or corrected since, or not true any more, or only meant to be kept until some day,
+    public let over: Int
+    /// or because they are damaged or not a text,
+    public let unreadable: Int
+    /// or longer than a memory can be.
+    public let tooLong: Int
+
+    public struct Failed: Decodable, Hashable, Sendable {
+        public let store: String
+        public let why: String
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case stores, failed, memories, new, forgotten, over, unreadable
+        case tooLong = "too_long"
+    }
+}
+
 public struct Space: Decodable, Hashable, Sendable {
     public let name: String
     /// How many memories in it can be found.

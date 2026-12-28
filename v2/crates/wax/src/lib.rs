@@ -22,10 +22,12 @@ mod lately;
 pub mod reader;
 mod recall;
 mod secrets;
+mod wax_1;
 
 pub use brief::{Brief, Room, Source, unseen};
 pub use engine::Wax;
 pub use import::{Imported, NOWHERE, asked};
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
+pub use wax_1::{Moved, wax_1_stores};
 pub use wax_store::{Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Shelves, Stats, Who};

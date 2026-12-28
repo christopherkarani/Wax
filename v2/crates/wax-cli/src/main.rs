@@ -14,7 +14,7 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use wax::{Ask, Entry, Moment, New, Page, Reader, Room, Shelves, Wax, Who, json::failure};
+use wax::{Ask, Entry, Moment, New, Page, Reader, Room, Shelves, Wax, Who, json::failure, wax_1_stores};
 
 /// Memory for AI agents, kept on this computer.
 #[derive(Parser)]
@@ -94,10 +94,10 @@ enum What {
     Stats,
     /// Check every file of the store, and make damaged index files again
     Check,
-    /// Save the conversations that Claude Code keeps on this computer
+    /// Bring in what is already on this computer. Doing it again adds only what is new
     Import {
-        /// Where they are [default: ~/.claude/projects]
-        folder: Option<PathBuf>,
+        #[command(subcommand)]
+        from: Origin,
     },
     /// Have Claude Code save every conversation, and give its agent what was said before
     ///
@@ -134,6 +134,21 @@ enum What {
     Call {
         /// Such as {"do": "stats"}
         request: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Origin {
+    /// The conversations that Claude Code keeps
+    ClaudeCode {
+        /// Where they are [default: ~/.claude/projects]
+        folder: Option<PathBuf>,
+    },
+    /// What Wax 1 remembers, except for what was forgotten or replaced. Its stores are not changed
+    #[command(name = "wax-1")]
+    Wax1 {
+        /// Its files [default: ~/.wax/memory.wax and the sessions of its agents]
+        stores: Vec<PathBuf>,
     },
 }
 
@@ -239,10 +254,6 @@ fn usual_store() -> Option<PathBuf> {
 fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
     let state = claude.state()?;
     if json {
-        let other = match &state.tools {
-            Tools::Other(o) => Some(o),
-            _ => None,
-        };
         let state = serde_json::json!({
             "there": state.there,
             "tools": state.tools == Tools::Ours,
@@ -250,7 +261,7 @@ fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
             "off": state.off,
             "elsewhere": state.tools == Tools::Old || state.hooks == Hooks::Old,
             "any": matches!(state.tools, Tools::Ours | Tools::Old) || state.hooks != Hooks::None,
-            "other": other,
+            "other": state.other(),
         });
         return Ok(writeln!(out, "{state}")?);
     }
@@ -263,13 +274,16 @@ fn connected(claude: &ClaudeCode, json: bool, out: &mut impl Write) -> Outcome {
         Hooks::Old => "saves conversations, but with another copy of Wax or in another store",
         Hooks::None => "does not save conversations",
     };
-    let tools = match state.tools {
+    let tools = match &state.tools {
         Tools::Ours => "has the tools of Wax".to_owned(),
         Tools::Old => "has the tools of another copy of Wax or for another store".to_owned(),
         Tools::Other(o) => format!("has other tools called wax: {o}"),
         Tools::None => "does not have the tools of Wax".to_owned(),
     };
     writeln!(out, "Claude Code {hooks}.\nIts agent {tools}.")?;
+    if let Some(old) = &state.wax_1 {
+        writeln!(out, "It also still uses Wax 1: {old}")?;
+    }
     Ok(())
 }
 
@@ -296,11 +310,22 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
         }
         _ => {}
     }
-    if let What::Import { folder } = &mut command.what {
-        let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
-        let from = folder.take().or_else(usual).ok_or("say which folder to import".to_owned())?;
-        std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-        *folder = Some(from);
+    match &mut command.what {
+        What::Import { from: Origin::ClaudeCode { folder } } => {
+            let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
+            let from = folder.take().or_else(usual).ok_or("say which folder to import".to_owned())?;
+            std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+            *folder = Some(from);
+        }
+        What::Import { from: Origin::Wax1 { stores } } if stores.is_empty() => {
+            *stores = wax_1_stores();
+            if stores.is_empty() {
+                return Err("there is no store of Wax 1 in the usual places; say where it is"
+                    .to_owned()
+                    .into());
+            }
+        }
+        _ => {}
     }
     // Only what saves something makes a store. Otherwise a mistake in its name would go unseen.
     let saves = matches!(command.what, What::Remember { .. } | What::Import { .. } | What::Call { .. });
@@ -420,7 +445,7 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
                 count(n, "index file was", "index files were")
             )?,
         },
-        What::Import { folder } => {
+        What::Import { from: Origin::ClaudeCode { folder } } => {
             let i = wax.import_claude_code(&folder.unwrap_or_default())?;
             let (messages, conversations) = (
                 count(i.messages, "message", "messages"),
@@ -432,6 +457,30 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
             }
             out.flush()?;
             read_all(&wax)?;
+        }
+        What::Import { from: Origin::Wax1 { stores } } => {
+            let m = wax.import_wax_1(&stores)?;
+            if m.stores > 0 {
+                let (memories, stores) =
+                    (count(m.memories, "memory", "memories"), count(m.stores, "store", "stores"));
+                writeln!(out, "{memories} in {stores} of Wax 1, {} of them new.", m.new)?;
+            }
+            for (n, why) in [
+                (m.forgotten, "that were forgotten"),
+                (m.over, "that were replaced or are over"),
+                (m.unreadable, "that are damaged"),
+                (m.too_long, "that are too long"),
+            ] {
+                if n > 0 {
+                    writeln!(out, "Left out {n} {why}.")?;
+                }
+            }
+            out.flush()?;
+            read_all(&wax)?;
+            if !m.failed.is_empty() {
+                let why = m.failed.iter().map(|(store, why)| format!("{}: {why}", store.display()));
+                return Err(why.collect::<Vec<_>>().join("\n").into());
+            }
         }
         What::Call { request: Some(r) } => writeln!(out, "{}", wax.call(&r))?,
         What::Call { request: None } => {

@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, talks, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
+        meaning, briefs, agents, talks, wax1, sameEverywhere, killed, together, forgets, repairs, speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
     public static let long: [Check] = [speed(100_000)]
@@ -163,6 +163,46 @@ extension Check {
         try await setup.disconnect()
         let before = try JSONSerialization.jsonObject(with: Data(mine.utf8)) as? NSDictionary
         await bench.expect(try settings() == before, "Disconnecting leaves the settings as they were.")
+    }
+
+    static let wax1 = Check(
+        id: "wax-1", title: "Takes over from Wax 1",
+        about: "Brings in a store that Wax 1 wrote, with memories that were corrected and forgotten in it, and asks about "
+            + "them. Your own Wax 1 store is not touched."
+    ) { bench in
+        let old = bench.folder.appending(path: "old.wax")
+        guard let zipped = Command.url(of: "Resources/wax-1.gz", or: "crates/wax-v1/tests/everything.wax.gz") else {
+            throw Command.Problem("The store that Wax 1 wrote is missing.")
+        }
+        try Data(contentsOf: zipped).write(to: old.appendingPathExtension("gz"))
+        _ = try await Command.run(URL(filePath: "/usr/bin/gunzip"), [old.appendingPathExtension("gz").path(percentEncoded: false)])
+        let before = try Data(contentsOf: old)
+
+        let wax = try await WaxStore.open(at: bench.store)
+        let done = try await wax.importWax1(from: [old])
+        await bench.expect(
+            done.memories == 13 && done.new == 13 && done.failed.isEmpty && done.unreadable == 0,
+            "It brings in \(done.memories) memories, facts and handoffs.")
+        await bench.expect(
+            done.forgotten == 2 && done.over == 2,
+            "\(done.forgotten) that were forgotten and \(done.over) that were replaced or are over stay behind.")
+        try await wax.settle()
+        for (question, answer, who) in [
+            ("How high is the mast?", "The mast is 12 metres high.", Speaker.user),
+            ("Where does the boat lie?", "boat lies in Enkhuizen", .agent),
+            ("What has to be done after the sail plan?", "Rename the mast types", .agent),
+        ] {
+            let first = try await wax.recall(question).hits.first?.memory
+            await bench.expect(
+                first?.text?.contains(answer) == true && first?.who == who, "\(question) \(answer)")
+        }
+        let all = try await wax.memories(limit: 100).compactMap(\.text)
+        await bench.expect(
+            !all.contains { $0.contains("11 metres") || $0.contains("mooring") || $0.contains("Hoorn") || $0.contains("Delft") },
+            "Nothing that was corrected or forgotten in Wax 1 comes back.")
+        let again = try await wax.importWax1(from: [old])
+        await bench.expect(again.new == 0, "Doing it again adds nothing.")
+        await bench.expect(try Data(contentsOf: old) == before, "The store of Wax 1 is as it was.")
     }
 
     static let sameEverywhere = Check(

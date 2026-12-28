@@ -70,9 +70,47 @@ fn for_people() {
     assert_eq!(run(&["check"]).unwrap(), "Everything is as it should be.\n");
 
     let new = dir.path().join("b.wax");
-    let missing = crate::run(wax(&new, &["import", "no/such/folder"])).unwrap_err();
+    let missing = crate::run(wax(&new, &["import", "claude-code", "no/such/folder"])).unwrap_err();
     assert!(missing.starts_with("wax: no/such/folder: ") && !missing.contains("the store"), "{missing}");
     assert!(!new.exists());
+}
+
+#[test]
+fn brings_in_what_wax_1_remembers() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let run = |args: &[&str]| {
+        let mut c = wax(&dir.path().join("a.wax"), args);
+        c.env("HOME", &home).env("USERPROFILE", &home);
+        crate::run(c)
+    };
+    let none = run(&["import", "wax-1"]).unwrap_err();
+    assert!(none.contains("no store of Wax 1") && !dir.path().join("a.wax").exists(), "{none}");
+
+    // The same store in both of the places where Wax 1 keeps them, and something that is none.
+    let old = wax_v1_store("everything");
+    let sessions = home.join(".local/share/waxmcp/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(home.join(".wax")).unwrap();
+    std::fs::write(home.join(".wax/memory.wax"), &old).unwrap();
+    std::fs::write(sessions.join("one.wax"), &old).unwrap();
+    std::fs::write(sessions.join("notes.txt"), "not a store").unwrap();
+    let left = "Left out 4 that were forgotten.\nLeft out 4 that were replaced or are over.\n";
+    let done = run(&["import", "wax-1"]).unwrap();
+    assert_eq!(done, format!("26 memories in 2 stores of Wax 1, 13 of them new.\n{left}"));
+    assert!(run(&["recall", "how high is the mast?"]).unwrap().contains("The mast is 12 metres high."));
+    assert!(run(&["import", "wax-1"]).unwrap().contains(", 0 of them new."));
+
+    std::fs::write(sessions.join("two.wax"), "not a store either").unwrap();
+    let some = run(&["import", "wax-1"]).unwrap_err();
+    assert!(some.contains("two.wax: this is not a store of Wax 1"), "{some}");
+}
+
+/// A store that Wax 1 wrote.
+fn wax_v1_store(name: &str) -> Vec<u8> {
+    let zipped =
+        std::fs::read(format!("{}/../wax-v1/tests/{name}.wax.gz", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    miniz_oxide::inflate::decompress_to_vec(&zipped[10..zipped.len() - 8]).unwrap()
 }
 
 /// Rules for clocks are only known by these names on Unix.
@@ -577,8 +615,27 @@ fn connects_claude_code_and_lets_go_of_it() {
     fs::write(&settings, whole.replacen('{', "{\n  \"disableAllHooks\": true,", 1)).unwrap();
     server(own);
     assert_eq!((state()["off"].clone(), state()["saves"].clone()), (true.into(), false.into()));
-    fs::write(&settings, whole).unwrap();
+    fs::write(&settings, &whole).unwrap();
     asked();
+
+    // What Wax 1 has set up is also only replaced if somebody says so.
+    let old =
+        r#"{"hooks": [{"type": "command", "command": "/opt/wax mcp run-hook --host claude --role prime"}]}"#;
+    let with_old = whole.replacen("\"Stop\": [", &format!("\"Stop\": [{old},"), 1).replacen(
+        '{',
+        "{\"enabledPlugins\": {\"wax@wax-plugins\": true},",
+        1,
+    );
+    fs::write(&settings, with_old).unwrap();
+    assert!(
+        wax("bin", &["connect", "claude-code"]).unwrap_err().contains("/opt/wax mcp run-hook --host claude")
+    );
+    assert!(state()["other"].as_str().unwrap().starts_with("/opt/wax "));
+    wax("bin", &["connect", "claude-code", "--replace"]).unwrap();
+    assert_eq!((state()["other"].as_str(), hooks()), (Some("the plugin wax@wax-plugins"), 4));
+    assert_eq!(asked(), "plugin disable wax@wax-plugins\n");
+    fs::write(&settings, whole).unwrap();
+
     // Also what another copy of Wax has set up.
     server("/old/place/wax");
     wax("bin", &["disconnect", "claude-code"]).unwrap();

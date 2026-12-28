@@ -521,3 +521,46 @@ fn projects_with_the_same_name_stay_apart() {
     assert_eq!((space(&home), wax.space_of("").unwrap()), (NOWHERE.to_owned(), NOWHERE.to_owned()));
     assert_eq!(space(home.parent().unwrap()), NOWHERE);
 }
+
+#[test]
+fn takes_over_from_wax_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(&dir.path().join("a.wax"), Reader::bundled()).unwrap();
+    let old = |name: &str| {
+        let zipped = format!("{}/../wax-v1/tests/{name}.wax.gz", env!("CARGO_MANIFEST_DIR"));
+        let zipped = std::fs::read(zipped).unwrap();
+        let file = dir.path().join(name);
+        std::fs::write(
+            &file,
+            miniz_oxide::inflate::decompress_to_vec(&zipped[10..zipped.len() - 8]).unwrap(),
+        )
+        .unwrap();
+        file
+    };
+    let (store, other) = (old("everything"), dir.path().join("other"));
+    std::fs::write(&other, "something else").unwrap();
+    let done = wax.import_wax_1(&[other.clone(), store.clone(), store.clone()]).unwrap();
+    assert_eq!(done.failed, [(other, "this is not a store of Wax 1".to_owned())]);
+    assert_eq!((done.stores, done.memories, done.new), (2, 26, 13));
+    assert_eq!((done.forgotten, done.over, done.unreadable, done.too_long), (4, 4, 0, 0));
+    assert!(wax.settle(LONG).unwrap());
+
+    let find = |question: &str| wax.recall(&Ask::new(question)).unwrap().hits.remove(0).entry;
+    let e = find("Where did I sail with a kind wind?");
+    assert_eq!(e.text.as_deref(), Some("I sailed to Texel yesterday and the wind was kind."));
+    assert_eq!((e.who, &*e.space, &*e.thread, e.at), (Who::User, "boat", "", 1_692_705_600_000));
+    let meta: serde_json::Value = serde_json::from_str(&e.meta.unwrap()).unwrap();
+    assert_eq!(meta["wax_1"]["wax.observed_at"], "2023-08-22");
+    let e = find("Who moved the sail plan into a module?");
+    assert_eq!((e.who, &*e.space, &*e.thread), (Who::Agent, "boat", "5b6c1c1e-7f1f-4f5e-8a68-0c5cf5b5a001"));
+    let mut spaces: Vec<String> = wax.spaces().unwrap().into_iter().map(|s| s.0).collect();
+    spaces.sort();
+    assert_eq!(spaces, ["", "alice", "alice/shed", "boat"]);
+
+    // What is forgotten here stays forgotten, and a later look at the old store adds what is new.
+    wax.forget(&[find("What is Alice afraid of?").id]).unwrap();
+    let again = wax.import_wax_1(&[store, old("0.1.47")]).unwrap();
+    assert_eq!((again.memories, again.new), (13 + 101, 101));
+    let geese = wax.recall(&Ask::new("What is Alice afraid of?")).unwrap();
+    assert!(!texts(&geese).contains(&"Alice is afraid of geese."));
+}

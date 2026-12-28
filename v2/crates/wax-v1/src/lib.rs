@@ -1,0 +1,432 @@
+//! Reads the stores of Wax 1, to bring what is in them into Wax 2. It never changes them.
+//!
+//! What counts is what Wax 1 itself would still show: not what was deleted, replaced or forgotten,
+//! nor its notes to itself. Every text is checked against the hash that was saved with it, so what
+//! is damaged is counted and left out.
+
+mod bytes;
+mod facts;
+mod file;
+
+use file::{Frame, Role, sha256, slice};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt,
+    fs::File,
+    path::Path,
+};
+
+#[derive(Debug)]
+pub enum Error {
+    /// This is not a store of Wax 1.
+    Other,
+    /// It is from a newer version of Wax 1 than those that were released when this was written.
+    Newer(u16),
+    /// A part of the file that everything else depends on cannot be read.
+    Damaged(&'static str),
+    /// It was written to all the time.
+    Busy,
+    Io(std::io::Error),
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Other => write!(f, "this is not a store of Wax 1"),
+            Self::Newer(v) => {
+                write!(f, "this store has the format {}.{}, which is not known here", v >> 8, v & 255)
+            }
+            Self::Damaged(what) => write!(f, "this store is damaged: {what} cannot be read"),
+            Self::Busy => write!(f, "this store is being written to; try again later"),
+            Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Who a memory is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From1 {
+    User,
+    Agent,
+    File,
+}
+
+/// Something that Wax 1 remembered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Memory {
+    pub text: String,
+    pub from: From1,
+    /// When it was said, in milliseconds since 1970.
+    pub at: i64,
+    /// The person it is about, in a store that several people share.
+    pub user: Option<String>,
+    pub project: Option<String>,
+    pub session: Option<String>,
+    /// Everything else that Wax 1 noted down about it.
+    pub notes: BTreeMap<String, String>,
+}
+impl Memory {
+    /// The same for every copy of this memory, whichever store it is in, and for no other.
+    pub fn key(&self) -> String {
+        let mut all = self.user.clone().unwrap_or_default().into_bytes();
+        all.push(0);
+        all.extend(self.text.as_bytes());
+        let hash = sha256(&all);
+        let hash = u128::from_be_bytes(std::array::from_fn(|i| hash[i]));
+        format!("{hash:032x}:{}", self.at)
+    }
+}
+
+/// What was left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// Deleted or forgotten.
+    pub forgotten: usize,
+    /// Corrected since, or not true any more, or only meant to be kept until some day that is over.
+    pub over: usize,
+    /// Damaged, or not a text.
+    pub unreadable: usize,
+}
+
+/// Hands every memory in a store to `each`, the oldest first, and then the facts.
+pub fn read<E: From<Error>>(
+    path: &Path,
+    now: i64,
+    mut each: impl FnMut(Memory) -> Result<(), E>,
+) -> Result<Left, E> {
+    let mut stored = file::open(File::open(path).map_err(Error::Io)?)?;
+    let mut left = Left::default();
+    let changes = Changes::of(&stored.frames);
+    let latest = latest(&stored.frames);
+    for (n, frame) in stored.frames.iter().enumerate() {
+        // If words were cut out of a memory, it was saved again without them.
+        if !is_memory(frame) || own_id(frame).is_some_and(|i| latest[&i].1 != n) {
+            continue;
+        }
+        let id = changes.any.then(|| id(frame));
+        let has = |set: &HashSet<Id>| id.is_some_and(|i| set.contains(&i));
+        if frame.deleted || has(&changes.forgotten) {
+            left.forgotten += 1;
+            continue;
+        }
+        let ended = id.and_then(|i| changes.ended.get(&i)).is_some_and(|&t| t <= now);
+        let until = number(frame, "wax.expires_at_ms").or_else(|| number(frame, "wax.fact.valid_to_ms"));
+        if frame.replaced || ended || until.is_some_and(|t| t <= now) {
+            left.over += 1;
+            continue;
+        }
+        let cuts = id.and_then(|i| changes.cuts.get(&i)).map_or(&[][..], Vec::as_slice);
+        let bytes = slice(&mut stored.file, frame.place.at, frame.place.len)?;
+        let whole = bytes.filter(|b| frame.plain && sha256(b) == frame.place.hash);
+        match whole.and_then(|b| text(b, &frame.meta, cuts)) {
+            Some(text) if text.trim().is_empty() => {}
+            Some(text) => each(memory(frame, text))?,
+            None => left.unreadable += 1,
+        }
+    }
+    match facts::facts(&mut stored.file, &stored.words, now)? {
+        Some(facts) => {
+            for f in facts {
+                let notes = BTreeMap::from([("kind".into(), "fact".into())]);
+                let (user, project, session) = (None, None, None);
+                each(Memory { text: f.text, from: From1::Agent, at: f.at, user, project, session, notes })?;
+            }
+        }
+        None => left.unreadable += 1,
+    }
+    Ok(left)
+}
+
+/// Whether this is something that was saved, and not a part of it or a note of Wax 1 to itself.
+fn is_memory(f: &Frame) -> bool {
+    // A summary that was made of another one, or something about a picture or a film.
+    let other = ["wax.", "system.", "photo.", "video."];
+    let kind = f.kind.as_deref().unwrap_or("");
+    f.role == Role::Document
+        && f.part_of.is_none()
+        && kind != "surrogate"
+        && !other.iter().any(|o| kind.starts_with(o))
+}
+
+/// Every memory has one, which is the same in all copies of it.
+type Id = [u8; 16];
+
+fn parse(id: &str) -> Option<Id> {
+    let hex: Vec<u8> = id.bytes().filter(|&b| b != b'-').collect();
+    if hex.len() != 32 || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u128::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok().map(u128::to_be_bytes)
+}
+
+fn own_id(f: &Frame) -> Option<Id> {
+    parse(f.meta.get("wax.id")?)
+}
+
+/// Before memories had ids of their own, theirs came from what never changes about them.
+fn id(f: &Frame) -> Id {
+    if let Some(id) = own_id(f) {
+        return id;
+    }
+    fn add(all: &mut Vec<u8>, b: &[u8]) {
+        all.extend((b.len() as u64).to_le_bytes());
+        all.extend(b);
+    }
+    let mut all = b"wax.memory-id.v1".to_vec();
+    all.extend(f.time.to_le_bytes());
+    add(&mut all, f.meta.get("wax.content.hash").map_or(&f.hash[..], |h| h.as_bytes()));
+    all.extend((f.meta.len() as u64).to_le_bytes());
+    for (key, value) in &f.meta {
+        add(&mut all, key.as_bytes());
+        add(&mut all, value.as_bytes());
+    }
+    let hash = sha256(&all);
+    let mut id: Id = std::array::from_fn(|i| hash[i]);
+    id[6] = id[6] & 0x0F | 0x80;
+    id[8] = id[8] & 0x3F | 0x80;
+    id
+}
+
+/// What was written down later about memories, by their ids.
+#[derive(Default)]
+struct Changes {
+    any: bool,
+    forgotten: HashSet<Id>,
+    /// When it stopped being true.
+    ended: HashMap<Id, i64>,
+    /// Bytes that were taken out of the text.
+    cuts: HashMap<Id, Vec<(usize, usize)>>,
+}
+impl Changes {
+    fn of(frames: &[Frame]) -> Self {
+        let mut all = Self::default();
+        for f in frames.iter().filter(|f| f.role == Role::System) {
+            let Some(id) = f.meta.get("wax.target").and_then(|t| parse(t)) else { continue };
+            match f.kind.as_deref() {
+                Some("wax.forget") => _ = all.forgotten.insert(id),
+                Some("wax.close") => {
+                    let end = number(f, "wax.fact.valid_to_ms").unwrap_or(i64::MIN);
+                    all.ended.entry(id).and_modify(|e| *e = end.min(*e)).or_insert(end);
+                }
+                Some("wax.redact") => {
+                    let cut = f.meta.get("wax.redact.range").and_then(|r| range(r));
+                    all.cuts.entry(id).or_default().extend(cut);
+                }
+                _ => continue,
+            }
+            all.any = true;
+        }
+        all
+    }
+}
+
+/// Of memories that were saved again under the same id, with words blanked out, the one that
+/// counts: how many bytes are blank, and its place.
+fn latest(frames: &[Frame]) -> HashMap<Id, (usize, usize)> {
+    let mut all = HashMap::new();
+    for (n, f) in frames.iter().enumerate().filter(|(_, f)| is_memory(f)) {
+        let Some(id) = own_id(f) else { continue };
+        let cuts = f.meta.get("wax.redact.applied").map_or("", String::as_str);
+        let blank: usize = cuts.split(',').filter_map(range).map(|(a, b)| b - a).sum();
+        let best = all.entry(id).or_insert((blank, n));
+        *best = (*best).max((blank, n));
+    }
+    all
+}
+
+fn number(f: &Frame, key: &str) -> Option<i64> {
+    f.meta.get(key)?.parse().ok()
+}
+
+fn range(text: &str) -> Option<(usize, usize)> {
+    let (a, b) = text.split_once('-')?;
+    let (a, b) = (a.parse().ok()?, b.parse().ok()?);
+    (a < b).then_some((a, b))
+}
+
+/// The text as it was saved, but without what was cut out of it.
+fn text(mut bytes: Vec<u8>, meta: &BTreeMap<String, String>, cuts: &[(usize, usize)]) -> Option<String> {
+    for &(a, b) in cuts {
+        let end = b.min(bytes.len());
+        if let Some(cut) = bytes.get_mut(a..end) {
+            cut.fill(b' ');
+        }
+    }
+    if let Some(added) = meta.get("wax.relative_dates.insertions")
+        && let Some(before) = without_dates(&bytes, added)
+    {
+        bytes = before;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let gaps = !cuts.is_empty() || meta.contains_key("wax.redact.applied");
+    let close = |line: &str| line.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    Some(if gaps { text.split('\n').map(close).collect::<Vec<_>>().join("\n") } else { text })
+}
+
+/// Wax 1 wrote the date after words such as "yesterday", as in "yesterday (2026-03-01)". `added`
+/// says how long the text was before, and then where each date is and how long it is.
+fn without_dates(bytes: &[u8], added: &str) -> Option<Vec<u8>> {
+    let (len, dates) = added.split_once(':')?;
+    let (mut before, mut done) = (Vec::with_capacity(bytes.len()), 0);
+    for date in dates.split(',') {
+        let (at, size) = date.split_once('+')?;
+        let (at, size): (usize, usize) = (at.parse().ok()?, size.parse().ok()?);
+        let end = at.checked_add(size)?;
+        let date = bytes.get(at..end)?;
+        if !(date.starts_with(b" (") && date.ends_with(b")")) {
+            return None;
+        }
+        before.extend(bytes.get(done..at)?);
+        done = end;
+    }
+    before.extend(&bytes[done..]);
+    (len.parse() == Ok(before.len())).then_some(before)
+}
+
+fn memory(f: &Frame, mut text: String) -> Memory {
+    let mut notes = f.meta.clone();
+    let mut take = |keys: &[&str]| {
+        let found: Vec<String> = keys.iter().filter_map(|&k| notes.remove(k)).collect();
+        found.into_iter().find(|v| !v.trim().is_empty())
+    };
+    let created = take(&["wax.created_at_ms"]).and_then(|t| t.parse().ok()).filter(|&t| t > 0);
+    let said = take(&["wax.corpus.source_timestamp_ms"]).and_then(|t| t.parse().ok()).filter(|&t| t > 0);
+    let saved = created.unwrap_or(f.time);
+    let said = said.or_else(|| said_at(f.meta.get("wax.observed_at")?, saved));
+    // A path to a repository has the name of the project at its end.
+    let name = |p: String| p.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_owned();
+    let project = take(&["wax.project", "project", "wax.repo"]).map(name);
+    // The conversation in the program that it was saved from, or else what Wax 1 called a session.
+    let session = take(&["wax.host_session", "session_id"]);
+    let user = take(&["wax.user"]);
+    if let Some(tasks) = take(&["pending_tasks"]) {
+        text.push_str("\n\nStill to do:");
+        for task in tasks.lines().filter(|t| !t.trim().is_empty()) {
+            text.push_str("\n- ");
+            text.push_str(task.trim());
+        }
+    }
+    // These are about the bytes in the old store.
+    take(&["wax.content.hash", "wax.relative_dates.insertions", "wax.redact.applied"]);
+    let is = |key: &str, value: &str| f.meta.get(key).is_some_and(|v| v == value);
+    let from = if is("wax.role", "user") || is("wax.fact.author", "person") {
+        From1::User
+    } else if f.meta.contains_key("source_kind") {
+        From1::File
+    } else {
+        From1::Agent
+    };
+    for (key, value) in [("kind", &f.kind), ("title", &f.title), ("uri", &f.uri)] {
+        if let Some(v) = value {
+            notes.entry(key.into()).or_insert_with(|| v.clone());
+        }
+    }
+    Memory { text, from, at: said.unwrap_or(saved), user, project, session, notes }
+}
+
+/// When something was said, from a day such as `2023-08-22` or a time such as
+/// `2023-08-22T17:00:00-07:00`. If there is only a day, this is the middle of it, unless the memory
+/// was saved on that day.
+fn said_at(when: &str, saved: i64) -> Option<i64> {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let (day, time) = when.split_at_checked(10)?;
+    let two =
+        |s: &str| (s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<i64>().ok())?;
+    let [y, m, d]: [&str; 3] = day.split('-').collect::<Vec<_>>().try_into().ok()?;
+    let (y, m, d) = (two(y.get(..2)?)? * 100 + two(y.get(2..)?)?, two(m)?, two(d)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Years that begin in March, so that a leap day is the last one.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days =
+        y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (m * 153 + 2) / 5 + d - 719_469;
+    let start = days * DAY;
+    if time.is_empty() {
+        let near = (start - DAY / 2..start + DAY * 3 / 2).contains(&saved);
+        return Some(if near { saved } else { start + DAY / 2 });
+    }
+    let time = time.strip_prefix(['T', 't', ' '])?;
+    let minutes = |t: &str| Some((two(t.get(..2)?)? * 60 + two(t.get(t.len() - 2..)?)?) * 60_000);
+    let at = start + minutes(time.get(..5)?)? + time.get(6..8).and_then(two).unwrap_or(0) * 1000;
+    let zone = time.rfind(['+', '-']).map(|n| (time.as_bytes()[n] == b'+', &time[n + 1..]));
+    Some(match zone {
+        Some((true, z)) => at - minutes(z)?,
+        Some((false, z)) => at + minutes(z)?,
+        None => at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// These are from the tests of Wax 1.
+    #[test]
+    fn ids() {
+        let id = |time, hash, meta: &[(&str, &str)]| {
+            let meta = meta.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
+            let place = file::Place { at: 0, len: 0, hash };
+            let (kind, uri, title, part_of) = (None, None, None, None);
+            let (plain, role, deleted, replaced) = (true, Role::Document, false, false);
+            super::id(&Frame {
+                time,
+                kind,
+                place,
+                plain,
+                hash,
+                uri,
+                title,
+                meta,
+                role,
+                part_of,
+                deleted,
+                replaced,
+            })
+        };
+        let is = |id: Id, text: &str| assert_eq!(Some(id), parse(text));
+        let hash = std::array::from_fn(|i| i as u8);
+        let meta = [("source", "chat"), ("naïve", "é")];
+        is(id(1_700_000_000_123, hash, &meta), "d4dc2f60-46ab-8914-a8d3-8042e69106c3");
+        is(id(5, hash, &[("wax.content.hash", "abc123")]), "b41d54f3-020e-84a0-8bd4-fa22a0d7dfa8");
+        is(
+            id(5, hash, &[("wax.id", "D4DC2F60-46AB-8914-A8D3-8042E69106C3")]),
+            "d4dc2f60-46ab-8914-a8d3-8042e69106c3",
+        );
+    }
+
+    #[test]
+    fn times() {
+        let noon = 1_692_705_600_000;
+        assert_eq!(said_at("2023-08-22", 0), Some(noon));
+        assert_eq!(said_at("2023-08-22", noon + 5), Some(noon + 5));
+        assert_eq!(said_at("1970-01-01T00:00:00Z", 0), Some(0));
+        assert_eq!(said_at("2024-02-29T00:00:00Z", 0), Some(1_709_164_800_000));
+        assert_eq!(said_at("2023-08-22T05:00:00.250-07:00", 0), Some(noon));
+        assert_eq!(said_at("2023-08-22T14:00:01+0200", 0), Some(noon + 1000));
+        for no in ["", "2023-8-22", "2023-13-01", "2023-08-22Tsoon", "2023-08-22T1é", "yesterday, or so"] {
+            assert_eq!(said_at(no, 0), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn dates_and_cuts() {
+        let meta = |s: &str| BTreeMap::from([("wax.relative_dates.insertions".to_owned(), s.to_owned())]);
+        let dated = b"I went yesterday (21 Aug 2023) and today (22 Aug 2023).".to_vec();
+        let whole = Some("I went yesterday and today.");
+        assert_eq!(text(dated.clone(), &meta("27:16+14,40+14"), &[]).as_deref(), whole);
+        // It says something that cannot be, so the text stays as it is.
+        for no in ["26:16+14,40+14", "27:17+14", "27:40+14,16+14", "27:16+99", "27", ":", "27:1+0"] {
+            assert!(text(dated.clone(), &meta(no), &[]).unwrap().contains("(21 Aug 2023)"), "{no}");
+        }
+        assert_eq!(
+            text(dated, &meta("27:16+14,40+14"), &[(2, 6), (90, 99)]).as_deref(),
+            Some("I yesterday and today.")
+        );
+    }
+}

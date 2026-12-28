@@ -9,6 +9,7 @@ stays the released version until Wax 2 replaces it.
 | `wax-model` | Runs the small text model on the CPU, with the same output on every processor |
 | `wax-core` | Codes, the index and search, with no files, clock or network |
 | `wax-store` | The log in SQLite, and the index files beside it |
+| `wax-v1` | Reads the stores of Wax 1 |
 | `wax` | Puts them together: remember, recall, correct, forget |
 | `wax-ffi` | The same as a C library, with JSON in and JSON out |
 | `wax-cli` | The `wax` command, for people, scripts and AI agents |
@@ -39,7 +40,11 @@ last ones about the same project ended. Its agent gets four tools: recall, remem
 forget. This adds hooks to `~/.claude/settings.json` and a server called `wax`, and
 `wax disconnect claude-code` takes them away again. What looks like a password or a key is left out,
 and so is anything between `<private>` and `</private>`. Runs of `claude -p` are not saved, and
-neither is what was said before you connected it, which `wax import` brings in.
+neither is what was said before you connected it, which `wax import claude-code` brings in.
+
+If you used Wax 1, `wax import wax-1` brings in what it remembers, from any of its versions. What you
+had it forget or correct stays behind, and its stores are not changed. If Claude Code uses Wax 1,
+`wax connect claude-code --replace` takes its hooks, its plugin and its server out of the way.
 
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and
 output.

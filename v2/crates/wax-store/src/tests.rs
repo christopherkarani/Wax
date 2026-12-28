@@ -481,14 +481,17 @@ fn the_latest_conversations() {
     assert_eq!(look(&wax, ever, (1, 9)), [["b2 again", "b1"]]);
     assert_eq!((s.thread_of("b3").unwrap().as_deref(), s.thread_of("b4").unwrap()), (Some("b"), None));
     assert!(s.last_saved("a").unwrap().is_some() && s.last_saved("A").unwrap().is_none());
-    assert_eq!(s.latest_meta("wax").unwrap(), None);
-    s.save(&[New { meta: Some("{}".into()), ..in_thread("a4", "wax", "a", Who::User, 1 << 50) }]).unwrap();
-    assert_eq!(s.latest_meta("wax").unwrap().as_deref(), Some("{}"));
+    let folder = || s.latest_meta("wax", "folder").unwrap();
+    assert_eq!(folder(), None);
+    for (key, meta) in [("a4", r#"{"folder": "/wax"}"#), ("a5", r#"{"in": "a folder"}"#)] {
+        s.save(&[New { meta: Some(meta.into()), ..in_thread(key, "wax", "a", Who::User, 1 << 50) }]).unwrap();
+        assert_eq!(folder().as_deref(), Some(r#"{"folder": "/wax"}"#));
+    }
 
     // What took place long ago may have been saved only now.
     s.save(&[in_thread("old", "wax", "old", Who::User, 1)]).unwrap();
     let all = look(&wax, i64::MIN..i64::MAX, (9, 1));
-    assert_eq!((all.first().unwrap()[0].as_str(), all.last().unwrap()[0].as_str()), ("a4", "old"));
+    assert_eq!((all.first().unwrap()[0].as_str(), all.last().unwrap()[0].as_str()), ("a5", "old"));
 }
 
 #[test]

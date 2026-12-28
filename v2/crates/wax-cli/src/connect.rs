@@ -25,6 +25,17 @@ pub struct State {
     pub hooks: Hooks,
     /// The user has turned off all hooks, also those of others.
     pub off: bool,
+    /// How Wax 1 is at work there besides its tools: one of its hooks, or its plugin.
+    pub wax_1: Option<String>,
+}
+impl State {
+    /// Something else that goes by the name of Wax, and would be in the way.
+    pub fn other(&self) -> Option<&str> {
+        match &self.tools {
+            Tools::Other(o) => Some(o),
+            _ => self.wax_1.as_deref(),
+        }
+    }
 }
 #[derive(Debug, PartialEq)]
 pub enum Tools {
@@ -63,6 +74,9 @@ const MOMENTS: [(&str, Option<&str>, bool, u32); 4] = [
 /// The end of each command, by which Wax knows its own. After it is when Claude Code was connected,
 /// in milliseconds since 1970, because nobody asked to save what was said before that.
 const HOOK: &str = " hook claude-code --since ";
+/// What the hooks of Wax 1 have in them, and what its plugin is called.
+const WAX_1: &str = " mcp run-hook --host claude --role ";
+const PLUGIN: &str = "wax@wax-plugins";
 
 impl ClaudeCode {
     /// For the store in this folder, or the usual one.
@@ -105,15 +119,18 @@ impl ClaudeCode {
         };
         let there = self.settings.parent().is_some_and(Path::is_dir) || program().is_some();
         let off = settings.get("disableAllHooks") == Some(&Value::Bool(true));
-        Ok(State { there, tools, hooks, off })
+        let plugin = settings.get("enabledPlugins").is_some_and(|p| p[PLUGIN] == true);
+        let wax_1 = without_wax_1(settings).1.into_iter().next();
+        let wax_1 = wax_1.or_else(|| plugin.then(|| format!("the plugin {PLUGIN}")));
+        Ok(State { there, tools, hooks, off, wax_1 })
     }
 
     /// Sets up both. What else goes by the name of Wax is only replaced if `replace` says so.
     pub fn connect(&self, replace: bool) -> Result<(), String> {
         let state = self.state()?;
-        if let (Tools::Other(other), false) = (&state.tools, replace) {
+        if let (Some(other), false) = (state.other(), replace) {
             return Err(format!(
-                "Claude Code already has a server called wax, which is started with:\n  {other}\nTo use this one instead, add --replace."
+                "Claude Code already uses something else called wax:\n  {other}\nTo use this one instead, add --replace."
             ));
         }
         let now =
@@ -127,7 +144,7 @@ impl ClaudeCode {
                 [] => !o.contains(" --store "),
                 store => o.contains(&format!(" {}{HOOK}", store.join(" "))),
             };
-            self.with_hooks(settings, old.iter().find(same).map_or(now, |o| since(o)))
+            self.with_hooks(without_wax_1(settings).0, old.iter().find(same).map_or(now, |o| since(o)))
         };
         // Whatever stands in the way of the second step should do so before the first.
         add_hooks(read(&self.settings)?.map(|s| s.0).unwrap_or_default())?;
@@ -145,8 +162,11 @@ impl ClaudeCode {
                 return Err(e);
             }
         }
-        if state.hooks != Hooks::Ours {
+        if state.hooks != Hooks::Ours || state.wax_1.is_some() {
             self.change_hooks(add_hooks)?;
+        }
+        if self.state()?.wax_1.is_some() {
+            claude(&["plugin", "disable", PLUGIN])?;
         }
         Ok(())
     }
@@ -249,15 +269,25 @@ fn since(hook: &str) -> i64 {
     end.trim_end_matches(" || true").parse().unwrap_or(0)
 }
 
-/// Settings without the hooks of Wax, and without what is then empty because of that. Also returns
-/// their commands.
-fn without_hooks(mut settings: Object) -> (Object, Vec<String>) {
+/// Settings without the hooks of Wax. Also returns their commands.
+fn without_hooks(settings: Object) -> (Object, Vec<String>) {
+    without(settings, |command| {
+        let end = command.trim_end_matches(" || true").rsplit_once(HOOK).map_or("", |c| c.1);
+        !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+/// The same for those of Wax 1.
+fn without_wax_1(settings: Object) -> (Object, Vec<String>) {
+    without(settings, |command| command.contains(WAX_1))
+}
+
+/// Settings without some of the hooks, and without what is then empty because of that. Also returns
+/// the commands of those hooks.
+fn without(mut settings: Object, which: impl Fn(&str) -> bool) -> (Object, Vec<String>) {
     let own = |hook: &Value| {
         let args = hook["args"].as_array().into_iter().flatten();
         let words: Vec<&str> = [&hook["command"]].into_iter().chain(args).filter_map(Value::as_str).collect();
-        let whole = words.join(" ");
-        let end = whole.trim_end_matches(" || true").rsplit_once(HOOK)?.1;
-        (!end.is_empty() && end.bytes().all(|b| b.is_ascii_digit())).then_some(whole)
+        Some(words.join(" ")).filter(|c| which(c))
     };
     let mut gone = Vec::new();
     let Some(Value::Object(hooks)) = settings.get_mut("hooks") else { return (settings, gone) };
@@ -495,6 +525,16 @@ mod tests {
                 assert_eq!(Value::Object(without).to_string(), Value::Object(old).to_string());
             }
         }
+        // Unless the user wants it replaced.
+        let both = json!({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "'/a b/wax' mcp run-hook --host claude --role capture --wax-hook 1"}]},
+            {"hooks": [{"type": "command", "command": "say done"}]}]}});
+        let (rest, gone) = without_wax_1(object(both));
+        assert_eq!(
+            rest,
+            object(json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}))
+        );
+        assert_eq!(gone.len(), 1);
         let nothing = c.with_hooks(object(json!({"hooks": null})), 7).unwrap();
         assert_eq!(nothing, c.with_hooks(object(json!({"hooks": {"Stop": null}})), 7).unwrap());
         assert!(c.with_hooks(object(json!({"hooks": []})), 7).is_err());

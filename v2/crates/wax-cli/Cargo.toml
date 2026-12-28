@@ -18,6 +18,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 wax = { path = "../wax" }
 
 [dev-dependencies]
+miniz_oxide = "0.9"
 tempfile = "3"
 
 [lints]

@@ -128,6 +128,31 @@ final class Model {
         }
     }
 
+    func importWax1() {
+        guard !isImporting else { return }
+        isImporting = true
+        news = "Reading what Wax 1 remembers"
+        Task {
+            let done = await attempt { try await $0.importWax1() }
+            isImporting = false
+            news = nil
+            guard let done else { return }
+            if done.stores > 0 {
+                let left = done.forgotten + done.over
+                news = "Added \(done.new.formatted()) of the \(done.memories.formatted()) memories in Wax 1."
+                    + (left > 0 ? " \(left.formatted()) that were forgotten or replaced stayed there." : "")
+            }
+            let lost = done.unreadable + done.tooLong
+            if let failed = done.failed.first {
+                problem = "\(failed.store): \(failed.why)"
+            } else if done.stores == 0 {
+                problem = "There is no store of Wax 1 in ~/.wax on this Mac."
+            } else if lost > 0 {
+                problem = "\(lost.formatted()) memories in Wax 1 are damaged or too long, so they stayed there."
+            }
+        }
+    }
+
     func addExamples() {
         Task {
             await attempt { try await $0.remember(Examples.all) }

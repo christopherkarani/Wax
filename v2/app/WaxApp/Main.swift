@@ -28,6 +28,7 @@ struct AddButtons: View {
 
     var body: some View {
         Button("Import Claude Code Conversations") { model.importClaudeCode() }
+        Button("Import from Wax 1") { model.importWax1() }
         Button("Add 40 Example Memories") { model.addExamples() }
     }
 }
