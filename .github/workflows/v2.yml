@@ -32,10 +32,14 @@ jobs:
       - run: cargo test --release --no-fail-fast
 
   app:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Keep in sync with quality-gates.yml.
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        with:
+          xcode-version: "26.3"
       - run: swift --version
       - run: app/build.sh
       - run: swift test
