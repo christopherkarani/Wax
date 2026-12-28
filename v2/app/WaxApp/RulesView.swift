@@ -31,7 +31,13 @@ struct RulesView: View {
                         SwiftUI.Section {
                             ForEach(suggested) { SuggestionRow(memory: $0) }
                         } header: {
-                            Text("Suggested by Agents (\(suggested.count))")
+                            HStack {
+                                Text("Suggested by Agents (\(suggested.count))")
+                                Spacer()
+                                Button("Dismiss All") { Task { await model.dismiss(suggested) } }
+                                    .controlSize(.small)
+                                    .help("None of them is suggested any more. The memories stay.")
+                            }
                         } footer: {
                             Text("Agents noted that you want this. No agent is told to keep to it unless you make it a rule.")
                                 .font(.caption).foregroundStyle(.secondary)

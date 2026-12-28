@@ -907,10 +907,14 @@ fn a_kill_at_any_moment_loses_nothing() {
     let (mut r, mut saved) = (Rng(1), 0);
     let end = Instant::now() + Duration::from_secs(20);
     for round in 0..60 {
-        if Instant::now() > end {
+        // A slow computer has to go on until something was saved.
+        let late = Instant::now() > end;
+        if late && saved > 50 {
             break;
         }
-        let told = run_and_kill(dir.path(), 1 + round % 3, Duration::from_millis(30 + r.below(250) as u64));
+        let least = if late { 500 } else { 30 };
+        let told =
+            run_and_kill(dir.path(), 1 + round % 3, Duration::from_millis(least + r.below(250) as u64));
         saved += told.saved.len();
         let s = open(dir.path());
         for (id, text) in &told.saved {

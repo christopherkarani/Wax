@@ -118,6 +118,13 @@ final class Model {
         if id != memory.id { ended.insert(memory.id) }
     }
 
+    /// Stops suggesting these as rules.
+    func dismiss(_ suggestions: [Memory]) async {
+        await attempt { wax in
+            for memory in suggestions { try await wax.setRule(false, for: memory.id) }
+        }
+    }
+
     func forget(_ memory: Memory) async {
         guard let done = await attempt({ try await $0.forget(memory.id) }) else { return }
         ended.formUnion(done.ids)

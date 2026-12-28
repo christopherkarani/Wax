@@ -143,6 +143,10 @@ impl Mover<'_> {
             }
             let new = self.converted(m, key.clone())?;
             self.new.push(new);
+        } else if is_wish(&m) {
+            // It may be from before there were suggestions. Saving it again only adds that.
+            let new = self.converted(m, key.clone())?;
+            self.new.push(new);
         }
         if is_cut {
             // It was brought in when it still had the words that are cut out now.
@@ -184,6 +188,7 @@ impl Mover<'_> {
     }
 
     fn converted(&mut self, m: Memory, key: String) -> std::result::Result<New, Stopped> {
+        let rule = is_wish(&m);
         // It is a name, or the folder of the project.
         let is_folder = |p: &String| {
             p.starts_with(['/', '\\']) || p.get(1..3).is_some_and(|c| [":\\", ":/"].contains(&c))
@@ -193,12 +198,6 @@ impl Mover<'_> {
             (Some(folder), _) => Some(self.space(folder)?),
             (None, project) => project,
         };
-        // An agent noted there how the user wants things done.
-        let wished = matches!(
-            m.notes.get("wax.memory_type").map(String::as_str),
-            Some("user_preference" | "constraint")
-        );
-        let short = m.text.len() <= LONGEST_SUGGESTION;
         Ok(New {
             text: m.text,
             who: match m.from {
@@ -217,7 +216,7 @@ impl Mover<'_> {
                 None => Some(serde_json::json!({ "wax_1": m.notes }).to_string()),
             },
             until: m.until,
-            rule: wished && short && m.from == From1::Agent,
+            rule,
         })
     }
 
@@ -266,6 +265,14 @@ impl From<wax_v1::Error> for Stopped {
     }
 }
 
+/// Whether an agent noted there how the user wants things done, which is then suggested as a rule.
+fn is_wish(m: &Memory) -> bool {
+    let kind = m.notes.get("wax.memory_type").map(String::as_str);
+    m.from == From1::Agent
+        && matches!(kind, Some("user_preference" | "constraint"))
+        && m.text.len() <= LONGEST_SUGGESTION
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,22 +292,31 @@ mod tests {
             old: Vec::new(),
             spaces: HashMap::new(),
         };
-        for (i, kind) in ["user_preference", "decision", "constraint"].into_iter().enumerate() {
-            let memory = Memory {
-                key: kind.into(),
-                cut: None,
-                text: format!("Always do {kind}."),
-                from: From1::Agent,
-                at: i as i64,
-                until: None,
-                user: None,
-                project: Some("boat".into()),
-                session: None,
-                notes: [("wax.memory_type".to_owned(), kind.to_owned())].into(),
-            };
+        let memories = |notes: bool| {
+            ["user_preference", "decision", "constraint"].into_iter().enumerate().map(move |(i, kind)| {
+                Memory {
+                    key: kind.into(),
+                    cut: None,
+                    text: format!("Always do {kind}."),
+                    from: From1::Agent,
+                    at: i as i64,
+                    until: None,
+                    user: None,
+                    project: Some("boat".into()),
+                    session: None,
+                    notes: notes
+                        .then(|| ("wax.memory_type".to_owned(), kind.to_owned()))
+                        .into_iter()
+                        .collect(),
+                }
+            })
+        };
+        // The first time as an earlier version did, which left it at that.
+        for memory in memories(false).chain(memories(true)) {
             assert!(mover.bring(memory).is_ok());
+            assert!(mover.save().is_ok());
         }
-        assert!(mover.save().is_ok());
+        assert_eq!((done.memories, done.new), (6, 3));
         let look = crate::Shelves::default();
         assert!(wax.rules(&look).unwrap().is_empty());
         let all: Vec<_> = wax.suggestions(&look).unwrap().into_iter().map(|e| e.text.unwrap()).collect();
