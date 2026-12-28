@@ -8,6 +8,7 @@ stays the released version until Wax 2 replaces it.
 | --- | --- |
 | `wax-model` | Runs the small text model on the CPU, with the same output on every processor |
 | `wax-core` | Codes, the index and search, with no files, clock or network |
+| `wax-store` | The log in SQLite, and the index files beside it |
 | `wax` | Puts them together |
 
 ## Build

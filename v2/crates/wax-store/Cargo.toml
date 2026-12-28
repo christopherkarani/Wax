@@ -1,0 +1,25 @@
+[package]
+name = "wax-store"
+description = "Where Wax keeps things: an append-only log in SQLite, and index files beside it that can always be rebuilt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wax-core = { path = "../wax-core" }
+getrandom = "0.4"
+memmap2 = "0.9"
+rusqlite = { version = "0.44", default-features = false, features = ["cache", "fallible_uint"] }
+
+# Apple's systems come with SQLite. A second copy inside an app that also uses the system's would
+# clash with it, so Wax brings its own only elsewhere.
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"
