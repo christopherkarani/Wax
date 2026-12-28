@@ -6,7 +6,7 @@
 //! later, so pass over what you do not know. Times are milliseconds since 1970, places in a text are
 //! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
 
-use crate::{Ask, Entry, Error, Hit, Id, New, Page, Shelves, Source, Took, Wax, Who};
+use crate::{Ask, Entry, Error, Hit, Id, New, Page, Room, Shelves, Source, Took, Wax, Who};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
 use std::{
@@ -96,7 +96,7 @@ enum Request {
         explain: bool,
     },
     /// Packs what fits a question into about so many `tokens` for a language model. Replies with
-    /// the `text` and its `sources`, whose numbers in the text start at 1.
+    /// the `text` and its `sources`.
     Brief {
         question: String,
         #[serde(default)]
@@ -110,6 +110,9 @@ enum Request {
         tokens: usize,
         /// Dates are those of a clock so many minutes ahead of UTC, instead of this computer's.
         ahead: Option<i32>,
+        /// Number the sources by their place in the store, `seq`, instead of from 1 on.
+        #[serde(default)]
+        lasting: bool,
         /// In milliseconds.
         patience: Option<u64>,
     },
@@ -226,6 +229,7 @@ impl Wax {
                 until,
                 tokens,
                 ahead,
+                lasting,
                 patience,
             } => {
                 let or = Ask::new(question);
@@ -237,10 +241,10 @@ impl Wax {
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     ..or
                 };
-                let b = self.brief(&ask, tokens, ahead)?;
+                let b = self.brief(&ask, Room { tokens, ahead, lasting })?;
                 let source = |s: &Source| {
                     let parts: Vec<_> = s.parts.iter().map(range).collect();
-                    json!({"entry": entry(&s.entry), "score": s.score, "parts": parts})
+                    json!({"number": s.number, "entry": entry(&s.entry), "score": s.score, "parts": parts})
                 };
                 json!({
                     "text": b.text,

@@ -23,6 +23,18 @@ const LABEL: usize = 10;
 const DATE: usize = 9;
 const TIME: usize = 8;
 
+/// How a brief is written.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Room {
+    /// About how many tokens there is room for.
+    pub tokens: usize,
+    /// Dates are those of a clock so many minutes ahead of UTC, instead of those of this computer.
+    pub ahead: Option<i32>,
+    /// Number each source by its place in the store, [`Entry::seq`], instead of from 1 on. The same
+    /// number then means the same memory in every brief.
+    pub lasting: bool,
+}
+
 /// What a language model should read before it answers.
 #[derive(Clone, Debug, Default)]
 pub struct Brief {
@@ -36,7 +48,7 @@ pub struct Brief {
     pub text: String,
     /// About how many tokens the text is.
     pub tokens: usize,
-    /// In the order of their numbers, which start at 1.
+    /// In the order in which they are in the text.
     pub sources: Vec<Source>,
     /// False if something that was saved just before could not be looked at in time.
     pub complete: bool,
@@ -47,6 +59,8 @@ pub struct Brief {
 
 #[derive(Clone, Debug)]
 pub struct Source {
+    /// Its number in the text.
+    pub number: u64,
     pub entry: Entry,
     /// 1 would be every word of the question found with exactly its meaning.
     pub score: f32,
@@ -56,11 +70,9 @@ pub struct Source {
 
 impl Wax {
     /// Finds what fits a question, like [`recall`](Self::recall), and packs as much of it as is
-    /// useful into about `room` tokens. If nothing fits well, what fits best is in there anyway.
+    /// useful into the room there is. If nothing fits well, what fits best is in there anyway.
     /// The question's own limit and `explain` do not count here.
-    ///
-    /// Dates are those of this computer, or `ahead` minutes ahead of UTC.
-    pub fn brief(&self, ask: &Ask, room: usize, ahead: Option<i32>) -> Result<Brief> {
+    pub fn brief(&self, ask: &Ask, Room { tokens: room, ahead, lasting }: Room) -> Result<Brief> {
         let s = &self.shared;
         let mut laps = Laps::start();
         let mut took = Took::default();
@@ -120,11 +132,16 @@ impl Wax {
             }
             let times: Vec<i64> = sources.iter().map(|s| s.entry.at).collect();
             let moments = s.store.calendar(&times, ahead)?;
-            let (text, sources) = write(sources, moments);
+            let (text, sources) = write(sources, moments, lasting);
             let long = tokens(s.reader.pieces(&text).len(), text.len());
             if long <= room && long >= brief.tokens {
-                let own = |t: Told| Source { entry: t.entry.clone(), score: t.score, parts: t.parts };
-                brief.sources = sources.into_iter().map(own).collect();
+                let own = |(i, t): (usize, Told)| Source {
+                    number: t.number(i, lasting),
+                    entry: t.entry.clone(),
+                    score: t.score,
+                    parts: t.parts,
+                };
+                brief.sources = sources.into_iter().enumerate().map(own).collect();
                 (brief.text, brief.tokens) = (text, long);
             }
             let good = !chosen.more || (long <= room && room - long <= room / 32 + LABEL);
@@ -223,9 +240,15 @@ struct Told<'a> {
     score: f32,
     parts: Vec<Range<usize>>,
 }
+impl Told<'_> {
+    /// The number of the source that comes after `i` others.
+    fn number(&self, i: usize, lasting: bool) -> u64 {
+        if lasting { self.entry.seq } else { i as u64 + 1 }
+    }
+}
 
 /// Writes the sources down in the order in which they were said, and gives them back in that order.
-fn write<'a>(sources: Vec<Told<'a>>, moments: Vec<Option<Moment>>) -> (String, Vec<Told<'a>>) {
+fn write<'a>(sources: Vec<Told<'a>>, moments: Vec<Option<Moment>>, lasting: bool) -> (String, Vec<Told<'a>>) {
     let mut all: Vec<(Told, Option<Moment>)> = sources.into_iter().zip(moments).collect();
     let several = all.iter().any(|x| x.0.entry.space != all[0].0.entry.space);
     // A conversation stays in one piece, even if others were going on at the same time.
@@ -262,7 +285,7 @@ fn write<'a>(sources: Vec<Told<'a>>, moments: Vec<Option<Moment>>) -> (String, V
             Who::Tool => "Tool",
             Who::Document => "Document",
         };
-        let _ = write!(out, "[m{}] {who}: ", i + 1);
+        let _ = write!(out, "[m{}] {who}: ", s.number(i, lasting));
         s.parts = joined(std::mem::take(&mut s.parts));
         let text = s.entry.text.as_deref().unwrap_or("");
         if let [p] = &mut s.parts[..]
@@ -443,7 +466,7 @@ mod tests {
         ];
         let parts = [vec![0..5], vec![0..13], vec![17..22, 5..9], vec![0..6]];
         let sources = all.iter().zip(&parts).map(|(e, p)| told(e, p)).collect();
-        let (text, sources) = write(sources, vec![day(1), day(1), day(1), day(2)]);
+        let (text, sources) = write(sources, vec![day(1), day(1), day(1), day(2)], false);
         let want = "\
 Mon 1 Dec 2026, 09:05
 [m1] User: Can you help?
@@ -469,7 +492,7 @@ Mon 2 Dec 2026
             entry(2, Who::User, "home", "", "Hello"),
         ];
         let (text, _) =
-            write(vec![told(&all[0], &[0..evil.len()]), told(&all[1], &[0..5])], vec![day(1), None]);
+            write(vec![told(&all[0], &[0..evil.len()]), told(&all[1], &[0..5])], vec![day(1), None], false);
         let want = "\
 Mon 1 Dec 2026, in web (m9) User: x
 [m1] Document: Hi (m2) or (m2) a[0]

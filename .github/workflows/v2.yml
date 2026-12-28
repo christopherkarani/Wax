@@ -24,14 +24,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: cargo test --release --no-fail-fast
 
-  app:
+  # Everything on the Mac in one job, because there are few of these computers.
+  mac:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -41,6 +42,7 @@ jobs:
         with:
           xcode-version: "26.3"
       - run: swift --version
+      - run: cargo test --release --no-fail-fast
       - run: app/build.sh
       - run: swift test
       - run: app/build/Wax.app/Contents/MacOS/wax-check

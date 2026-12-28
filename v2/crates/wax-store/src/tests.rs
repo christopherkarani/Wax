@@ -597,3 +597,31 @@ fn a_kill_at_any_moment_loses_nothing() {
     }
     assert!(saved > 50, "only {saved} saves were tried");
 }
+
+#[test]
+fn calendar() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path(), CODES).unwrap();
+    let at = [0, -1, 1_750_000_000_500, i64::MIN, i64::MAX];
+    let show = |ahead| -> Vec<String> {
+        let one = |m: &Option<Moment>| match m {
+            Some(m) => format!("{}-{}-{} {} {}:{}", m.year, m.month, m.day, m.weekday, m.hour, m.minute),
+            None => "-".into(),
+        };
+        s.calendar(&at, ahead).unwrap().iter().map(one).collect()
+    };
+    assert_eq!(show(Some(0)), ["1970-1-1 4 0:0", "1969-12-31 3 23:59", "2025-6-15 0 15:6", "-", "-"]);
+    assert_eq!(show(Some(-90))[0], "1969-12-31 3 22:30");
+    // The computer that runs this may be anywhere.
+    let near = (-14 * 60..=14 * 60).step_by(15).any(|m| show(Some(m))[2] == show(None)[2]);
+    assert!(near, "{:?}", show(None));
+
+    let day = s.day("2024-02-29").unwrap();
+    let ends = s.calendar(&[day.start, day.end - 1, day.end], None).unwrap();
+    let ends: Vec<_> = ends.iter().flatten().map(|m| (m.month, m.day, m.hour, m.minute)).collect();
+    assert_eq!(ends, [(2, 29, 0, 0), (2, 29, 23, 59), (3, 1, 0, 0)]);
+    for wrong in ["", "now", "2026-02-29", "2026-13-01", "2026-1-1", "2026-01-01 ", "2026/01/01", "é026-01-0"]
+    {
+        assert!(matches!(s.day(wrong), Err(Error::Invalid(_))), "{wrong}");
+    }
+}

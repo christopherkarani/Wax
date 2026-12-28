@@ -21,9 +21,9 @@ pub mod json;
 pub mod reader;
 mod recall;
 
-pub use brief::{Brief, Source};
+pub use brief::{Brief, Room, Source};
 pub use engine::Wax;
-pub use import::Imported;
+pub use import::{Imported, project};
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
-pub use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Saved, Shelves, Stats, Who};
+pub use wax_store::{Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Shelves, Stats, Who};

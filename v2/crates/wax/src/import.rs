@@ -78,11 +78,11 @@ impl Wax {
             let Ok(file) = File::open(file) else { continue };
             let mut lines = BufReader::with_capacity(1 << 16, file);
             let (mut line, mut batch, mut any) = (Vec::new(), Vec::new(), false);
-            let mut project = None;
+            let mut folder = None;
             loop {
                 line.clear();
                 let more = lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0);
-                if let Some(new) = said(&line, &mut project) {
+                if let Some(new) = said(&line, &mut folder) {
                     if new.text.len() <= LONGEST {
                         batch.push(new);
                     } else {
@@ -123,12 +123,51 @@ fn transcripts(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// What a person or the agent said in one line of a transcript, if anything. `project` is the folder
+/// The name of the project that a folder is part of, which is the space for what is said there: the
+/// folder of the whole repository if it is in one, and otherwise the folder itself. `None` for a
+/// folder that is no project, such as the user's own.
+///
+/// The folder may be on another computer, or be gone. Then its name has to do.
+pub fn project(folder: &str) -> Option<String> {
+    let name = |folder: &str| {
+        // Claude Code puts copies of a repository to work in here.
+        let of = ["/.claude/worktrees/", r"\.claude\worktrees\"].iter().find_map(|w| folder.split_once(w));
+        let of = of.map_or(folder, |x| x.0);
+        // Written the way of the computer it is on.
+        of.rsplit(['/', '\\']).find(|p| !p.is_empty()).map(str::to_owned)
+    };
+    let home = std::env::home_dir().filter(|h| h.is_absolute());
+    let whole = Path::new(folder);
+    if home.as_deref().is_some_and(|h| h.starts_with(whole)) {
+        return None;
+    }
+    // The user's own folder may be a repository too, but not one that everything is about.
+    for f in whole.ancestors().take_while(|&f| Some(f) != home.as_deref()) {
+        let git = f.join(".git");
+        if git.is_dir() {
+            return name(f.to_str()?);
+        }
+        // In a second copy this is a file, which says where the repository is.
+        if let Ok(text) = std::fs::read_to_string(&git) {
+            let of = text.trim().strip_prefix("gitdir: ").and_then(|g| g.split_once("/.git/worktrees/"));
+            return name(of.map_or(f.to_str()?, |x| x.0));
+        }
+    }
+    name(folder)
+}
+
+/// Where a conversation takes place.
+struct Folder {
+    path: String,
+    project: Option<String>,
+}
+
+/// What a person or the agent said in one line of a transcript, if anything. `folder` is the one
 /// that the conversation began in, once it is known.
-fn said(line: &[u8], project: &mut Option<String>) -> Option<New> {
+fn said(line: &[u8], folder: &mut Option<Folder>) -> Option<New> {
     let l: Line = serde_json::from_slice(line).ok()?;
-    if project.is_none() && !l.cwd.is_empty() {
-        *project = Some(l.cwd);
+    if folder.is_none() && !l.cwd.is_empty() {
+        *folder = Some(Folder { project: project(&l.cwd), path: l.cwd });
     }
     if l.uuid.is_empty() || l.is_meta || l.is_sidechain || l.is_compact_summary || l.is_api_error_message {
         return None;
@@ -151,16 +190,15 @@ fn said(line: &[u8], project: &mut Option<String>) -> Option<New> {
     if texts.is_empty() {
         return None;
     }
-    // Folders are written the way of the computer that the transcript is from.
-    let folder = project.as_deref().unwrap_or("");
+    let (path, project) = folder.as_ref().map_or(("", &None), |f| (&f.path, &f.project));
     Some(New {
         text: texts.join("\n\n"),
         who,
-        space: folder.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or("claude-code").to_owned(),
+        space: project.clone().unwrap_or_default(),
         thread: l.session_id,
         at: time(&l.timestamp),
         key: Some(format!("claude-code:{}", l.uuid)),
-        meta: Some(serde_json::json!({ "folder": folder }).to_string()),
+        meta: Some(serde_json::json!({ "folder": path }).to_string()),
     })
 }
 
@@ -246,6 +284,33 @@ mod tests {
     }
 
     #[test]
+    fn projects() {
+        let named = |f: &str| project(f);
+        assert_eq!(named("/Users/me/Code/wax/").as_deref(), Some("wax"));
+        assert_eq!(named(r"C:\Code\wax").as_deref(), Some("wax"));
+        assert_eq!(named("/Users/me/wax/.claude/worktrees/calm-fox").as_deref(), Some("wax"));
+        assert_eq!(named(r"C:\wax\.claude\worktrees\calm-fox\v2").as_deref(), Some("wax"));
+        assert_eq!(named("/"), None);
+        assert_eq!(named(""), None);
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(named(home.to_str().unwrap()), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (main, copy) = (dir.path().join("main"), dir.path().join("copy"));
+        std::fs::create_dir_all(main.join("a/b")).unwrap();
+        std::fs::create_dir_all(copy.join("a")).unwrap();
+        assert_eq!(named(main.join("a/b").to_str().unwrap()).as_deref(), Some("b"));
+        std::fs::create_dir(main.join(".git")).unwrap();
+        assert_eq!(named(main.join("a/b").to_str().unwrap()).as_deref(), Some("main"));
+        let git = main.to_str().unwrap().replace('\\', "/");
+        std::fs::write(copy.join(".git"), format!("gitdir: {git}/.git/worktrees/copy\n")).unwrap();
+        assert_eq!(named(copy.join("a").to_str().unwrap()).as_deref(), Some("main"));
+        // Part of a larger repository, but one by itself.
+        std::fs::write(copy.join(".git"), "gitdir: ../.git/modules/copy\n").unwrap();
+        assert_eq!(named(copy.join("a").to_str().unwrap()).as_deref(), Some("copy"));
+    }
+
+    #[test]
     fn only_what_was_said() {
         let line = |kind: &str, content: &str, more: &str| {
             let l = format!(
@@ -279,11 +344,11 @@ mod tests {
         assert!(said(own, &mut None).is_none());
         let queued = br#"{"type":"attachment","uuid":"u","attachment":{"type":"queued_command","prompt":"Also the docs."}}"#;
         assert_eq!(said(queued, &mut None).unwrap().text, "Also the docs.");
-        let mut project = None;
-        assert!(said(br#"{"type":"system","cwd":"/Users/me/wax"}"#, &mut project).is_none());
+        let mut folder = None;
+        assert!(said(br#"{"type":"system","cwd":"/Users/me/wax"}"#, &mut folder).is_none());
         let later =
             br#"{"type":"user","uuid":"u","cwd":"/Users/me/wax/v2/crates","message":{"content":"Go on."}}"#;
-        assert_eq!(said(later, &mut project).unwrap().space, "wax");
+        assert_eq!(said(later, &mut folder).unwrap().space, "wax");
         assert!(line("user", r#""hello""#, r#","isMeta":true"#).is_none());
         assert!(line("user", r#""hello""#, r#","isSidechain":true"#).is_none());
         assert!(line("system", r#""hello""#, "").is_none());

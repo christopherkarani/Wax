@@ -1,0 +1,413 @@
+//! The `wax` command.
+
+mod mcp;
+mod name;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::{
+    fmt,
+    io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
+use wax::{Ask, Entry, Moment, New, Page, Reader, Room, Shelves, Wax, Who};
+
+/// Memory for AI agents, kept on this computer.
+#[derive(Parser)]
+#[command(name = "wax", version, max_term_width = 100)]
+struct Command {
+    /// The folder of the store [default: the one that the Wax app uses]
+    #[arg(long, global = true, env = "WAX_STORE", value_name = "FOLDER", hide_env_values = true)]
+    store: Option<PathBuf>,
+    #[command(subcommand)]
+    what: What,
+}
+
+#[derive(Subcommand)]
+enum What {
+    /// Save a memory
+    Remember {
+        /// What to save. Without it, the text comes from standard input
+        text: Option<String>,
+        /// What it belongs to, such as a project
+        #[arg(long, default_value = "", hide_default_value = true)]
+        space: String,
+        /// Who said it
+        #[arg(long, value_enum, default_value_t = Speaker::User)]
+        who: Speaker,
+    },
+    /// Print what was said about a question, ready for an AI to read
+    Recall {
+        /// A full question or sentence finds more than single words
+        question: String,
+        #[command(flatten)]
+        filter: Filter,
+        /// About how many tokens to print at most
+        #[arg(long, default_value_t = 2000)]
+        tokens: usize,
+    },
+    /// List memories, the newest first
+    List {
+        /// Only what belongs to this
+        #[arg(long)]
+        space: Option<String>,
+        /// How many
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+        /// Only those before this memory
+        #[arg(long, value_name = "MEMORY")]
+        before: Option<String>,
+    },
+    /// Print a memory in full, and what it said before
+    Show {
+        /// Its name, such as m12
+        memory: String,
+    },
+    /// Replace the text of a memory
+    Correct {
+        /// Its name, such as m12
+        memory: String,
+        /// All that it should say from now on
+        text: String,
+        /// Who says so
+        #[arg(long, value_enum, default_value_t = Speaker::User)]
+        who: Speaker,
+    },
+    /// Erase memories for good
+    Forget {
+        /// Their names, such as m12
+        #[arg(required = true)]
+        memories: Vec<String>,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List the spaces, the largest first
+    Spaces,
+    /// Say how much is in the store
+    Stats,
+    /// Check every file of the store, and make damaged index files again
+    Check,
+    /// Save the conversations that Claude Code keeps on this computer
+    Import {
+        /// Where they are [default: ~/.claude/projects]
+        folder: Option<PathBuf>,
+    },
+    /// Give an AI agent tools to use the store, over the Model Context Protocol
+    Mcp {
+        /// The project the agent works on [default: the one of the folder it starts in]
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Do what a request in JSON says, for programs
+    ///
+    /// Without a request, each line of standard input is one, and gets one line back.
+    Call {
+        /// Such as {"do": "stats"}
+        request: Option<String>,
+    },
+}
+
+#[derive(Args)]
+struct Filter {
+    /// Only what belongs to this. May be given several times
+    #[arg(long)]
+    space: Vec<String>,
+    /// Only what was said on this day or later
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    since: Option<String>,
+    /// Only what was said on this day or earlier
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    until: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Speaker {
+    User,
+    Agent,
+    Tool,
+    Document,
+}
+impl From<Speaker> for Who {
+    fn from(s: Speaker) -> Self {
+        match s {
+            Speaker::User => Who::User,
+            Speaker::Agent => Who::Agent,
+            Speaker::Tool => Who::Tool,
+            Speaker::Document => Who::Document,
+        }
+    }
+}
+
+/// What stops a command.
+enum Failure {
+    /// Something to tell the user.
+    Said(String),
+    /// Nobody reads the output any more, as with `wax list | head`.
+    Unread,
+}
+type Outcome<T = ()> = Result<T, Failure>;
+
+impl From<wax::Error> for Failure {
+    fn from(e: wax::Error) -> Self {
+        Self::Said(e.to_string())
+    }
+}
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::BrokenPipe => Self::Unread,
+            _ => Self::Said(e.to_string()),
+        }
+    }
+}
+impl From<String> for Failure {
+    fn from(why: String) -> Self {
+        Self::Said(why)
+    }
+}
+
+fn main() -> ExitCode {
+    let command = Command::parse();
+    // Not locked, because an agent gets its answers from several threads.
+    let mut out = BufWriter::new(io::stdout());
+    match run(command, &mut out).and_then(|()| Ok(out.flush()?)) {
+        Ok(()) | Err(Failure::Unread) => ExitCode::SUCCESS,
+        Err(Failure::Said(why)) => {
+            // What was done before it went wrong comes first.
+            let _ = out.flush();
+            eprintln!("wax: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Where the store is if nobody says otherwise. The app for the Mac uses the same one.
+fn usual_store() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = std::env::home_dir().filter(|h| h.is_absolute());
+    if cfg!(target_vendor = "apple") {
+        Some(home?.join("Library/Application Support/Wax/memory.wax"))
+    } else if cfg!(windows) {
+        Some(set("LOCALAPPDATA").or_else(|| Some(home?.join("AppData/Local")))?.join("Wax/memory.wax"))
+    } else {
+        Some(set("XDG_DATA_HOME").or_else(|| Some(home?.join(".local/share")))?.join("wax/memory.wax"))
+    }
+}
+
+fn run(command: Command, out: &mut impl Write) -> Outcome {
+    let none = "it is not clear where your files are; say where the store is with --store";
+    let folder =
+        command.store.filter(|s| !s.as_os_str().is_empty()).or_else(usual_store).ok_or(none.to_owned())?;
+    if let What::Mcp { project } = command.what {
+        return Ok(mcp::serve(folder, project)?);
+    }
+    // Only what saves something makes a store. Otherwise a mistake in its name would go unseen.
+    let saves = matches!(command.what, What::Remember { .. } | What::Import { .. } | What::Call { .. });
+    if !saves && !folder.exists() {
+        return Err(format!("there is no store in {} yet", folder.display()).into());
+    }
+    let wax = Wax::open(&folder, Reader::bundled())?;
+    match command.what {
+        What::Remember { text, space, who } => {
+            let text = match text {
+                Some(t) => t,
+                None => {
+                    let mut t = String::new();
+                    io::stdin().lock().read_to_string(&mut t)?;
+                    t.trim().to_owned()
+                }
+            };
+            let id = wax.remember(New { text, space, who: who.into(), ..New::default() })?;
+            // One memory is read in no time, and is then ready for the first question.
+            wax.settle(Duration::from_secs(1))?;
+            writeln!(out, "{}", name::of(&wax, id)?)?;
+        }
+        What::Recall { question, filter, tokens } => {
+            let since = filter.since.map(|d| wax.day(&d)).transpose()?.map(|d| d.start);
+            let until = filter.until.map(|d| wax.day(&d)).transpose()?.map(|d| d.end);
+            let shelves = Shelves { spaces: filter.space, ..Shelves::default() };
+            let ask = Ask { shelves, since, until, ..Ask::new(question) };
+            let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
+            if b.text.is_empty() {
+                eprintln!("Nothing was found.");
+            }
+            write!(out, "{}", b.text)?;
+        }
+        What::List { space, limit, before } => {
+            let before = before.map(|b| name::find(&wax, &b)).transpose()?.map(|e| e.seq);
+            let page = Page { space: space.as_deref(), before, most: limit, ended: false };
+            let all = wax.list(page)?;
+            let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
+            for (e, m) in all.iter().zip(moments) {
+                let text = line(e.text.as_deref().unwrap_or(""), 100);
+                writeln!(out, "{:<8} {}  {:<8} {}: {text}", name::Name(e.seq), Time(m), who(e), space_of(e))?;
+            }
+        }
+        What::Show { memory } => {
+            let e = name::find(&wax, &memory)?;
+            let all = wax.history(e.id)?;
+            let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
+            for (i, (e, m)) in all.iter().zip(moments).enumerate() {
+                let state = match (&e.text, e.current) {
+                    (None, _) => ", forgotten",
+                    (_, false) => ", replaced since",
+                    _ => "",
+                };
+                let gap = if i > 0 { "\n" } else { "" };
+                writeln!(out, "{gap}{} {}  {}, {}{state}", name::Name(e.seq), Time(m), who(e), space_of(e))?;
+                let text = e.text.as_deref().unwrap_or("");
+                // A text may have been made to do something to a terminal.
+                match io::stdout().is_terminal() {
+                    true => writeln!(
+                        out,
+                        "{}",
+                        text.replace(|c: char| c.is_control() && c != '\n' && c != '\t', "")
+                    )?,
+                    false => writeln!(out, "{text}")?,
+                }
+            }
+        }
+        What::Correct { memory, text, who } => {
+            let old = name::current(&wax, &memory)?;
+            let id = wax.correct(old.id, &text, who.into())?;
+            wax.settle(Duration::from_secs(1))?;
+            writeln!(out, "{}", name::of(&wax, id)?)?;
+        }
+        What::Forget { memories, yes } => {
+            let all: Vec<Entry> =
+                memories.iter().map(|m| name::current(&wax, m)).collect::<Result<_, _>>()?;
+            if !yes {
+                for e in &all {
+                    eprintln!("{}: {}", name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), 200));
+                }
+                eprint!("Erase this for good, and every older version? [y/N] ");
+                let mut answer = String::new();
+                io::stdin().lock().read_line(&mut answer)?;
+                if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+                    return Err("nothing was erased".to_owned().into());
+                }
+            }
+            let f = wax.forget(&all.iter().map(|e| e.id).collect::<Vec<_>>())?;
+            writeln!(out, "Erased {}.", count(f.ids.len(), "memory", "memories"))?;
+            if !f.complete {
+                writeln!(
+                    out,
+                    "Another program still uses an old index file. It is erased when that is closed."
+                )?;
+            }
+        }
+        What::Spaces => {
+            for (space, n) in wax.spaces()? {
+                let space = if space.is_empty() { "(none)".to_owned() } else { line(&space, 100) };
+                writeln!(out, "{n:>8}  {space}")?;
+            }
+        }
+        What::Stats => {
+            let s = wax.stats()?;
+            let size = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1e6);
+            writeln!(out, "{}", folder.display())?;
+            writeln!(
+                out,
+                "{} in {}",
+                count(s.current as usize, "memory", "memories"),
+                count(s.spaces as usize, "space", "spaces")
+            )?;
+            writeln!(out, "{} not read yet", s.unread)?;
+            writeln!(out, "{} of log, {} of index", size(s.log_bytes), size(s.index_bytes))?;
+        }
+        What::Check => match wax.check()? {
+            0 => writeln!(out, "Everything is as it should be.")?,
+            n => writeln!(
+                out,
+                "{} damaged. Making them again.",
+                count(n, "index file was", "index files were")
+            )?,
+        },
+        What::Import { folder } => {
+            let usual = || std::env::home_dir().map(|h| h.join(".claude/projects"));
+            let folder = folder.or_else(usual).ok_or("say which folder to import".to_owned())?;
+            let i = wax.import_claude_code(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            let (messages, conversations) = (
+                count(i.messages, "message", "messages"),
+                count(i.conversations, "conversation", "conversations"),
+            );
+            writeln!(out, "{messages} in {conversations}, {} of them new.", i.new)?;
+            if i.too_long > 0 {
+                writeln!(out, "Left out {} that are too long.", i.too_long)?;
+            }
+            out.flush()?;
+            read_all(&wax)?;
+        }
+        What::Call { request: Some(r) } => writeln!(out, "{}", wax.call(&r))?,
+        What::Call { request: None } => {
+            for l in io::stdin().lock().lines() {
+                let l = l?;
+                if !l.trim().is_empty() {
+                    writeln!(out, "{}", wax.call(&l))?;
+                    // The other side may wait for it before it goes on.
+                    out.flush()?;
+                }
+            }
+        }
+        What::Mcp { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
+/// Waits for the model to read everything, and says how far it is.
+fn read_all(wax: &Wax) -> Outcome {
+    let mut said = false;
+    while !wax.settle(Duration::from_secs(1))? {
+        let unread = wax.stats()?.unread;
+        if io::stderr().is_terminal() && unread > 0 {
+            eprint!("\rReading them, {unread} to go. You can stop this; Wax goes on when you next use it. ");
+            said = true;
+        }
+    }
+    if said {
+        eprintln!("\nDone.");
+    }
+    Ok(())
+}
+
+fn count(n: usize, one: &str, several: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { several })
+}
+
+fn who(e: &Entry) -> &'static str {
+    match e.who {
+        Who::User => "user",
+        Who::Agent => "agent",
+        Who::Tool => "tool",
+        Who::Document => "document",
+    }
+}
+
+fn space_of(e: &Entry) -> String {
+    if e.space.is_empty() { "-".into() } else { line(&e.space, 60) }
+}
+
+/// The beginning of a text, on one line and without anything that a terminal would act on.
+fn line(text: &str, most: usize) -> String {
+    // Much more than is shown, but not a whole book.
+    let start: String = text.chars().take(4 * most).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let words: Vec<&str> = start.split_whitespace().collect();
+    let mut out = words.join(" ");
+    if let Some((end, _)) = out.char_indices().nth(most) {
+        out.truncate(end);
+        out.push('…');
+    }
+    out
+}
+
+struct Time(Option<Moment>);
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(m) => write!(f, "{:04}-{:02}-{:02} {:02}:{:02}", m.year, m.month, m.day, m.hour, m.minute),
+            None => write!(f, "{:16}", "date unknown"),
+        }
+    }
+}

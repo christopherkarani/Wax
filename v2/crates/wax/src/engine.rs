@@ -3,7 +3,7 @@
 use crate::Reader;
 use std::{
     collections::HashSet,
-    ops::RangeInclusive,
+    ops::{Range, RangeInclusive},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
@@ -13,7 +13,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use wax_store::{Entry, Error, Forgotten, Id, New, Page, Result, Saved, Stats, Store, Todo, Who};
+use wax_store::{Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Stats, Store, Todo, Who};
 
 const ALL: RangeInclusive<u64> = 0..=u64::MAX;
 /// Text the background thread takes on at once, in bytes. A search may have to wait for it.
@@ -106,6 +106,12 @@ impl Wax {
     pub fn get(&self, id: Id) -> Result<Option<Entry>> {
         self.shared.store.entry(id)
     }
+    /// The memory at this place in the store, its [`seq`](Entry::seq), unless it was forgotten.
+    pub fn numbered(&self, seq: u64) -> Result<Option<Entry>> {
+        // Places are never this far along, and SQLite does not know such numbers.
+        let seq = seq.min(i64::MAX as u64);
+        Ok(self.shared.store.entries(&[seq])?.pop())
+    }
     /// Every version of a memory, the oldest first.
     pub fn history(&self, id: Id) -> Result<Vec<Entry>> {
         self.shared.store.history(id)
@@ -120,6 +126,14 @@ impl Wax {
     }
     pub fn stats(&self) -> Result<Stats> {
         self.shared.store.stats()
+    }
+    /// What the clock and the calendar of this computer show at these times.
+    pub fn moments(&self, at: &[i64]) -> Result<Vec<Option<Moment>>> {
+        self.shared.store.calendar(at, None)
+    }
+    /// The first moment of a day on this computer, written as `2026-12-28`, and the first after it.
+    pub fn day(&self, day: &str) -> Result<Range<i64>> {
+        self.shared.store.day(day)
     }
     /// Why the last work in the background failed, if it did. It is tried again.
     pub fn trouble(&self) -> Option<String> {

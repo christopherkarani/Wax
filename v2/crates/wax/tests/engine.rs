@@ -9,6 +9,9 @@ fn said(text: &str) -> New {
 fn texts(a: &Answer) -> Vec<&str> {
     a.hits.iter().map(|h| h.entry.text.as_deref().unwrap()).collect()
 }
+fn room(tokens: usize, ahead: Option<i32>) -> Room {
+    Room { tokens, ahead, lasting: false }
+}
 const LONG: Duration = Duration::from_secs(120);
 
 #[test]
@@ -271,7 +274,7 @@ fn packs_what_fits_into_a_brief() {
         .unwrap()
         .ids;
     let ask = Ask { patience: LONG, ..Ask::new("who made the boiler in the cellar?") };
-    let b = wax.brief(&ask, 2000, Some(0)).unwrap();
+    let b = wax.brief(&ask, room(2000, Some(0))).unwrap();
     assert!(b.complete && b.tokens <= 2000, "{b:?}");
     let sources: Vec<Id> = b.sources.iter().map(|s| s.entry.id).collect();
     assert!(sources.contains(&ids[1]) && sources.contains(&ids[3]), "{}", b.text);
@@ -281,12 +284,19 @@ fn packs_what_fits_into_a_brief() {
     let told: String = part.parts.iter().map(|p| &long[p.clone()]).collect();
     assert!(told.contains("Vaillant in 2009") && told.len() < long.len() / 2);
 
-    let small = wax.brief(&ask, 60, Some(0)).unwrap();
+    let again = wax.brief(&ask, Room { lasting: true, ..room(2000, Some(0)) }).unwrap();
+    assert_eq!(again.sources.len(), b.sources.len());
+    for s in &again.sources {
+        assert_eq!(wax.numbered(s.number).unwrap().unwrap().id, s.entry.id);
+        assert!(again.text.contains(&format!("\n[m{}] ", s.entry.seq)), "{}", again.text);
+    }
+
+    let small = wax.brief(&ask, room(60, Some(0))).unwrap();
     assert!(!small.sources.is_empty() && small.tokens <= 60, "{small:?}");
-    let none = wax.brief(&ask, 5, None).unwrap();
+    let none = wax.brief(&ask, room(5, None)).unwrap();
     assert_eq!((none.text.as_str(), none.tokens, none.sources.len()), ("", 0, 0));
-    assert!(wax.brief(&Ask::new("  "), 500, None).unwrap().text.is_empty());
-    let all = wax.brief(&ask, usize::MAX, None).unwrap();
+    assert!(wax.brief(&Ask::new("  "), room(500, None)).unwrap().text.is_empty());
+    let all = wax.brief(&ask, room(usize::MAX, None)).unwrap();
     assert!(all.sources.len() >= b.sources.len());
 }
 
@@ -309,7 +319,7 @@ fn a_brief_keeps_its_size_and_repeats_nothing() {
     }));
     wax.remember_all(&all).unwrap();
     assert!(wax.settle(LONG).unwrap());
-    let brief = |question: &str, room| wax.brief(&Ask::new(question), room, Some(0)).unwrap();
+    let brief = |question: &str, tokens| wax.brief(&Ask::new(question), room(tokens, Some(0))).unwrap();
     let code = brief("what is the door code?", 100);
     assert!(code.text.len() < 500, "{}", code.text.len());
     let fruit = brief("what fruit does Mira like?", 200).text;

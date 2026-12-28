@@ -10,6 +10,7 @@ use rusqlite::{
 use std::{
     cmp::Reverse,
     fmt,
+    ops::Range,
     path::Path,
     str::FromStr,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -627,6 +628,24 @@ impl Store {
             }))
         };
         at.iter().map(one).collect()
+    }
+
+    /// The first moment of a day here, written as `2026-12-28`, and the first after it.
+    pub fn day(&self, day: &str) -> Result<Range<i64>> {
+        let b = day.as_bytes();
+        let numbers = [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| b.get(i).is_some_and(u8::is_ascii_digit));
+        let found = if numbers && b.len() == 10 && b[4] == b'-' && b[7] == b'-' {
+            // SQLite lets a 30th of February through as the 1st or 2nd of March.
+            let r = self.reader();
+            let mut q = r.db.prepare_cached(
+                "SELECT strftime('%s', ?1, 'utc') * 1000, strftime('%s', ?1, '+1 day', 'utc') * 1000
+                 WHERE date(?1, '+0 days') = ?1",
+            )?;
+            q.query_row([day], |r| Ok(r.get(0)?..r.get(1)?)).optional()?
+        } else {
+            None
+        };
+        found.ok_or(Error::Invalid("a day has to be written like 2026-12-28"))
     }
 
     /// The spaces in use and how many memories each holds, the largest first.
