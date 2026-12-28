@@ -39,7 +39,9 @@ impl Reader {
         cut(text, &at, self.cut).into_iter().map(|r| pieces[r].to_vec()).collect()
     }
 
+    /// Reads one of the [passages](Self::passages) of a text.
     pub fn passage(&self, pieces: &[Piece], m: &mut Meaning) -> Ready {
+        assert!(!pieces.is_empty() && pieces.len() <= wax_model::MAX_PIECES);
         self.model.read(Role::Passage, pieces, m);
         Ready {
             span: pieces[0].start..pieces[pieces.len() - 1].end,

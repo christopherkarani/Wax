@@ -11,6 +11,10 @@ pub enum Role {
     Passage,
 }
 
+/// Has to change whenever this code would make other codes from the same model file: when text is
+/// split, centred or turned differently.
+const READING: u64 = 1;
+
 /// The most word pieces that fit beside the marks the model needs around them.
 pub const MAX_PIECES: usize = MAX_LEN - LEAD - 1;
 /// The start mark, then "query:" or "passage:", which are two pieces.
@@ -59,23 +63,26 @@ impl Model {
                 Err(ModelError::Invalid("the word list is not this model's".into()))
             }
         };
+        let encoder = Encoder::load(f)?;
+        if encoder.vocabulary() != tokenizer.len() {
+            return Err(ModelError::Invalid("the word list is not this model's".into()));
+        }
         Ok(Self {
             lead: [lead("query: ")?, lead("passage: ")?],
-            encoder: Encoder::load(f)?,
+            encoder,
             lean_words: f.array::<f32>("lean.words", DIM)?.to_vec(),
             lean_whole: f.array::<f32>("lean.whole", DIM)?.to_vec(),
             turn: Turn::new(),
-            id: f.id()?,
+            // Mixed, so that a new way of reading counts as a new model.
+            id: (f.id() ^ READING).wrapping_mul(0x9E37_79B9_7F4A_7C15),
             tokenizer,
         })
     }
 
-    /// Identifies the file. Numbers from models with different ids cannot be compared.
+    /// Identifies the file and the way it is read. Numbers from models with different ids cannot be
+    /// compared.
     pub fn id(&self) -> u64 {
         self.id
-    }
-    pub fn encoder(&mut self) -> &mut Encoder {
-        &mut self.encoder
     }
 
     /// Reads at most [`MAX_PIECES`] pieces and ignores the rest.

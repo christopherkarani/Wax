@@ -1,15 +1,15 @@
 //! Finding passages: a shortlist by words and by meaning, then a careful comparison word by word.
 //!
-//! The answer depends only on what is saved, not on how it is cut into segments, so it does not
-//! change when segments are merged.
+//! The answer depends only on what is saved, not on how it is cut into segments or on what was
+//! there before, so it does not change when segments are merged.
 
 use crate::{
     code::{self, BITS, Code, Probe},
-    segment::{BLOCK, Segment},
+    segment::{BLOCK, Segment, count_ones},
 };
 use std::{
     cmp::Reverse,
-    collections::BinaryHeap,
+    collections::{BinaryHeap, HashMap},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -17,16 +17,60 @@ use std::{
 };
 
 /// Passages compared by one thread before it takes more.
-const JOB: usize = 1 << 15;
+const JOB: usize = if cfg!(test) { 2 * BLOCK } else { 1 << 15 };
 /// Below this many passages, starting threads costs more than it saves.
-const WORTH_THREADS: usize = 1 << 16;
+const WORTH_THREADS: usize = if cfg!(test) { 2 * BLOCK } else { 1 << 16 };
+
+/// The passages of one segment that must no longer be found, with what they add to its totals.
+/// Taking that off makes the results the same as if they had never been saved.
+#[derive(Clone, Debug, Default)]
+pub struct Gone {
+    /// One bit per passage, 64 to a word. Missing words count as zero.
+    bits: Vec<u64>,
+    passages: usize,
+    pieces: usize,
+    /// How many of them hold each word piece.
+    counts: HashMap<u16, u32>,
+    ones: Option<Box<[[u64; BITS]; 2]>>,
+}
+
+impl Gone {
+    pub fn add(&mut self, segment: &Segment, passage: usize) {
+        if bit(&self.bits, passage) {
+            return;
+        }
+        if self.bits.len() <= passage / 64 {
+            self.bits.resize(passage / 64 + 1, 0);
+        }
+        self.bits[passage / 64] |= 1 << (passage % 64);
+        let p = segment.passage(passage);
+        self.passages += 1;
+        self.pieces += p.pieces.len();
+        let mut pieces = p.pieces.to_vec();
+        pieces.sort_unstable();
+        pieces.dedup();
+        pieces.into_iter().for_each(|t| *self.counts.entry(t).or_default() += 1);
+        let ones = self.ones.get_or_insert_with(|| Box::new([[0; BITS]; 2]));
+        count_ones(p.codes, &mut ones[0]);
+        count_ones(&[p.vector], &mut ones[1]);
+    }
+    pub fn contains(&self, passage: usize) -> bool {
+        bit(&self.bits, passage)
+    }
+    /// How many passages are gone.
+    pub fn len(&self) -> usize {
+        self.passages
+    }
+    pub fn is_empty(&self) -> bool {
+        self.passages == 0
+    }
+}
 
 /// A segment, and which of its passages must no longer be found.
 #[derive(Clone, Copy)]
 pub struct Part<'a> {
     pub segment: &'a Segment,
-    /// One bit per passage, 64 to a word. Missing words count as zero.
-    pub gone: &'a [u64],
+    pub gone: &'a Gone,
 }
 
 /// Limits a search. The default finds everything.
@@ -44,11 +88,25 @@ fn bit(words: &[u64], i: usize) -> bool {
 }
 
 impl Part<'_> {
+    fn passages(&self) -> usize {
+        self.segment.len() - self.gone.passages
+    }
+    fn pieces(&self) -> usize {
+        self.segment.pieces_total() - self.gone.pieces
+    }
+    /// How many passages hold `piece`.
+    fn count(&self, piece: u16) -> usize {
+        (self.segment.count(piece) - self.gone.counts.get(&piece).copied().unwrap_or(0)) as usize
+    }
+    /// How many codes have bit `i` set: of words, or of passages as a whole.
+    fn ones(&self, whole: bool, i: usize) -> u64 {
+        self.segment.ones(whole)[i] - self.gone.ones.as_ref().map_or(0, |o| o[whole as usize][i])
+    }
     /// Which passages of a block may be found, one bit each.
     fn open(&self, f: &Filter, block: usize) -> u64 {
         let first = block * BLOCK;
         let n = (self.segment.len() - first).min(BLOCK);
-        let mut open = (u64::MAX >> (BLOCK - n)) & !self.gone.get(block).copied().unwrap_or(0);
+        let mut open = (u64::MAX >> (BLOCK - n)) & !self.gone.bits.get(block).copied().unwrap_or(0);
         let mut keep = |ok: &dyn Fn(usize) -> bool| {
             for i in 0..n {
                 open &= !((!ok(first + i) as u64) << i);
@@ -90,17 +148,24 @@ pub struct Asked {
 
 impl Asked {
     /// `None` if the question has no words in it.
+    ///
+    /// # Panics
+    /// If the parts were not all made with the same model. Their codes cannot be compared.
     pub fn new(parts: &[Part], q: &Question) -> Option<Self> {
+        assert!(
+            parts.windows(2).all(|p| p[0].segment.model() == p[1].segment.model()),
+            "two models in one search"
+        );
         assert_eq!(q.words.len(), q.pieces.len() * BITS);
         if q.pieces.is_empty() {
             return None;
         }
-        let sum = |f: &dyn Fn(&Segment) -> usize| parts.iter().map(|p| f(p.segment)).sum::<usize>() as f64;
-        let passages = sum(&|s| s.len());
-        let words = lean(parts, |s| s.ones().0, sum(&|s| s.pieces_total()), 2000.0);
-        let whole = lean(parts, |s| s.ones().1, passages, 200.0);
+        let sum = |f: &dyn Fn(&Part) -> usize| parts.iter().map(f).sum::<usize>() as f64;
+        let passages = sum(&|p| p.passages());
+        let words = lean(parts, false, sum(&|p| p.pieces()), 2000.0);
+        let whole = lean(parts, true, passages, 200.0);
         let weight = |&t: &u16| {
-            let holds = sum(&|s| s.count(t) as usize);
+            let holds = sum(&|p| p.count(t));
             ln(1.0 + (passages - holds + 0.5) / (holds + 0.5)) as f32
         };
         Some(Self {
@@ -144,13 +209,13 @@ pub struct Match {
 /// The codes hold only signs, but how often each sign is positive gives the average back. Half of
 /// it is taken off, and less while there are few codes to go by (`some` is where it is half of
 /// that): this found the most on the LoCoMo benchmark, against none and against all of it.
-fn lean(parts: &[Part], ones: impl Fn(&Segment) -> &[u64], total: f64, some: f64) -> Vec<f32> {
+fn lean(parts: &[Part], whole: bool, total: f64, some: f64) -> Vec<f32> {
     // The average of a number spread like a bell curve around it, from the average of its signs.
     const FROM_SIGNS: f64 = 1.253_314_137_315_5;
     let size = 0.5 * total / (total + some) * FROM_SIGNS / (BITS as f64).sqrt();
     (0..BITS)
         .map(|i| {
-            let ones: u64 = parts.iter().map(|p| ones(p.segment)[i]).sum();
+            let ones: u64 = parts.iter().map(|p| p.ones(whole, i)).sum();
             if total > 0.0 { ((2.0 * ones as f64 / total - 1.0) * size) as f32 } else { 0.0 }
         })
         .collect()
@@ -190,7 +255,7 @@ pub struct Found {
     pub score: f32,
 }
 
-/// Where a passage is. Later in the log is larger.
+/// Where a passage is: its part, then its number there. Later in the log is larger.
 type Place = u64;
 fn place(part: usize, i: usize) -> Place {
     (part as u64) << 32 | i as u64
@@ -201,10 +266,12 @@ fn place(part: usize, i: usize) -> Place {
 /// `parts` must be in log order.
 pub fn search(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Vec<Found> {
     let total: usize = parts.iter().map(|p| p.segment.len()).sum();
+    // "Everything" is a fair thing to ask for, but not a size to set memory aside for.
+    let (by_words_most, by_meaning_most) = (limits.by_words.min(total), limits.by_meaning.min(total));
     let threads = if total < WORTH_THREADS { 1 } else { limits.threads.max(1) };
     let mut places = std::thread::scope(|s| {
-        let words = || by_words(parts, q, f, limits.by_words);
-        let meaning = |threads| by_meaning(parts, &q.whole, f, limits.by_meaning, threads);
+        let words = || by_words(parts, q, f, by_words_most);
+        let meaning = |threads| by_meaning(parts, &q.whole, f, by_meaning_most, threads);
         if threads == 1 {
             return [words(), meaning(1)].concat();
         }
@@ -305,7 +372,7 @@ fn by_words(parts: &[Part], q: &Asked, f: &Filter, k: usize) -> Vec<Place> {
         for (list, w) in &lists {
             for (block, impact) in list.blocks() {
                 if let Some(m) = most.get_mut(block as usize) {
-                    *m += w * impact;
+                    *m = m.saturating_add(w * impact);
                 }
             }
         }
@@ -320,7 +387,7 @@ fn by_words(parts: &[Part], q: &Asked, f: &Filter, k: usize) -> Vec<Place> {
         'part: for (level, blocks) in order.iter().enumerate().rev() {
             for &b in blocks {
                 if let Some((bar, _)) = best.bar() {
-                    if (level as u32 + 1) * step <= bar {
+                    if (level as u32 + 1).saturating_mul(step) <= bar {
                         break 'part;
                     }
                     if most[b as usize] < bar {
@@ -330,7 +397,8 @@ fn by_words(parts: &[Part], q: &Asked, f: &Filter, k: usize) -> Vec<Place> {
                 let mut score = [0u32; BLOCK];
                 for (list, w) in &lists {
                     for &[i, impact] in list.in_block(b) {
-                        score[i as usize % BLOCK] += w * impact as u32;
+                        let s = &mut score[i as usize % BLOCK];
+                        *s = s.saturating_add(w * impact as u32);
                     }
                 }
                 let mut open = p.open(f, b as usize);
@@ -417,6 +485,7 @@ mod tests {
     };
     use std::sync::Arc;
 
+    #[derive(Clone)]
     struct Item {
         pieces: Vec<u16>,
         codes: Vec<Code>,
@@ -470,13 +539,7 @@ mod tests {
         }
     }
     /// The same search, done the slow and obvious way.
-    fn slow(
-        items: &[Item],
-        gone: &dyn Fn(usize) -> bool,
-        q: &Asked,
-        f: &Filter,
-        k: usize,
-    ) -> Vec<(u64, f32)> {
+    fn slow(items: &[Item], q: &Asked, f: &Filter, k: usize) -> Vec<(u64, f32)> {
         let n = items.len() as f64;
         let w: Vec<f32> = q
             .pieces
@@ -488,8 +551,7 @@ mod tests {
             .collect();
         let ok = |i: usize| {
             let x = &items[i];
-            !gone(i)
-                && f.shelves.is_none_or(|s| bit(s, x.shelf as usize))
+            f.shelves.is_none_or(|s| bit(s, x.shelf as usize))
                 && f.since.is_none_or(|t| x.at >= t)
                 && f.until.is_none_or(|t| x.at < t)
         };
@@ -551,33 +613,34 @@ mod tests {
                 until: (round % 5 == 3).then_some(700),
             };
             let k = 1 + r.below(40) as usize;
-            let whole = segment(&all);
-            let one = Asked::new(&[Part { segment: &whole, gone: &[] }], &q).unwrap();
-            let want = slow(&all, &|i| dead[i], &one, &f, k);
+            // As if the dead ones had never been there.
+            let alive: Vec<Item> = all.iter().zip(&dead).filter(|x| !x.1).map(|x| x.0.clone()).collect();
+            let one = Asked::new(&[Part { segment: &segment(&alive), gone: &Gone::default() }], &q).unwrap();
+            let want = slow(&alive, &one, &f, k);
             for cuts in [0, 1, 4] {
                 let mut at: Vec<usize> =
                     (0..cuts).map(|_| r.below(n as u64) as usize).chain([0, n]).collect();
                 at.sort_unstable();
-                let made: Vec<(Segment, Vec<u64>)> = at
+                let made: Vec<(Segment, Gone)> = at
                     .windows(2)
                     .map(|w| {
-                        let mut gone = vec![0u64; (w[1] - w[0]).div_ceil(64)];
-                        (w[0]..w[1])
-                            .filter(|&i| dead[i])
-                            .for_each(|i| gone[(i - w[0]) / 64] |= 1 << ((i - w[0]) % 64));
-                        (segment(&all[w[0]..w[1]]), gone)
+                        let (segment, mut gone) = (segment(&all[w[0]..w[1]]), Gone::default());
+                        (w[0]..w[1]).filter(|&i| dead[i]).for_each(|i| gone.add(&segment, i - w[0]));
+                        (segment, gone)
                     })
                     .collect();
                 let parts: Vec<Part> = made.iter().map(|(segment, gone)| Part { segment, gone }).collect();
                 let q = Asked::new(&parts, &q).unwrap();
                 assert_eq!((&q.probes, &q.whole), (&one.probes, &one.whole));
-                let limits = Limits { by_words: k, by_meaning: k, threads: 1 };
+                let limits = Limits { by_words: k, by_meaning: k, threads: 1 + cuts };
                 let got = search(&parts, &q, &f, limits);
                 assert_eq!(got.iter().map(|f| (f.entry, f.score)).collect::<Vec<_>>(), want, "round {round}");
-                assert_eq!(
-                    by_meaning(&parts, &q.whole, &f, k, 1).len(),
-                    by_meaning(&parts, &q.whole, &f, k, 3).len()
-                );
+                let near = |threads| {
+                    let mut p = by_meaning(&parts, &q.whole, &f, k, threads);
+                    p.sort_unstable();
+                    p
+                };
+                assert_eq!(near(1), near(3));
                 for h in &got {
                     let s = parts[h.part as usize].segment;
                     let why = q.explain(s, h.passage as usize);
@@ -597,8 +660,14 @@ mod tests {
         };
         assert!(find(&[]).is_empty());
         let s = segment(&items(&mut r, 9));
-        assert!(Asked::new(&[Part { segment: &s, gone: &[] }], &Question::default()).is_none());
-        assert!(find(&[Part { segment: &s, gone: &[u64::MAX] }]).is_empty());
+        assert!(Asked::new(&[Part { segment: &s, gone: &Gone::default() }], &Question::default()).is_none());
+        let mut gone = Gone::default();
+        (0..9).for_each(|i| gone.add(&s, i));
+        assert!(find(&[Part { segment: &s, gone: &gone }]).is_empty());
+        let all = Limits { by_words: usize::MAX, by_meaning: usize::MAX, threads: usize::MAX };
+        let parts = [Part { segment: &s, gone: &Gone::default() }];
+        let found = search(&parts, &Asked::new(&parts, &q).unwrap(), &Filter::default(), all);
+        assert_eq!(found.len(), 6, "nine passages of six entries");
     }
 
     #[test]

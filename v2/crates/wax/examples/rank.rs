@@ -12,15 +12,13 @@ use std::{
     sync::{Arc, atomic::*},
     time::Instant,
 };
-use wax::{
-    core::{
-        index::{Asked, Filter, Limits, Part, search},
-        passage::Cut,
-        segment::{Aligned, Passage, Segment},
-    },
-    model::{Meaning, Model},
-    reader::{Reader, Ready},
+use wax::reader::{Reader, Ready};
+use wax_core::{
+    index::{Asked, Filter, Gone, Limits, Part, search},
+    passage::Cut,
+    segment::{Aligned, Passage, Segment},
 };
+use wax_model::{Meaning, Model};
 
 fn each<T: Send + Default + Clone>(n: usize, f: impl Fn(usize, &mut Meaning) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
@@ -88,15 +86,15 @@ fn main() {
             .collect();
         let data = Segment::build(&passages, reader.model().tokenizer.len(), reader.model().id());
         let segment = Segment::open(Arc::new(Aligned::new(&data))).unwrap();
-        let parts = [Part { segment: &segment, gone: &[] }];
+        let parts = [Part { segment: &segment, gone: &Gone::default() }];
         let one = [json!({"qid": jobs[i]["qid"], "query": jobs[i]["query"]})];
         let questions = jobs[i]["queries"].as_array().map_or(&one[..], |q| q);
         let mut out = String::new();
         for q in questions {
             let asked = reader.question(q["query"].as_str().unwrap(), m);
-            let asked = Asked::new(&parts, &asked).expect("a question has words in it");
-            let found = search(&parts, &asked, &Filter::default(), Limits::default());
-            let ranked: Vec<&Value> = found.iter().map(|f| &docs[f.entry as usize]["id"]).collect();
+            let asked = Asked::new(&parts, &asked);
+            let found = asked.map(|a| search(&parts, &a, &Filter::default(), Limits::default()));
+            let ranked: Vec<&Value> = found.iter().flatten().map(|f| &docs[f.entry as usize]["id"]).collect();
             out += &format!("{}\n", json!({"qid": q["qid"], "ranked": ranked}));
         }
         out

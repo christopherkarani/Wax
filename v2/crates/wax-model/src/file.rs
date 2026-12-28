@@ -1,6 +1,8 @@
-//! The model file: named arrays, each starting on a 64-byte boundary so it can be used in place.
+//! The model file: a marker, a checksum of the rest, then named arrays, each starting on a 64-byte
+//! boundary so it can be used in place.
 
 use std::{collections::HashMap, fmt, ops::Range, path::Path, sync::Arc};
+use wax_core::checksum;
 
 pub const MAGIC: &[u8; 8] = b"WAXMODL1";
 const ALIGN: usize = 64;
@@ -69,21 +71,28 @@ impl<T: Plain> std::ops::Deref for Array<T> {
         unsafe { std::slice::from_raw_parts(b.as_ptr().cast(), b.len() / size_of::<T>()) }
     }
 }
-/// Types that any bit pattern is a valid value of.
-pub trait Plain: Copy {
+/// Types stored in a model file.
+///
+/// # Safety
+/// Any bits must be a valid value of the type, and it must need at most 64-byte alignment.
+pub unsafe trait Plain: Copy {
     const KIND: Kind;
 }
-impl Plain for i8 {
+// SAFETY: a plain number.
+unsafe impl Plain for i8 {
     const KIND: Kind = Kind::I8;
 }
-impl Plain for f32 {
+// SAFETY: a plain number.
+unsafe impl Plain for f32 {
     const KIND: Kind = Kind::F32;
 }
-impl Plain for u8 {
+// SAFETY: a plain number.
+unsafe impl Plain for u8 {
     const KIND: Kind = Kind::Bytes;
 }
 
 pub struct ModelFile {
+    id: u64,
     bytes: Arc<Bytes>,
     index: HashMap<String, (u8, Range<usize>)>,
 }
@@ -118,6 +127,10 @@ impl ModelFile {
         if take(8)? != MAGIC {
             return Err(bad("it does not start with the model marker"));
         }
+        let id = u64::from_le_bytes(take(8)?.try_into().unwrap());
+        if checksum(&b[16..]) != id {
+            return Err(bad("its contents have changed"));
+        }
         let count = u32::from_le_bytes(take(4)?.try_into().unwrap());
         let mut index = HashMap::new();
         for _ in 0..count {
@@ -133,12 +146,12 @@ impl ModelFile {
             }
             index.insert(name, (kind, start..end));
         }
-        Ok(Self { bytes: Arc::new(bytes), index })
+        Ok(Self { id, bytes: Arc::new(bytes), index })
     }
 
-    /// Tells files with different contents apart.
-    pub fn id(&self) -> Result<u64, ModelError> {
-        Ok(u64::from_le_bytes(self.array::<u8>("id", 8)?[..].try_into().unwrap()))
+    /// The checksum of the contents, which tells different files apart.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The array called `name`, which must hold exactly `len` values.
@@ -174,14 +187,11 @@ impl Builder {
     pub fn bytes(&mut self, name: &str, v: &[u8]) {
         self.0.push((name.into(), Kind::Bytes, v.to_vec()));
     }
-    pub fn finish(mut self) -> Vec<u8> {
-        // FNV-1a over everything.
-        let all = self.0.iter().flat_map(|(n, _, d)| n.as_bytes().iter().chain(d));
-        let id = all.fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01B3));
-        self.bytes("id", &id.to_le_bytes());
-        let head = 12 + self.0.iter().map(|(n, ..)| 1 + n.len() + 1 + 16).sum::<usize>();
+    pub fn finish(self) -> Vec<u8> {
+        let head = 20 + self.0.iter().map(|(n, ..)| 1 + n.len() + 1 + 16).sum::<usize>();
         let mut at = head.next_multiple_of(ALIGN);
         let mut out = Vec::from(MAGIC);
+        out.extend([0; 8]);
         out.extend((self.0.len() as u32).to_le_bytes());
         for (name, kind, data) in &self.0 {
             out.push(name.len() as u8);
@@ -196,6 +206,8 @@ impl Builder {
             out.extend(data);
         }
         out.resize(out.len().next_multiple_of(ALIGN), 0);
+        let id = checksum(&out[16..]);
+        out[8..16].copy_from_slice(&id.to_le_bytes());
         out
     }
 }
@@ -218,9 +230,12 @@ mod tests {
         assert!(f.array::<f32>("a", 3).is_err());
         assert!(f.any::<i8>("a").is_err());
         assert!(f.any::<i8>("nope").is_err());
-        assert!(
-            f.id().unwrap() != ModelFile::from_bytes(&Builder::default().finish()).unwrap().id().unwrap()
-        );
+        assert_ne!(f.id(), ModelFile::from_bytes(&Builder::default().finish()).unwrap().id());
+        for i in 0..data.len() {
+            let mut bad = data.clone();
+            bad[i] ^= 1;
+            assert!(ModelFile::from_bytes(&bad).is_err(), "byte {i}");
+        }
         for cut in [0, 7, 11, 20, 40, data.len() - 65] {
             assert!(ModelFile::from_bytes(&data[..cut]).is_err(), "cut at {cut}");
         }

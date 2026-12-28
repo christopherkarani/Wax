@@ -116,7 +116,7 @@ impl Encoder {
             Ok(Norm { w: f.array(&format!("{name}.w"), DIM)?, b: f.array(&format!("{name}.b"), DIM)? })
         };
         let words = f.any::<i8>("words.w")?;
-        if words.is_empty() || words.len() % DIM != 0 {
+        if words.len() % DIM != 0 || words.len() / DIM <= crate::tokenizer::UNKNOWN as usize {
             return Err(ModelError::Invalid("the word table has the wrong size".into()));
         }
         Ok(Self {
@@ -151,6 +151,11 @@ impl Encoder {
     pub fn set_isa(&mut self, isa: Isa) {
         assert!(Isa::available().contains(&isa), "this CPU cannot run {isa:?}");
         self.isa = isa;
+    }
+
+    /// The number of word pieces the model knows.
+    pub fn vocabulary(&self) -> usize {
+        self.word_scale.len()
     }
 
     /// One row of [`DIM`] numbers for every token, in `out`. Tokens past [`MAX_LEN`] are ignored.

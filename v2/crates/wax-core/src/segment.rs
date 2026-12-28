@@ -3,15 +3,20 @@
 //! A segment holds everything needed to find a passage and nothing that is not in the log, so a
 //! damaged one is thrown away and built again. Passages stay in the order they were saved.
 
-use crate::code::{BITS, Code};
+use crate::{
+    checksum,
+    code::{BITS, Code},
+};
 use std::{fmt, ops::Range, sync::Arc};
 
 /// Passages per block of the word list. Whole blocks that cannot win are skipped.
-pub const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 const MAGIC: &[u8; 8] = b"WAXSEG01";
 const ALIGN: usize = 64;
 const SECTIONS: usize = 14;
-const HEADER: usize = 8 + 4 * 2 + 8 * 3 + 8 * (SECTIONS + 1) + 8;
+/// The marker, the number of passages, the size of the vocabulary and the model; then where each
+/// section starts, where the last one ends, and the checksum of each; then the checksum of all that.
+const HEADER: usize = 24 + 8 * (2 * SECTIONS + 1) + 8;
 
 /// The parts of BM25 that do not depend on the question, worked out when a segment is built. The
 /// typical length is a constant, not this store's average, so that a passage's numbers do not
@@ -110,9 +115,14 @@ const START: usize = 11;
 const POST: usize = 12;
 const ONES: usize = 13;
 
+/// Item `i` of a list that says where each thing starts and, one further on, where it ends.
+fn range(starts: &[u32], i: usize) -> Range<usize> {
+    starts[i] as usize..starts[i + 1] as usize
+}
+
 /// The blocks that hold one word piece.
 #[derive(Clone, Copy)]
-pub struct Postings<'a> {
+pub(crate) struct Postings<'a> {
     /// Block numbers, ascending, each with the best impact inside it.
     blocks: &'a [[u32; 2]],
     starts: &'a [u32],
@@ -120,12 +130,13 @@ pub struct Postings<'a> {
 }
 impl<'a> Postings<'a> {
     pub fn blocks(&self) -> impl Iterator<Item = (u32, u32)> + 'a {
-        self.blocks.iter().map(|b| (b[0], b[1]))
+        // An impact is at most 255. Anything else is damage, and must not overflow a sum.
+        self.blocks.iter().map(|b| (b[0], b[1] & 255))
     }
     /// The passages of `block` that hold the piece: position in the block, and impact.
     pub fn in_block(&self, block: u32) -> &'a [[u8; 2]] {
         match self.blocks.binary_search_by_key(&block, |b| b[0]) {
-            Ok(i) => self.posts.get(self.starts[i] as usize..self.starts[i + 1] as usize).unwrap_or(&[]),
+            Ok(i) => self.posts.get(range(self.starts, i)).unwrap_or(&[]),
             Err(_) => &[],
         }
     }
@@ -134,12 +145,19 @@ impl<'a> Postings<'a> {
 impl Segment {
     /// Lays out `passages`, which must be in log order. `vocabulary` is the number of word pieces
     /// the model knows, and `model` identifies the model that made the codes.
+    ///
+    /// # Panics
+    /// If the passages are out of order, one does not have a code for each piece, or there are more
+    /// than 2^32 pieces in all, which is about 17 million long passages. A segment made from such
+    /// passages would look sound and give wrong answers.
     pub fn build(passages: &[Passage], vocabulary: usize, model: u64) -> Vec<u8> {
         let total: usize = passages.iter().map(|p| p.pieces.len()).sum();
+        assert!(u32::try_from(total).is_ok(), "too many word pieces for one segment");
+        assert!(passages.is_sorted_by_key(|p| p.entry), "passages are out of order");
+        assert!(passages.iter().all(|p| p.pieces.len() == p.codes.len()), "a piece has no code");
         let mut found: Vec<u64> = Vec::with_capacity(total);
         let mut sorted = Vec::new();
         for (i, p) in passages.iter().enumerate() {
-            debug_assert_eq!(p.pieces.len(), p.codes.len());
             sorted.clear();
             sorted.extend_from_slice(p.pieces);
             sorted.sort_unstable();
@@ -202,9 +220,12 @@ impl Segment {
         w.section(blocks.iter().flat_map(|b| b.map(u32::to_le_bytes)));
         w.section(starts.iter().map(|x| x.to_le_bytes()));
         w.section(posts.into_iter());
-        let words = ones(passages.iter().flat_map(|p| p.codes));
-        let whole = ones(passages.iter().map(|p| &p.vector));
-        w.section(words.iter().chain(&whole).map(|x| x.to_le_bytes()));
+        let mut ones = [[0; BITS]; 2];
+        for p in passages {
+            count_ones(p.codes, &mut ones[0]);
+            count_ones(&[p.vector], &mut ones[1]);
+        }
+        w.section(ones.iter().flatten().map(|x| x.to_le_bytes()));
         w.finish()
     }
 
@@ -220,17 +241,21 @@ impl Segment {
             return Err(Damaged("it was loaded at an odd address"));
         }
         let long = |i: usize| u64::from_le_bytes(head[i..i + 8].try_into().unwrap());
-        if hash(&head[..HEADER - 8]) != long(HEADER - 8) {
+        if checksum(&head[..HEADER - 8]) != long(HEADER - 8) {
             return Err(Damaged("its header does not add up"));
         }
         let passages = u32::from_le_bytes(head[8..12].try_into().unwrap()) as usize;
         let vocabulary = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
-        let at: [usize; SECTIONS + 1] = std::array::from_fn(|i| long(40 + 8 * i) as usize);
-        if at[SECTIONS] != b.len() || at.windows(2).any(|w| w[0] > w[1]) || at.iter().any(|a| a % 8 != 0) {
+        let at: [u64; SECTIONS + 1] = std::array::from_fn(|i| long(24 + 8 * i));
+        if at[SECTIONS] != b.len() as u64
+            || at.windows(2).any(|w| w[0] > w[1])
+            || at.iter().any(|a| !a.is_multiple_of(ALIGN as u64))
+        {
             return Err(Damaged("its parts are misplaced"));
         }
-        let s = Self { passages, model: long(16), at, bytes: bytes.clone() };
-        let sized = |i: usize, each: usize, n: usize| at[i + 1] - at[i] >= each * n;
+        // In 64 bits, so that a damaged count cannot wrap around on a 32-bit system.
+        let sized = |i: usize, each: u64, n: usize| at[i + 1] - at[i] >= each * n as u64;
+        let s = Self { passages, model: long(16), at: at.map(|a| a as usize), bytes: bytes.clone() };
         if !(sized(ENTRY, 8, passages)
             && sized(SPAN, 8, passages)
             && sized(SHELF, 4, passages)
@@ -241,30 +266,34 @@ impl Segment {
             && sized(COUNT, 4, vocabulary)
             && sized(PIECE, 2, s.pieces_total())
             && sized(CODE, 48, s.pieces_total())
-            && sized(ONES, 8, 2 * BITS)
-            && long(24) as usize == vocabulary)
+            && sized(ONES, 8, 2 * BITS))
         {
             return Err(Damaged("a part is too short"));
         }
         Ok(s)
     }
 
-    /// Reads the whole segment and compares it with the checksum made when it was built.
+    /// Reads the whole segment and compares it with the checksums made when it was built.
     pub fn check(&self) -> Result<(), Damaged> {
         let b = (*self.bytes).as_ref();
-        let want = u64::from_le_bytes(b[32..40].try_into().unwrap());
-        if hash(&b[self.at[0]..]) == want { Ok(()) } else { Err(Damaged("its contents have changed")) }
+        let sums = b[24 + 8 * (SECTIONS + 1)..].as_chunks::<8>().0;
+        for (at, sum) in self.at.windows(2).zip(sums) {
+            if checksum(&b[at[0]..at[1]]) != u64::from_le_bytes(*sum) {
+                return Err(Damaged("its contents have changed"));
+            }
+        }
+        Ok(())
     }
 
     fn all<T: Plain>(&self, section: usize) -> &[T] {
         let b = &(*self.bytes).as_ref()[self.at[section]..self.at[section + 1]];
-        // SAFETY: `open` checked that sections start on 8-byte boundaries, which suits every `Plain`
-        // type, and any bits are a valid value of one.
+        assert!(b.as_ptr().cast::<u64>().is_aligned(), "the bytes of an open segment have moved");
+        // SAFETY: an 8-byte boundary suits every `Plain` type, and any bits are a valid value of one.
         unsafe { std::slice::from_raw_parts(b.as_ptr().cast(), b.len() / size_of::<T>()) }
     }
-    /// How many of the word codes have each bit set, then the same for the passages as a whole.
-    pub fn ones(&self) -> (&[u64], &[u64]) {
-        self.all(ONES)[..2 * BITS].split_at(BITS)
+    /// How many codes have each bit set: of word pieces, or of passages as a whole.
+    pub(crate) fn ones(&self, whole: bool) -> &[u64] {
+        &self.all(ONES)[whole as usize * BITS..][..BITS]
     }
     /// The number of word pieces in all passages together.
     pub fn pieces_total(&self) -> usize {
@@ -300,8 +329,7 @@ impl Segment {
         self.all(CODE).get(self.pieces_of(i)).unwrap_or(&[])
     }
     fn pieces_of(&self, i: usize) -> Range<usize> {
-        let first = self.all::<u32>(FIRST);
-        first[i] as usize..first[i + 1] as usize
+        range(self.all(FIRST), i)
     }
     pub fn passage(&self, i: usize) -> Passage<'_> {
         let span = self.all::<[u32; 2]>(SPAN)[i];
@@ -325,28 +353,27 @@ impl Segment {
     pub fn count(&self, piece: u16) -> u32 {
         self.all::<u32>(COUNT).get(piece as usize).copied().unwrap_or(0)
     }
-    pub fn postings(&self, piece: u16) -> Postings<'_> {
+    pub(crate) fn postings(&self, piece: u16) -> Postings<'_> {
         let terms = self.all::<u32>(TERM);
         let (a, b) = match terms.get(piece as usize..piece as usize + 2) {
             Some(t) => (t[0] as usize, t[1] as usize),
             None => (0, 0),
         };
         let (blocks, starts) = (self.all::<[u32; 2]>(BLOCKS), self.all::<u32>(START));
-        match (blocks.get(a..b), starts.get(a..b + 1)) {
+        match (blocks.get(a..b), starts.get(a..b.saturating_add(1))) {
             (Some(blocks), Some(starts)) => Postings { blocks, starts, posts: self.all(POST) },
             _ => Postings { blocks: &[], starts: &[], posts: &[] },
         }
     }
 }
 
-fn ones<'a>(codes: impl Iterator<Item = &'a Code>) -> [u64; BITS] {
-    let mut n = [0; BITS];
+/// Adds to `n` how many of `codes` have each bit set.
+pub(crate) fn count_ones(codes: &[Code], n: &mut [u64; BITS]) {
     for c in codes {
         for (i, n) in n.iter_mut().enumerate() {
             *n += c[i / 64] >> (i % 64) & 1;
         }
     }
-    n
 }
 
 struct Writer {
@@ -359,7 +386,6 @@ impl Writer {
         out.extend((passages as u32).to_le_bytes());
         out.extend((vocabulary as u32).to_le_bytes());
         out.extend(model.to_le_bytes());
-        out.extend((vocabulary as u64).to_le_bytes());
         out.resize(HEADER.next_multiple_of(ALIGN), 0);
         Self { out, at: Vec::new() }
     }
@@ -370,33 +396,15 @@ impl Writer {
     }
     fn finish(mut self) -> Vec<u8> {
         self.at.push(self.out.len() as u64);
-        let body = hash(&self.out[self.at[0] as usize..]);
-        self.out[32..40].copy_from_slice(&body.to_le_bytes());
-        for (i, a) in self.at.iter().enumerate() {
-            self.out[40 + 8 * i..][..8].copy_from_slice(&a.to_le_bytes());
+        let sums: Vec<u64> =
+            self.at.windows(2).map(|w| checksum(&self.out[w[0] as usize..w[1] as usize])).collect();
+        for (i, x) in self.at.iter().chain(&sums).enumerate() {
+            self.out[24 + 8 * i..][..8].copy_from_slice(&x.to_le_bytes());
         }
-        let head = hash(&self.out[..HEADER - 8]);
+        let head = checksum(&self.out[..HEADER - 8]);
         self.out[HEADER - 8..HEADER].copy_from_slice(&head.to_le_bytes());
         self.out
     }
-}
-
-/// A quick checksum for catching damage, not tampering. Reads 32 bytes a step.
-pub fn hash(b: &[u8]) -> u64 {
-    const M: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut lanes = [1u64, 2, 3, 4].map(|i| M.wrapping_mul(i) ^ b.len() as u64);
-    let mix = |h: u64, w: u64| (h ^ w).wrapping_mul(M).rotate_left(29);
-    let (chunks, rest) = b.as_chunks::<32>();
-    for c in chunks {
-        for (l, w) in lanes.iter_mut().zip(c.as_chunks::<8>().0) {
-            *l = mix(*l, u64::from_le_bytes(*w));
-        }
-    }
-    let mut h = lanes.into_iter().fold(M, mix);
-    for &b in rest {
-        h = mix(h, b as u64 + 1);
-    }
-    h ^ h >> 32
 }
 
 #[cfg(test)]
@@ -460,6 +468,15 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "a piece has no code")]
+    fn a_piece_without_a_code_is_refused() {
+        let s = sample(3);
+        let mut p = passages(&s);
+        p[1].codes = &p[1].codes[1..];
+        Segment::build(&p, 2000, 7);
+    }
+
+    #[test]
     fn damage_is_noticed_and_never_reads_out_of_bounds() {
         let s = sample(100);
         let good = Segment::build(&passages(&s), 2000, 7);
@@ -472,6 +489,11 @@ mod tests {
             let mut bad = good.clone();
             let at = r.below(good.len() as u64) as usize;
             bad[at] ^= 1 << r.below(8);
+            if at < HEADER && r.below(2) == 0 {
+                // Damage that the header's own checksum does not show.
+                let sum = checksum(&bad[..HEADER - 8]).to_le_bytes();
+                bad[HEADER - 8..HEADER].copy_from_slice(&sum);
+            }
             let Ok(seg) = open(&bad) else { continue };
             assert!(
                 seg.check().is_err() || (HEADER..HEADER.next_multiple_of(ALIGN)).contains(&at),

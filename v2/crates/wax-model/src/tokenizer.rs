@@ -52,7 +52,11 @@ impl Tokenizer {
     }
 
     /// Splits text into pieces, without the start and end markers.
+    ///
+    /// # Panics
+    /// If the text is 4 GB or more.
     pub fn pieces(&self, text: &str) -> Vec<Piece> {
+        assert!(u32::try_from(text.len()).is_ok(), "a text of 4 GB or more");
         let mut out = Vec::with_capacity(text.len() / 4 + 4);
         let mut word = Word::default();
         for (at, c) in text.char_indices() {
@@ -66,7 +70,8 @@ impl Tokenizer {
             }
             if is_cjk(c) {
                 self.flush(&mut word, &mut out);
-                word.push(c, at, end);
+                // Some of these are only another way to write a more common one.
+                c.nfd().for_each(|c| word.push(c, at, end));
                 self.flush(&mut word, &mut out);
                 continue;
             }
@@ -193,5 +198,30 @@ mod tests {
         let long = "a".repeat(101);
         assert_eq!(t.pieces(&long), [Piece { id: UNKNOWN, start: 0, end: 101 }]);
         assert!(t.pieces(" \n\t\u{200b}").is_empty());
+    }
+
+    /// The real word list, from Wax 1.
+    fn real() -> Tokenizer {
+        let path = "/../../../Sources/WaxBertTokenizer/Resources/bert_tokenizer_vocab.txt";
+        Tokenizer::new(&std::fs::read_to_string([env!("CARGO_MANIFEST_DIR"), path].concat()).unwrap())
+    }
+
+    #[test]
+    fn every_character_is_split_as_it_always_was() {
+        let t = real();
+        let ids: Vec<u8> = ('\0'..=char::MAX)
+            .flat_map(|c| t.pieces(&format!("a{c}b {c}")).into_iter().map(|p| p.id).chain([0]))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        // If this fails, a compiler or library now treats some letters differently, and saved codes
+        // no longer match new ones: change `READING` in model.rs.
+        assert_eq!(wax_core::checksum(&ids), 0xB2335DFCE29A18F6);
+    }
+
+    #[test]
+    fn rare_forms_of_common_characters_are_the_common_one() {
+        let t = real();
+        let name = |s: &str| t.pieces(s).iter().map(|p| t.name(p.id).to_owned()).collect::<Vec<_>>();
+        assert_eq!(name("\u{F963}\u{FA19}"), ["北", "神"]);
     }
 }

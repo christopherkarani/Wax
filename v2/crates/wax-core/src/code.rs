@@ -35,7 +35,8 @@ impl Probe {
     pub fn new(v: &[f32]) -> Self {
         debug_assert_eq!(v.len(), BITS);
         let max = v.iter().fold(0f32, |a, b| a.max(b.abs()));
-        let step = if max > 0.0 { max / 7.5 } else { 1.0 };
+        // Without a direction it is not similar to anything.
+        let step = if max > 0.0 && max.is_finite() { max / 7.5 } else { 0.0 };
         let mut planes = [[0u64; WORDS]; PLANES];
         for (i, x) in v.iter().enumerate() {
             // The sixteen levels sit at -7.5, -6.5 ... 7.5 steps.
@@ -84,13 +85,13 @@ macro_rules! fast {
     }};
 }
 /// For each probe, the smallest distance to any of `codes`.
-pub fn nearest(probes: &[Probe], codes: &[Code], out: &mut [u16]) {
+pub(crate) fn nearest(probes: &[Probe], codes: &[Code], out: &mut [u16]) {
     assert_eq!(probes.len(), out.len());
     fast!(nearest_body(probes, codes, out));
 }
 
 /// The distance from `probe` to every one of `codes`.
-pub fn distances(probe: &Probe, codes: &[Code], out: &mut [u16]) {
+pub(crate) fn distances(probe: &Probe, codes: &[Code], out: &mut [u16]) {
     assert_eq!(codes.len(), out.len());
     fast!(distances_body(probe, codes, out));
 }
@@ -232,6 +233,10 @@ mod tests {
         let q = unit(&mut r);
         let p = Probe::new(&q);
         assert!(p.similarity(p.distance(&signs(&q))) > 0.7);
+        for odd in [0.0, f32::NAN, f32::INFINITY] {
+            let p = Probe::new(&[odd; BITS]);
+            assert_eq!(p.similarity(p.distance(&signs(&q))), 0.0);
+        }
     }
 
     #[test]

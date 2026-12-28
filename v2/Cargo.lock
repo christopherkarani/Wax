@@ -147,6 +147,7 @@ dependencies = [
  "memmap2",
  "unicode-normalization",
  "unicode-properties",
+ "wax-core",
 ]
 
 [[package]]

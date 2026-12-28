@@ -7,10 +7,13 @@
 #[cfg(target_endian = "big")]
 compile_error!("Wax stores numbers low byte first and does not support big-endian processors");
 
+mod checksum;
 pub mod code;
 pub mod index;
 pub mod passage;
 pub mod segment;
+
+pub use checksum::checksum;
 
 #[cfg(test)]
 pub(crate) mod testing {

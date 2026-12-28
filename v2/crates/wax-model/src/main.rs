@@ -58,7 +58,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         norm(&mut b, &format!("{i}.narrow_norm"), &format!("{from}_output_LayerNorm"))?;
     }
     let data = b.finish();
-    fs::write(out, &data)?;
+    // In one step, because a program may have the old file open and mapped.
+    let part = format!("{out}.part");
+    fs::write(&part, &data)?;
+    fs::rename(&part, out)?;
     println!("{out}: {:.1} MB", data.len() as f64 / 1e6);
     Ok(())
 }
