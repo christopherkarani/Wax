@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Runs the benchmarks: how much of what an answer needs is in a brief of so many tokens, and how fast.
+
+    python3 bench/run.py                          all three, with the briefs only
+    python3 bench/run.py locomo --sample 10       every tenth question
+    python3 bench/run.py beam --tokens 8000 --answers claude-sonnet-5-6
+                                                  also has Claude answer from the briefs and judge it
+
+What is missing in the folder for the data is downloaded, or it says how to get it. Stores, answers and
+results stay in the folder for the work, so that a run that was stopped goes on where it was. The first
+run of LongMemEval takes hours, because the model has to read 250,000 messages."""
+
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zlib
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from benchmarks import ALL, mean
+
+HERE = Path(__file__).resolve().parent
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "wax-bench"
+
+
+class Wax:
+    """The wax command, which gets a request in JSON on each line and answers each with a line."""
+
+    def __init__(self, program, store):
+        command = [program, "--store", store, "call"]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+
+    def __call__(self, do, **more):
+        self.process.stdin.write(json.dumps({"do": do, **more}) + "\n")
+        self.process.stdin.flush()
+        reply = json.loads(self.process.stdout.readline() or '{"error": "the wax command stopped"}')
+        if "error" in reply:
+            raise SystemExit(f"wax could not {do}: {reply['error']}")
+        return reply["ok"]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        self.process.wait()
+
+
+def data(benchmark, folder):
+    """Makes sure that the data of a benchmark is there."""
+    path = folder / benchmark.file
+    if path.exists():
+        return benchmark(folder)
+    if not benchmark.url.endswith(".json"):
+        raise SystemExit(f"{path} is missing. Get it with:\n  git clone {benchmark.url} {path}")
+    print(f"Downloading {benchmark.url}")
+    folder.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    try:
+        urllib.request.urlretrieve(benchmark.url, part)
+    except OSError as e:
+        raise SystemExit(f"{e}. Download it yourself to {path}") from e
+    part.rename(path)
+    return benchmark(folder)
+
+
+def fill(benchmark, questions, program, store):
+    """Puts the conversations that the questions are about into the store, and waits until it has read
+    them. Those that are there already are not saved again."""
+    begun = time.monotonic()
+    with Wax(program, store) as wax:
+        new = 0
+        for space in dict.fromkeys(q.space for q in questions):
+            memories = list(benchmark.memories(space))
+            for i in range(0, len(memories), 1000):
+                new += wax("remember", memories=memories[i : i + 1000])["new"]
+        while not wax("settle", patience=20_000)["settled"]:
+            left, spent = wax("stats")["unread"], time.monotonic() - begun
+            print(f"  reading, {left:,} to go after {spent / 60:.0f} minutes", flush=True)
+        stats = wax("stats")
+    if new:
+        print(f"  read {new:,} messages in {(time.monotonic() - begun) / 60:.1f} minutes")
+    return {"memories": stats["current"], "bytes": stats["log_bytes"] + stats["index_bytes"]}
+
+
+def briefs(questions, tokens, program, store):
+    """A brief for each question. Asks from as many processes as there are cores, up to four."""
+    local, all = threading.local(), []
+
+    def begin():
+        local.wax = Wax(program, store)
+        all.append(local.wax)
+
+    def one(q):
+        return local.wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0)
+
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1), initializer=begin) as pool:
+        found = list(pool.map(one, questions))
+    for wax in all:
+        wax.__exit__()
+    return found
+
+
+def speed(questions, tokens, program, store):
+    """How many milliseconds a brief takes in the middle, and at the 95th of 100. One is asked for after
+    the other, and those of the first few questions do not count, because they also open the store."""
+    times = []
+    with Wax(program, store) as wax:
+        for q in questions[:10] + questions[:: len(questions) // 200 + 1]:
+            begun = time.monotonic()
+            wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0)
+            times.append((time.monotonic() - begun) * 1000)
+    times = sorted(times[10:])
+    return {"ms_p50": statistics.median(times), "ms_p95": times[int(len(times) * 0.95)]}
+
+
+def evidence(questions, found):
+    """How much of the evidence is in the briefs, over the questions for which it is known."""
+    some, all = [], []
+    for q, brief in zip(questions, found):
+        if q.evidence:
+            there = {s["entry"]["key"] for s in brief["sources"]}
+            share = mean([key in there for key in q.evidence])
+            some.append(share)
+            all.append(float(share == 1))
+    return {
+        "questions": len(some),
+        "evidence": mean(some),
+        "all_evidence": mean(all),
+        "tokens": mean([b["tokens"] for b in found]),
+    }
+
+
+class Claude:
+    """Asks Claude through the claude command, and keeps every answer in a file."""
+
+    def __init__(self, model, file):
+        self.model, self.file, self.lock = model, file, threading.Lock()
+        lines = file.read_text().splitlines() if file.exists() else []
+        self.known = {a["id"]: a["answer"] for a in map(json.loads, lines)}
+
+    def ask(self, prompts, workers):
+        """The answers to prompts by their ids. Asks only for those that it does not have."""
+        new = [p for p in prompts if p.id not in self.known]
+        with ThreadPoolExecutor(workers) as pool:
+            for n, _ in enumerate(pool.map(self.one, new), 1):
+                if n % 100 == 0 or n == len(new):
+                    print(f"  {n:,} of {len(new):,} answers", flush=True)
+        return {p.id: self.known[p.id] for p in prompts}
+
+    def one(self, prompt):
+        # Without settings, tools or a project, so that it knows nothing but the prompt.
+        command = ["claude", "-p", "--model", self.model, "--system-prompt", prompt.system, "--tools", ""]
+        command += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
+        command += ["--no-session-persistence", "--output-format", "json"]
+        for attempt in range(7):
+            if attempt:
+                time.sleep(min(5 * 2**attempt, 300))
+            try:
+                done = subprocess.run(
+                    command,
+                    input=prompt.text,
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                    cwd=self.file.parent,
+                    check=False,
+                )
+                reply = json.loads(done.stdout)
+                if not reply["is_error"]:
+                    break
+                trouble = reply.get("result")
+            except (ValueError, KeyError, subprocess.TimeoutExpired) as e:
+                trouble = e
+        else:
+            raise SystemExit(f"Claude did not answer: {trouble}")
+        with self.lock, self.file.open("a") as file:
+            file.write(json.dumps({"id": prompt.id, "answer": reply["result"]}) + "\n")
+            self.known[prompt.id] = reply["result"]
+
+
+def answers(benchmark, questions, found, model, workers, folder):
+    """Has Claude answer from the briefs alone, and judge the answers."""
+    folder.mkdir(parents=True, exist_ok=True)
+    asked = [benchmark.ask(q, b["text"]) for q, b in zip(questions, found)]
+    given = Claude(model, folder / "answers.jsonl").ask(asked, workers)
+    judged = []
+    for q in questions:
+        for p in benchmark.judge(q, given[q.id]):
+            p.id = f"{q.id}#{p.id}"
+            judged.append(p)
+    said = Claude(model, folder / "judged.jsonl").ask(judged, workers)
+    of = defaultdict(dict)
+    for id, answer in said.items():
+        q, _, part = id.rpartition("#")
+        of[q][part] = answer
+    scores = defaultdict(list)
+    for q in questions:
+        scores[q.kind].append(benchmark.score(q, given[q.id], of[q.id]))
+    return {"score": benchmark.total(scores), "kinds": {kind: mean(s) for kind, s in sorted(scores.items())}}
+
+
+def number_of_calls(benchmark, questions):
+    """About how often Claude is asked for one size of brief."""
+    lines = 6  # An answer about the order of events has about as many, and each is judged for each event.
+    judged = (len(list(benchmark.judge(q, "\n" * (lines - 1)))) for q in questions)
+    return len(questions) + sum(judged)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("benchmarks", nargs="*", metavar="benchmark", help=", ".join(ALL) + " [default: all]")
+    p.add_argument("--tokens", type=int, nargs="+", default=[2000, 4000, 8000], help="sizes of the briefs")
+    p.add_argument("--sample", type=int, default=1, metavar="N", help="only every Nth question")
+    p.add_argument("--answers", metavar="MODEL", help="have this model of Claude answer and judge")
+    p.add_argument("--workers", type=int, default=8, help="how many to ask at the same time")
+    p.add_argument("--yes", action="store_true", help="do not ask before using Claude")
+    p.add_argument("--data", type=Path, default=CACHE / "data", help="[default: %(default)s]")
+    p.add_argument("--work", type=Path, default=CACHE / "work", help="[default: %(default)s]")
+    p.add_argument("--wax", type=Path, default=HERE.parent / "target/release/wax", help="the command to test")
+    args = p.parse_args()
+    if unknown := set(args.benchmarks) - set(ALL):
+        p.error(f"there is no benchmark called {unknown.pop()}")
+    if not args.wax.exists():
+        p.error(f"{args.wax} is missing. Build it with: cargo build --release -p wax-cli")
+    args.work.mkdir(parents=True, exist_ok=True)
+
+    expected = json.loads((HERE / "expected.json").read_text())
+    results, worse = {}, []
+    for name in args.benchmarks or ALL:
+        benchmark = data(ALL[name], args.data)
+        questions = list(benchmark.questions())
+        if args.sample > 1:
+            # In an order that has nothing to do with what they are about.
+            questions = sorted(questions, key=lambda q: zlib.crc32(q.id.encode()))[:: args.sample]
+        print(f"{name}: {len(questions):,} questions", flush=True)
+        if args.answers and not args.yes:
+            calls = number_of_calls(benchmark, questions) * len(args.tokens)
+            if input(f"  This asks Claude about {calls:,} times. Go on? [y/N] ").strip().lower() != "y":
+                raise SystemExit("stopped")
+        store = args.work / f"{name}.wax"
+        size = fill(benchmark, questions, args.wax, store)
+        print(f"  {size['memories']:,} messages, {size['bytes'] / 1e6:,.0f} MB")
+        print("  tokens  evidence found  all of it  p50 ms  p95 ms" + "  answers" * bool(args.answers))
+        for tokens in args.tokens:
+            found = briefs(questions, tokens, args.wax, store)
+            r = evidence(questions, found) | speed(questions, tokens, args.wax, store)
+            line = (
+                f"  {tokens:6}  {r['evidence']:14.1%}  {r['all_evidence']:9.1%}  {r['ms_p50']:6.0f}  {r['ms_p95']:6.0f}"
+            )
+            if args.answers:
+                folder = args.work / f"{name}-{tokens}-{args.answers}"
+                r |= answers(benchmark, questions, found, args.answers, args.workers, folder)
+                line += f"  {r['score']:7.1%}"
+            print(line, flush=True)
+            results[f"{name} {tokens}"] = r
+            before = expected.get(f"{name} {tokens}")
+            if args.sample == 1 and before and r["evidence"] < before - 0.01:
+                worse.append(f"{name} with {tokens} tokens finds {r['evidence']:.1%}, and it was {before:.1%}")
+        results[name] = size
+    (args.work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    if worse:
+        raise SystemExit("Worse than before:\n  " + "\n  ".join(worse))
+
+
+if __name__ == "__main__":
+    main()
