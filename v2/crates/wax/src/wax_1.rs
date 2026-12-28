@@ -132,7 +132,7 @@ impl Mover<'_> {
         self.done.memories += 1;
         let begins = format!("wax-1:{}", m.key);
         let key = m.cut.as_ref().map_or_else(|| begins.clone(), |c| format!("{begins}:{c}"));
-        let before = self.wax.shared.store.with_key(&begins)?;
+        let before = self.wax.shared.store()?.with_key(&begins)?;
         let is_this = |e: &&Entry| e.key.as_ref() == Some(&key);
         let is_cut = m.cut.is_some();
         if !before.iter().any(|e| is_this(&e)) {
@@ -159,7 +159,7 @@ impl Mover<'_> {
             Why::Unreadable => &mut self.done.unreadable,
         } += 1;
         let Some(key) = key.filter(|_| why != Why::Unreadable) else { return Ok(()) };
-        for e in self.wax.shared.store.with_key(&format!("wax-1:{key}"))? {
+        for e in self.wax.shared.store()?.with_key(&format!("wax-1:{key}"))? {
             // If it was corrected here, what it says now may still be right.
             if e.text.is_some() && (e.current || why == Why::Forgotten) {
                 self.old.push(e.id);

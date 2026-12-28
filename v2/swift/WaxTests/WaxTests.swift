@@ -87,6 +87,16 @@ private func temporary() -> URL {
     #expect(try await wax.memory(UUID()) == nil)
 }
 
+@Test func canBePaused() async throws {
+    let wax = try await WaxStore.open(at: temporary())
+    try await wax.remember("The rent is due on the first.")
+    try await wax.pause()
+    let error = await #expect(throws: WaxError.self) { try await wax.remember("Too late.") }
+    #expect(error?.kind == .paused)
+    try await wax.resume()
+    #expect(try await wax.recall("rent").hits.count == 1)
+}
+
 @Test func manyTasksAtOnce() async throws {
     let folder = temporary()
     defer { try? FileManager.default.removeItem(at: folder) }

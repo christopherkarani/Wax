@@ -44,6 +44,8 @@ pub enum Error {
     /// The store is not the one that was opened any more: it was deleted or replaced, or another
     /// version of Wax has made its index again.
     Changed,
+    /// The program has paused the store, usually because it is about to sleep itself.
+    Paused,
     /// No such memory, or it has already been replaced or forgotten.
     NotFound(Id),
     /// The model file cannot be used, and why.
@@ -59,6 +61,7 @@ impl fmt::Display for Error {
             Self::NotAStore(p) => write!(f, "{} is not a Wax store", p.display()),
             Self::Newer => write!(f, "a newer version of Wax made this store; update Wax to open it"),
             Self::Changed => write!(f, "this store was replaced since it was opened; open it again"),
+            Self::Paused => write!(f, "the store is paused"),
             Self::NotFound(id) => {
                 write!(f, "there is no memory {id}, or it was already replaced or forgotten")
             }

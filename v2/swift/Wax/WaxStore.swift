@@ -209,6 +209,35 @@ public final class WaxStore: Sendable {
         return reply.damaged
     }
 
+    /// Stops all work, and returns once no file of the store is locked. Until ``resume()``, whatever is
+    /// asked of the store fails with an error of the kind ``WaxError/Kind/paused``.
+    ///
+    /// iOS ends an app that goes to sleep while it has locked a file in a folder that it shares, such as
+    /// that of an app group. So pause a store there when the app goes to the background:
+    ///
+    /// ```swift
+    /// .onChange(of: scenePhase) {
+    ///     switch scenePhase {
+    ///     case .background:
+    ///         let id = UIApplication.shared.beginBackgroundTask()
+    ///         Task {
+    ///             try await wax.pause()
+    ///             UIApplication.shared.endBackgroundTask(id)
+    ///         }
+    ///     case .active: Task { try await wax.resume() }
+    ///     default: break
+    ///     }
+    /// }
+    /// ```
+    public func pause() async throws {
+        let _: Nothing = try await call(Plain(do: "pause"))
+    }
+
+    /// Goes on after ``pause()``.
+    public func resume() async throws {
+        let _: Nothing = try await call(Plain(do: "resume"))
+    }
+
     // MARK: Underneath
 
     /// Calls can wait for the disk, so they must not run on the threads that Swift's tasks share.

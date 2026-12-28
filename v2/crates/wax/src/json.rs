@@ -177,6 +177,9 @@ enum Request {
     },
     /// Replies how many index files were `damaged`. They are made again.
     Check {},
+    /// Until `resume`, no file is locked and all else is refused.
+    Pause {},
+    Resume {},
 }
 
 impl Wax {
@@ -352,6 +355,14 @@ impl Wax {
                 })
             }
             Request::Check {} => json!({"damaged": self.check()?}),
+            Request::Pause {} => {
+                self.pause();
+                json!({})
+            }
+            Request::Resume {} => {
+                self.resume();
+                json!({})
+            }
         };
         Ok(json!({ "ok": ok }))
     }
@@ -467,6 +478,7 @@ pub fn failure(e: &Error) -> Value {
     let kind = match e {
         Error::Sqlite(_) | Error::Io(_) => "storage",
         Error::NotAStore(_) => "not_a_store",
+        Error::Paused => "paused",
         Error::Newer => "newer",
         Error::Changed => "changed",
         Error::Model(_) => "model",

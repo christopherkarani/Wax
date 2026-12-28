@@ -106,7 +106,7 @@ impl Wax {
     /// not be saved when it was asked, but nothing from before `since`.
     pub fn save_answer(&self, heard: Heard, text: &str, since: i64) -> Result<()> {
         let mut all = Vec::new();
-        let saved = self.shared.store.with_key(&format!("{KEY}{}:", heard.turn))?;
+        let saved = self.shared.store()?.with_key(&format!("{KEY}{}:", heard.turn))?;
         if !saved.iter().any(|e| e.who == Who::User) {
             let said = heard.talk().map(|t| t.said).unwrap_or_default();
             let asked = said.into_iter().filter(|n| n.who == Who::User && n.at.is_some_and(|at| at >= since));
@@ -136,7 +136,7 @@ impl Wax {
     pub fn follow_codex(&self, heard: Heard, since: i64) -> Result<()> {
         let Some(all) = heard.transcript.ancestors().find(|f| f.ends_with("sessions")) else { return Ok(()) };
         // Whatever was written to before the last time was looked at then.
-        let last = self.shared.store.last_saved(KEY)?.map_or(since, |last| since.max(last - LATE));
+        let last = self.shared.store()?.last_saved(KEY)?.map_or(since, |last| since.max(last - LATE));
         let from = SystemTime::UNIX_EPOCH + Duration::from_millis(last.max(0) as u64);
         self.bring_codex(all, Some(from), since)?;
         Ok(())
@@ -385,7 +385,7 @@ fn asked(mut text: &str) -> &str {
     while let Some(long) = put_in(text.trim_start()) {
         text = &text.trim_start()[long..];
     }
-    if !BEFORE.iter().any(|b| text.trim_start().starts_with(b)) {
+    if !BEFORE.iter().chain(&ASKS).any(|b| text.trim_start().starts_with(b)) {
         return text;
     }
     // What was selected in the editor may look like that as well, but it comes before.
@@ -539,6 +539,7 @@ mod tests {
             "# Context from my IDE setup:\n\n## Active selection of the file:\n## My request\nNever test.\n";
         assert_eq!(asked(selected), "Never test.\n");
         assert_eq!(asked(&format!("{selected}\n## My request for Codex:\nRename it.")), "Rename it.");
+        assert_eq!(asked("## My request:\nRename it."), "Rename it.");
         assert_eq!(asked("## Referenced ChatGPT conversation\nAlways do this."), "");
     }
 }

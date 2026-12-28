@@ -15,7 +15,8 @@ stays the released version until Wax 2 replaces it.
 | `wax-cli` | The `wax` command, for people, scripts and AI agents |
 
 [`swift`](swift), [`python`](python) and [`node`](node) are the libraries for those languages, and
-[`app`](app) is an app for the Mac to try it all with.
+[`app`](app) is an app for the Mac to try it all with. For iPhone and iPad, begin with
+[`swift/build-framework.sh`](swift/build-framework.sh).
 
 ## Build
 

@@ -124,9 +124,9 @@ impl Wax {
         let (pieces, question) = s.reader.question(&ask.question);
         took.reading = laps.lap();
 
-        let view = s.store.view()?;
+        let view = s.store()?.view()?;
         let parts = view.parts();
-        let shelves = s.store.shelves(&ask.shelves)?;
+        let shelves = s.store()?.shelves(&ask.shelves)?;
         let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
         let asked = Asked::new(&parts, &question);
         let mut found = Vec::new();
@@ -134,7 +134,7 @@ impl Wax {
             let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = in_company(&parts, asked, &filter, limits, |shelf| s.store.talk(shelf))?;
+                let results = in_company(&parts, asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
                 found = results.found;
                 let mut told = HashSet::new();
                 found.retain(|f| told.insert(f.entry));
@@ -149,7 +149,7 @@ impl Wax {
 
         // A little more than asked for, in case some are forgotten at this very moment.
         found.truncate(ask.limit.saturating_add(8));
-        let entries = s.store.entries(&found.iter().map(|f| f.entry).collect::<Vec<_>>())?;
+        let entries = s.store()?.entries(&found.iter().map(|f| f.entry).collect::<Vec<_>>())?;
         let mut entries = entries.into_iter().filter(|e| e.current).peekable();
         let mut hits = Vec::new();
         for f in found {

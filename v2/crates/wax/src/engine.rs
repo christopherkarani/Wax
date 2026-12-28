@@ -3,12 +3,12 @@
 use crate::Reader;
 use std::{
     collections::HashSet,
-    ops::{Range, RangeInclusive},
+    ops::{Deref, Range, RangeInclusive},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -33,7 +33,11 @@ pub struct Wax {
 }
 
 pub(crate) struct Shared {
-    pub store: Store,
+    store: Store,
+    /// How many are using the store at this moment.
+    busy: AtomicUsize,
+    /// Nobody may begin to use it.
+    paused: AtomicBool,
     pub reader: Arc<Reader>,
     pub threads: usize,
     state: Mutex<State>,
@@ -78,6 +82,8 @@ impl Wax {
         let state = Mutex::new(State { news: true, speed: 10e3, ..State::default() });
         let shared = Arc::new(Shared {
             store,
+            busy: AtomicUsize::new(0),
+            paused: AtomicBool::new(false),
             reader,
             threads,
             state,
@@ -97,19 +103,19 @@ impl Wax {
     }
     /// Saves many at once, all or none. Much quicker than one by one.
     pub fn remember_all(&self, all: &[New]) -> Result<Saved> {
-        let saved = self.shared.store.save(all)?;
+        let saved = self.shared.store()?.save(all)?;
         self.shared.wake();
         Ok(saved)
     }
     /// Replaces the text of a memory. The old text stays in its history, but is no longer found.
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
-        let id = self.shared.store.correct(id, text, who)?;
+        let id = self.shared.store()?.correct(id, text, who)?;
         self.shared.wake();
         Ok(id)
     }
     /// Erases memories and every older version of them, for good.
     pub fn forget(&self, ids: &[Id]) -> Result<Forgotten> {
-        let done = self.shared.store.forget(ids)?;
+        let done = self.shared.store()?.forget(ids)?;
         self.shared.wake();
         Ok(done)
     }
@@ -117,44 +123,44 @@ impl Wax {
     /// What the user asked for from now on, such as "always run the tests first", the newest first.
     /// Wax finds it in the user's own words by itself, but only if they are English.
     pub fn rules(&self, look: &Shelves) -> Result<Vec<Rule>> {
-        self.shared.store.rules(look, i64::MIN..i64::MAX, usize::MAX)
+        self.shared.store()?.rules(look, i64::MIN..i64::MAX, usize::MAX)
     }
     /// Says that something the user said is a rule, all of it, or that nothing in it is one.
     pub fn set_rule(&self, id: Id, rule: bool) -> Result<()> {
-        self.shared.store.set_rule(id, rule)
+        self.shared.store()?.set_rule(id, rule)
     }
 
     pub fn get(&self, id: Id) -> Result<Option<Entry>> {
-        self.shared.store.entry(id)
+        self.shared.store()?.entry(id)
     }
     /// The memory at this place in the store, its [`seq`](Entry::seq), unless it was forgotten.
     pub fn numbered(&self, seq: u64) -> Result<Option<Entry>> {
         // Places are never this far along, and SQLite does not know such numbers.
         let seq = seq.min(i64::MAX as u64);
-        Ok(self.shared.store.entries(&[seq])?.pop())
+        Ok(self.shared.store()?.entries(&[seq])?.pop())
     }
     /// Every version of a memory, the oldest first.
     pub fn history(&self, id: Id) -> Result<Vec<Entry>> {
-        self.shared.store.history(id)
+        self.shared.store()?.history(id)
     }
     /// The newest first.
     pub fn list(&self, page: Page) -> Result<Vec<Entry>> {
-        self.shared.store.list(page)
+        self.shared.store()?.list(page)
     }
     /// The spaces in use and how many memories each holds, the largest first.
     pub fn spaces(&self) -> Result<Vec<(String, u64)>> {
-        self.shared.store.spaces()
+        self.shared.store()?.spaces()
     }
     pub fn stats(&self) -> Result<Stats> {
-        self.shared.store.stats()
+        self.shared.store()?.stats()
     }
     /// What the clock and the calendar of this computer show at these times.
     pub fn moments(&self, at: &[i64]) -> Result<Vec<Option<Moment>>> {
-        self.shared.store.calendar(at, None)
+        self.shared.store()?.calendar(at, None)
     }
     /// The first moment of a day on this computer, written as `2026-12-28`, and the first after it.
     pub fn day(&self, day: &str) -> Result<Range<i64>> {
-        self.shared.store.day(day)
+        self.shared.store()?.day(day)
     }
     /// Why the last work in the background failed, if it did. It is tried again.
     pub fn trouble(&self) -> Option<String> {
@@ -170,7 +176,7 @@ impl Wax {
         if !self.shared.read_all(end)? {
             return Ok(false);
         }
-        while self.shared.store.tidy()? {
+        while self.shared.store()?.tidy()? {
             if Instant::now() > end {
                 return Ok(false);
             }
@@ -178,9 +184,27 @@ impl Wax {
         Ok(true)
     }
 
+    /// Stops everything that is done with the store, and returns once no file of it is locked. Until
+    /// [`resume`](Self::resume) whatever is asked of it fails with [`Error::Paused`].
+    ///
+    /// This is for iOS, which ends an app that goes to sleep while it has locked a file that it shares
+    /// with others.
+    pub fn pause(&self) {
+        self.shared.paused.store(true, Ordering::SeqCst);
+        self.shared.changed.notify_all();
+        while self.shared.busy.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// Goes on after [`pause`](Self::pause).
+    pub fn resume(&self) {
+        self.shared.paused.store(false, Ordering::SeqCst);
+        self.shared.wake();
+    }
+
     /// Reads every index file in full and makes damaged ones again. Returns how many were damaged.
     pub fn check(&self) -> Result<usize> {
-        let bad = self.shared.store.check()?;
+        let bad = self.shared.store()?.check()?;
         self.shared.wake();
         Ok(bad)
     }
@@ -202,6 +226,19 @@ impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// The store, unless it is paused. A pause waits until this is dropped.
+    pub fn store(&self) -> Result<InUse<'_>> {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        let store = InUse(self);
+        if self.is_paused() { Err(Error::Paused) } else { Ok(store) }
+    }
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+    /// Whether to put down what takes long.
+    fn stops(&self) -> bool {
+        self.closing.load(Ordering::Relaxed) || self.is_paused()
+    }
     fn wake(&self) {
         self.state().news = true;
         self.changed.notify_all();
@@ -212,14 +249,14 @@ impl Shared {
         loop {
             {
                 let mut s = self.state();
-                while !s.news && !s.closing {
+                while !s.closing && (!s.news || self.is_paused()) {
                     // Look now and then anyway, for what other programs left to do.
                     let (now, late) = self
                         .changed
                         .wait_timeout(s, Duration::from_secs(60))
                         .unwrap_or_else(|e| e.into_inner());
                     s = now;
-                    if late.timed_out() {
+                    if late.timed_out() && !self.is_paused() {
                         break;
                     }
                 }
@@ -231,6 +268,10 @@ impl Shared {
             let result = catch_unwind(AssertUnwindSafe(|| self.do_all()))
                 .unwrap_or(Err(Error::Invalid("something is wrong in Wax itself; please report it")));
             let mut s = self.state();
+            if let Err(Error::Paused) = result {
+                s.news = true;
+                continue;
+            }
             s.trouble = result.as_ref().err().map(Error::to_string);
             if result.is_err() {
                 // Such as a full disk. Try again later, less and less often.
@@ -245,18 +286,20 @@ impl Shared {
 
     fn do_all(&self) -> Result<()> {
         let mut over = true;
-        while over && !self.closing.load(Ordering::Relaxed) {
-            over = self.store.expire()?;
+        while over && !self.stops() {
+            over = self.store()?.expire()?;
         }
         let mut more = true;
-        while more && !self.closing.load(Ordering::Relaxed) {
-            more = self.store.find_rules()?;
+        while more && !self.stops() {
+            more = self.store()?.find_rules()?;
         }
-        while !self.closing.load(Ordering::Relaxed) {
+        while !self.stops() {
             // Half of the cores, so that the rest of the computer stays quick, unless someone waits.
             let half = self.state().waiting == 0;
             let threads = if half { self.threads.div_ceil(2) } else { self.threads };
-            let read = match self.store.reading()? {
+            // Others are told that it is being read by locking a file.
+            let store = self.store()?;
+            let read = match store.reading()? {
                 Some(_reading) => {
                     let mut any = false;
                     self.read_some(ALL, BATCH, false, threads, None, |long| {
@@ -271,10 +314,10 @@ impl Shared {
                     let s = self.state();
                     let pause = Duration::from_millis(200);
                     let _ = self.changed.wait_timeout_while(s, pause, |s| !s.closing);
-                    self.store.unread(ALL, 1, false, |_, _| true)? > 0
+                    self.store()?.unread(ALL, 1, false, |_, _| true)? > 0
                 }
             };
-            if !self.store.tidy()? && !read {
+            if !self.store()?.tidy()? && !read {
                 return Ok(());
             }
         }
@@ -292,12 +335,14 @@ impl Shared {
         end: Option<Instant>,
         mut take: impl FnMut(usize) -> bool,
     ) -> Result<bool> {
+        // Until what was read is saved.
+        let store = self.store()?;
         let mine = Claim::take(self, |taken| {
-            self.store.todo(range, bytes, newest, |seq, long| !taken.contains(&seq) && take(long))
+            store.todo(range, bytes, newest, |seq, long| !taken.contains(&seq) && take(long))
         })?;
         let Some(mine) = mine else { return Ok(false) };
         let start = Instant::now();
-        let read = self.reader.read(&mine.todo, threads, || self.closing.load(Ordering::Relaxed));
+        let read = self.reader.read(&mine.todo, threads, || self.stops());
         let passages = read.iter().flat_map(|r| &r.read.passages);
         let size: usize = passages.map(|p| (p.end - p.start) as usize).sum();
         {
@@ -309,7 +354,7 @@ impl Shared {
             }
         }
         let read: Vec<_> = read.into_iter().map(|r| r.read).collect();
-        self.store.done(&read, end)?;
+        store.done(&read, end)?;
         Ok(true)
     }
 
@@ -320,13 +365,13 @@ impl Shared {
 
     /// Waits until everything saved before now can be found. Returns whether that was in time.
     pub fn read_all(&self, end: Instant) -> Result<bool> {
-        let range = 0..=self.store.last()?;
+        let range = 0..=self.store()?.last()?;
         // Reading here as well would do the same work twice when several programs wait.
         self.state().waiting += 1;
         let _waiting = OnDrop(|| self.state().waiting -= 1);
         loop {
             let finished = self.state().finished;
-            if self.store.unread(range.clone(), 1, false, |_, _| true)? == 0 {
+            if self.store()?.unread(range.clone(), 1, false, |_, _| true)? == 0 {
                 return Ok(true);
             }
             if !self.wait(finished, end) {
@@ -355,20 +400,20 @@ impl Shared {
     /// to be done in time, it does not try, but reads only the newest.
     pub fn catch_up(&self, longest: usize, patience: Duration) -> Result<bool> {
         let end = Instant::now() + patience;
-        let last = self.store.last()?;
+        let last = self.store()?.last()?;
         let possible = self.possible(patience);
         let wanted = |_, long| long <= longest;
-        if self.store.unread(0..=last, possible.saturating_add(1), false, wanted)? <= possible {
+        if self.store()?.unread(0..=last, possible.saturating_add(1), false, wanted)? <= possible {
             self.read_these(0..=last, longest, end)?;
         } else if possible > 0 {
             let mut first = last + 1;
-            self.store.unread(0..=last, SHORT.min(possible), true, |seq, long| {
+            self.store()?.unread(0..=last, SHORT.min(possible), true, |seq, long| {
                 first = if long <= longest { seq } else { first };
                 long <= longest
             })?;
             self.read_these(first..=last, longest, end)?;
         }
-        Ok(self.store.unread(0..=last, 1, true, |_, _| true)? == 0)
+        Ok(self.store()?.unread(0..=last, 1, true, |_, _| true)? == 0)
     }
 
     fn read_these(&self, range: RangeInclusive<u64>, longest: usize, end: Instant) -> Result<bool> {
@@ -383,13 +428,27 @@ impl Shared {
                 continue;
             }
             // Whatever is left is being read by another thread, or takes too long to read here.
-            if self.store.unread(range.clone(), 1, true, |_, long| long <= longest)? == 0 {
+            if self.store()?.unread(range.clone(), 1, true, |_, long| long <= longest)? == 0 {
                 return Ok(true);
             }
             if !self.wait(finished, end) {
                 return Ok(false);
             }
         }
+    }
+}
+
+/// The store, while somebody is using it.
+pub(crate) struct InUse<'a>(&'a Shared);
+impl Deref for InUse<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        &self.0.store
+    }
+}
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

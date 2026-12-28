@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 /// Goes up whenever this finds something else, so that stores have their rules found again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// In a longer text there is mostly something pasted, which may be from anybody.
 const LONGEST: usize = 2000;
 /// The shortest and the longest sentence that may be a rule, in bytes.
@@ -60,10 +60,71 @@ const VERBS: &[&str] =
     &["alias", "bring", "embed", "feed", "focus", "need", "ping", "proceed", "shed", "speed", "string"];
 /// What an order may begin with after "whenever I ask for a plan,".
 const ORDERS: &[&str] = &[
-    "add", "always", "answer", "ask", "avoid", "call", "check", "commit", "confirm", "create", "do", "don't",
-    "explain", "format", "give", "include", "keep", "let", "list", "make", "mention", "never", "please",
-    "provide", "push", "put", "read", "remind", "reply", "respond", "run", "say", "send", "show", "skip",
-    "start", "stop", "tell", "test", "update", "use", "wait", "write",
+    "add",
+    "always",
+    "answer",
+    "ask",
+    "avoid",
+    "call",
+    "check",
+    "commit",
+    "confirm",
+    "copy",
+    "create",
+    "delete",
+    "do",
+    "don't",
+    "draft",
+    "explain",
+    "fix",
+    "follow",
+    "format",
+    "give",
+    "include",
+    "install",
+    "keep",
+    "leave",
+    "let",
+    "list",
+    "make",
+    "mention",
+    "move",
+    "never",
+    "notify",
+    "open",
+    "please",
+    "post",
+    "prefer",
+    "provide",
+    "publish",
+    "push",
+    "put",
+    "read",
+    "remind",
+    "remove",
+    "rename",
+    "reply",
+    "respond",
+    "run",
+    "save",
+    "say",
+    "send",
+    "set",
+    "show",
+    "skip",
+    "start",
+    "stick",
+    "stop",
+    "summarize",
+    "switch",
+    "tell",
+    "test",
+    "treat",
+    "update",
+    "use",
+    "verify",
+    "wait",
+    "write",
 ];
 const LASTING: &[&[&str]] = &[
     &["from", "now", "on"],
@@ -461,7 +522,13 @@ fn is_rule(sentence: &str, long: usize) -> bool {
     // "From now on", if it is not about what the user will do.
     let now_on = lasting || LASTING.iter().any(|p| rest.ends_with(p));
     let lasting = now_on || later || (!question && LATER.iter().any(|p| rest.ends_with(p)));
-    let ordered = rest.first().is_some_and(|w| ORDERS.contains(w) || matches!(*w, "no" | "only"));
+    // "After you draft an email, open it from now on."
+    let then = match rest {
+        ["when" | "if" | "for" | "in" | "before" | "after", ..] => rest.iter().position(|w| *w == ","),
+        _ => None,
+    };
+    let does = &rest[then.map_or(0, |comma| comma + 1)..];
+    let ordered = does.first().is_some_and(|w| ORDERS.contains(w) || matches!(*w, "no" | "only"));
     let ours = match rest {
         ["we" | "we'll" | "we're" | "you" | "let's", ..] => true,
         ["i", "want" | "need" | "expect", what, ..] | ["i'd", "like", what, ..] => *what != "to",
@@ -489,6 +556,8 @@ mod tests {
             "From now on, answer in French.",
             "From now on we use pnpm",
             "Use tabs from now on.",
+            "Going forward, open the mail app after you draft emails.",
+            "After you draft an email, open it in the mail app going forward.",
             "Can you use tabs instead of spaces from now on?",
             "Could you please always show me the plan first?",
             "In the future, ask me before you add a dependency.",

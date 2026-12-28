@@ -191,6 +191,56 @@ fn a_search_does_not_wait_when_there_is_far_too_much_to_read() {
 }
 
 #[test]
+fn a_paused_store_has_nothing_locked_and_goes_on_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("a.wax");
+    let wax = Wax::open(&folder, Reader::bundled()).unwrap();
+    let many = |n: usize, what: &str| -> Vec<New> {
+        (0..n).map(|i| said(&format!("The {what} {i} is in room {}. ", i % 9).repeat(20))).collect()
+    };
+    wax.remember_all(&many(300, "parcel")).unwrap();
+    let locked = || {
+        ["lock", "lock-reading"].iter().any(|f| {
+            let file = std::fs::File::options().write(true).open(folder.join(f)).unwrap();
+            file.try_lock().is_err()
+        })
+    };
+    std::thread::scope(|s| {
+        // The model reads, others save and ask, and someone waits.
+        let settling = s.spawn(|| wax.settle(LONG));
+        let saving = s.spawn(|| (0..).find_map(|i| wax.remember_all(&many(5, &format!("box {i}"))).err()));
+        let asking = s.spawn(|| (0..).find_map(|_| wax.recall(&Ask::new("where is the box?")).err()));
+        while !locked() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let start = Instant::now();
+        wax.pause();
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        for _ in 0..100 {
+            assert!(!locked());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(settling.join().unwrap(), Err(Error::Paused)));
+        assert!(matches!(saving.join().unwrap(), Some(Error::Paused)));
+        assert!(matches!(asking.join().unwrap(), Some(Error::Paused)));
+    });
+    assert!(wax.call(r#"{"do":"stats"}"#).contains(r#""kind":"paused""#));
+    // Others can go on meanwhile, and so can this one afterwards.
+    let other = Wax::open(&folder, Reader::bundled()).unwrap();
+    other.remember(said("The violin is in the attic.")).unwrap();
+    drop(other);
+    wax.resume();
+    let ever = wax.stats().unwrap().ever;
+    assert!(wax.settle(LONG).unwrap());
+    let stats = wax.stats().unwrap();
+    assert_eq!((stats.ever, stats.unread, wax.trouble()), (ever, 0, None));
+    assert_eq!(
+        wax.recall(&Ask::new("where is my instrument?")).unwrap().hits[0].text(),
+        "The violin is in the attic."
+    );
+}
+
+#[test]
 fn a_long_text_from_another_program_is_read_when_it_is_asked_for() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("a.wax");

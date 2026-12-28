@@ -35,7 +35,7 @@ impl Wax {
     fn lately_with(&self, rules: &Rules, ask: &Ask, how: Room) -> Result<Brief> {
         let (s, room) = (&self.shared, how.tokens);
         let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
-        let all = s.store.latest(&ask.shelves, time, MOST)?;
+        let all = s.store()?.latest(&ask.shelves, time, MOST)?;
         let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
         let untold = |e: &&Entry| !rules.are(e.seq);
 

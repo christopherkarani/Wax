@@ -139,7 +139,7 @@ impl Wax {
             }
         }
         let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
-        let mut all = self.shared.store.rules(&look, time, RULES_READ)?;
+        let mut all = self.shared.store()?.rules(&look, time, RULES_READ)?;
         let some = look.spaces.iter().filter(|s| !s.is_empty()).count();
         let mut rules = Rules { named: look.spaces.is_empty() || some > 1, ..Rules::default() };
         // People say the same again and again. The newest is enough.
@@ -208,7 +208,8 @@ impl Wax {
             told.map(|(r, score)| Told { entry: &r.entry, score: *score, parts: r.parts.clone() }).collect();
         let n = told.len();
         told.extend(sources);
-        let moments = s.store.calendar(&told.iter().map(|t| t.entry.at).collect::<Vec<_>>(), room.ahead)?;
+        let moments =
+            s.store()?.calendar(&told.iter().map(|t| t.entry.at).collect::<Vec<_>>(), room.ahead)?;
         let (text, told) = write(rules, told.into_iter().zip(moments).collect(), room.lasting);
         let own = |(i, t): (usize, Told)| Source {
             number: t.number(i, room.lasting),
@@ -244,9 +245,9 @@ impl Wax {
         let (_, question) = s.reader.question(&ask.question);
         took.reading = laps.lap();
 
-        let view = s.store.view()?;
+        let view = s.store()?.view()?;
         let parts = view.parts();
-        let shelves = s.store.shelves(&ask.shelves)?;
+        let shelves = s.store()?.shelves(&ask.shelves)?;
         let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
         let of = |f: &Found| parts[f.part as usize].segment.passage(f.passage as usize);
         let (mut found, mut same) = (Vec::new(), Vec::new());
@@ -255,7 +256,7 @@ impl Wax {
             let mut most = Limits::default().by_words.max(room / 16).min(MOST);
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store.talk(shelf))?;
+                let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
                 same = self.same(&results.found, &of)?;
                 found = results.found;
                 // Copies of one text may have taken the places of others.
@@ -299,7 +300,7 @@ impl Wax {
                 .filter(|e| !entries.contains_key(e))
                 .collect();
             let missing: Vec<u64> = missing.into_iter().collect();
-            entries.extend(s.store.entries(&missing)?.into_iter().map(|e| (e.seq, e)));
+            entries.extend(s.store()?.entries(&missing)?.into_iter().map(|e| (e.seq, e)));
             let mut sources: Vec<Told> = Vec::new();
             let mut at: HashMap<u64, usize> = HashMap::new();
             for &i in &chosen.items {
@@ -356,7 +357,7 @@ impl Wax {
             for i in group {
                 let (f, p) = (&found[i], of(&found[i]));
                 if last.as_ref().is_none_or(|e| e.seq != f.entry) {
-                    last = self.shared.store.entries(&[f.entry])?.pop();
+                    last = self.shared.store()?.entries(&[f.entry])?.pop();
                 }
                 let text =
                     last.as_ref().and_then(|e| e.text.as_deref()?.get(p.start as usize..p.end as usize));
@@ -375,7 +376,7 @@ impl Wax {
     ) -> Result<Vec<Item>> {
         // Shelves differ in who said it, but what was said in one conversation belongs together.
         let shelves: BTreeSet<u32> = found.iter().map(|f| of(f).shelf).collect();
-        let threads = self.shared.store.threads(shelves.iter().copied())?;
+        let threads = self.shared.store()?.threads(shelves.iter().copied())?;
         let shelves: HashMap<u32, &(String, String, Who)> = shelves.into_iter().zip(&threads).collect();
         let mut numbers: HashMap<(&str, &str), u64> = HashMap::new();
         for (space, thread, _) in &threads {

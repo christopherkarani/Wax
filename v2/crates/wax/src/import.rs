@@ -58,6 +58,8 @@ enum Heard {
     Asked,
     /// Something else than the user had the agent go on: another agent, or a plan for every morning.
     Itself,
+    /// Something is done that the agent started before, and it goes on with what it was asked.
+    Done,
     /// A program asked, such as a script that lets the agent look at a thousand files, one by one.
     Program,
 }
@@ -97,6 +99,9 @@ fn kept(all: Vec<Heard>) -> Vec<New> {
                 kept.extend(last.take().filter(|_| by_user));
                 (by_user, by_program) = (false, false);
             }
+            // A script does not wait for that, so it was somebody else who asked.
+            Heard::Done if by_program => (by_user, by_program) = (false, false),
+            Heard::Done => {}
             Heard::Program => {
                 kept.extend(last.take().filter(|_| by_user));
                 (by_user, by_program) = (false, true);
@@ -232,7 +237,7 @@ impl Wax {
                 if said.at.is_some_and(|at| at < since) {
                     break 'all;
                 }
-                match self.shared.store.thread_of(said.key.as_deref().unwrap_or(""))? {
+                match self.shared.store()?.thread_of(said.key.as_deref().unwrap_or(""))? {
                     // All before it is there too, because it is saved in order.
                     Some(thread) if thread == said.thread => break 'all,
                     // This one was copied, to go on with a conversation in another way. That one may
@@ -260,7 +265,7 @@ impl Wax {
     /// `~/.claude/projects`.
     pub fn follow_all_claude_code(&self, transcript: &Path, since: i64) -> Result<()> {
         // Whatever was written to before the last time was looked at then.
-        let last = self.shared.store.last_saved(KEY)?.map_or(since, |last| since.max(last - LATE));
+        let last = self.shared.store()?.last_saved(KEY)?.map_or(since, |last| since.max(last - LATE));
         let from = SystemTime::UNIX_EPOCH + Duration::from_millis(last.max(0) as u64);
         if transcript.exists() {
             self.follow_claude_code(transcript, since)?;
@@ -289,7 +294,7 @@ impl Wax {
         // Where whoever uses each of these names now is.
         let mut users = Vec::new();
         for name in &names {
-            let notes = self.shared.store.latest_meta(name, "folder")?;
+            let notes = self.shared.store()?.latest_meta(name, "folder")?;
             let folder = notes.and_then(|m| serde_json::from_str::<Notes>(&m).ok()?.folder);
             users.push(folder.and_then(|f| Project::of(&f)?.root.canonicalize().ok()));
         }
@@ -457,8 +462,8 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
             if !all.is_empty() {
                 return Some(Heard::PassedOn(all.into_iter().map(|(key, t)| new(t, key)).collect()));
             }
-            // Something that it started is done, and it goes on with what it was asked.
-            return texts.iter().any(|t| t.trim_start().starts_with("<relay ")).then_some(Heard::Itself);
+            let is_relay = texts.iter().any(|t| t.trim_start().starts_with("<relay "));
+            return Some(if is_relay { Heard::Itself } else { Heard::Done });
         }
         Some("human") => {}
         Some(_) => return Some(Heard::Itself),
@@ -484,6 +489,7 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
         return match () {
             _ if any(|w| matches!(w, Words::OfOthers)) => Some(Heard::Itself),
             _ if any(|w| matches!(w, Words::Command)) => Some(Heard::Asked),
+            _ if any(|w| matches!(w, Words::Done)) => Some(Heard::Done),
             _ => None,
         };
     }
@@ -499,6 +505,8 @@ enum Words {
     Command,
     /// Another agent or a program wrote it, and the agent goes on because of that.
     OfOthers,
+    /// Something that the agent started is done.
+    Done,
     /// Claude Code put it there while the agent works on something else.
     Aside,
 }
@@ -509,8 +517,7 @@ fn words(text: &str, who: Who) -> Words {
     const PUT_IN: [&str; 4] =
         ["system-reminder", "ide_opened_file", "ide_selection", "user-prompt-submit-hook"];
     /// How a text begins that is not from the user at all, whatever follows.
-    const ASIDE: [&str; 8] = [
-        "<task-notification>",
+    const ASIDE: [&str; 7] = [
         "<local-command-",
         "<bash-stdout>",
         "<bash-stderr>",
@@ -570,6 +577,9 @@ fn words(text: &str, who: Who) -> Words {
         let label =
             said.strip_prefix('[').and_then(|t| t.split_once(']')).filter(|(label, _)| label.len() <= 80);
         for said in [said, after, label.map_or("", |(_, t)| t.trim_start())] {
+            if said.starts_with("<task-notification>") {
+                return Words::Done;
+            }
             if ASIDE.iter().any(|a| said.starts_with(a)) {
                 return Words::Aside;
             }
@@ -845,6 +855,7 @@ mod tests {
             texts(vec![script(), agent(&report), agent("Yes."), user("Why?"), agent("So.")]),
             ["Why?", "So."]
         );
+        assert_eq!(texts(vec![script(), agent(&report), user(done), agent(&report), agent("Yes.")]), [start]);
     }
 
     #[test]
@@ -865,9 +876,8 @@ mod tests {
         ] {
             assert_eq!(words(t), Words::OfOthers, "{t}");
         }
-        for t in ["<local-command-stdout>ok</local-command-stdout>", "<task-notification> Read the file"] {
-            assert_eq!(words(t), Words::Aside, "{t}");
-        }
+        assert_eq!(words("<local-command-stdout>ok</local-command-stdout>"), Words::Aside);
+        assert_eq!(words("<task-notification> Read the file"), Words::Done);
         for t in ["<wake-lock> is what I call it.", "<wakelock> never releases", "<wake> is a tag"] {
             assert_eq!(user(t).as_deref(), Some(t));
         }
