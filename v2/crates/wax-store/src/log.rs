@@ -961,6 +961,17 @@ impl Store {
         Ok(Some(bits))
     }
 
+    /// A number for the conversation that is on a shelf, if there is one. It is the same for every
+    /// shelf that the conversation is on.
+    pub fn talk(&self, shelf: u32) -> Result<Option<u64>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached(
+            "SELECT min(other.shelf) FROM shelf JOIN shelf other USING (space, thread)
+             WHERE shelf.shelf = ? AND thread <> ''",
+        )?;
+        Ok(q.query_row([shelf], |r| r.get(0))?)
+    }
+
     /// The space and the thread of each of these shelves, and who said what is on it.
     pub fn threads(&self, shelves: impl Iterator<Item = u32>) -> Result<Vec<(String, String, Who)>> {
         let r = self.reader();

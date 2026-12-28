@@ -8,7 +8,7 @@ use std::{
 };
 use wax_core::{
     brief::{BEGINNING, Item, choose, tokens},
-    index::{Asked, Filter, Found, Limits, passages},
+    index::{Asked, Filter, Found, Limits, in_company},
     segment::Passage,
 };
 use wax_store::{Entry, Moment, Result};
@@ -255,7 +255,7 @@ impl Wax {
             let mut most = Limits::default().by_words.max(room / 16).min(MOST);
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = passages(&parts, &asked, &filter, limits);
+                let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store.talk(shelf))?;
                 same = self.same(&results.found, &of)?;
                 found = results.found;
                 // Copies of one text may have taken the places of others.
@@ -412,7 +412,6 @@ impl Wax {
                 same,
                 entry: f.entry,
                 user: *who == Who::User,
-                conversation: (!thread.is_empty()).then_some(number),
                 heading: number << 32 ^ day(&p) as u64,
                 heading_tokens: DATE + if time { TIME } else { 0 } + names.get(&**space).unwrap_or(&0),
             }

@@ -3,6 +3,7 @@
 //! The answer depends only on what is saved, not on how it is cut into segments or on what was
 //! there before, so it does not change when segments are merged.
 
+pub use crate::company::in_company;
 use crate::{
     code::{self, BITS, Code, Probe},
     segment::{BLOCK, Segment, count_ones},
@@ -106,6 +107,10 @@ impl Part<'_> {
     fn ones(&self, whole: bool, i: usize) -> u64 {
         self.segment.ones(whole)[i] - self.gone.ones.as_ref().map_or(0, |o| o[whole as usize][i])
     }
+    /// Whether a passage may be found.
+    pub(crate) fn may_find(&self, f: &Filter, i: usize) -> bool {
+        bit(&[self.open(f, i / BLOCK)], i % BLOCK)
+    }
     /// Which passages of a block may be found, one bit each.
     fn open(&self, f: &Filter, block: usize) -> u64 {
         let first = block * BLOCK;
@@ -144,10 +149,10 @@ pub struct Question {
 pub struct Asked {
     pieces: Vec<u16>,
     /// One for each piece.
-    probes: Vec<Probe>,
+    pub(crate) probes: Vec<Probe>,
     whole: Probe,
     /// How much each piece says about what is wanted: a rare one says a lot, a common one little.
-    weights: Vec<f32>,
+    pub(crate) weights: Vec<f32>,
 }
 
 impl Asked {
@@ -269,8 +274,8 @@ pub struct Results {
 }
 
 /// Where a passage is: its part, then its number there. Later in the log is larger.
-type Place = u64;
-fn place(part: usize, i: usize) -> Place {
+pub(crate) type Place = u64;
+pub(crate) fn place(part: usize, i: usize) -> Place {
     (part as u64) << 32 | i as u64
 }
 
@@ -307,32 +312,42 @@ pub fn passages(parts: &[Part], q: &Asked, f: &Filter, limits: Limits) -> Result
     places.sort_unstable();
     places.dedup();
 
-    let compare = |places: &[Place]| {
-        let mut near = vec![0u16; q.probes.len()];
-        let one = |&at: &Place| {
-            let (part, passage) = ((at >> 32) as u32, at as u32);
-            let s = parts[part as usize].segment;
-            code::nearest(&q.probes, s.codes(passage as usize), &mut near);
-            let score = q.score(near.iter().map(|&d| d as u32));
-            Found { entry: s.entries()[passage as usize], part, passage, score }
-        };
-        places.iter().map(one).collect::<Vec<Found>>()
+    let near = compare(parts, q, &places, limits.threads);
+    let one = |(&at, near): (&Place, &[u16])| {
+        let (part, passage) = ((at >> 32) as u32, at as u32);
+        let score = q.score(near.iter().map(|&d| d as u32));
+        let entry = parts[part as usize].segment.entries()[passage as usize];
+        Found { entry, part, passage, score }
     };
-    let share = places.len().div_ceil((places.len() / CAREFUL_JOB).clamp(1, limits.threads.max(1))).max(1);
-    let mut found: Vec<Found> = std::thread::scope(|s| {
-        let mut shares = places.chunks(share);
-        let mine = shares.next().unwrap_or(&[]);
-        let others: Vec<_> = shares.map(|places| s.spawn(move || compare(places))).collect();
-        let mut found = compare(mine);
-        others.into_iter().for_each(|t| found.extend(t.join().expect("comparing does not panic")));
-        found
-    });
+    let mut found: Vec<Found> = places.iter().zip(near.chunks_exact(q.probes.len())).map(one).collect();
     found.sort_unstable_by(best_first);
     Results { found, more }
 }
 
+/// For each of these passages, how far each probe is from the word nearest to it.
+pub(crate) fn compare(parts: &[Part], q: &Asked, places: &[Place], threads: usize) -> Vec<u16> {
+    let n = q.probes.len();
+    let mut near = vec![0; places.len() * n];
+    let work = |places: &[Place], near: &mut [u16]| {
+        for (&at, near) in places.iter().zip(near.chunks_exact_mut(n)) {
+            let segment = parts[(at >> 32) as usize].segment;
+            code::nearest(&q.probes, segment.codes(at as u32 as usize), near);
+        }
+    };
+    let share = places.len().div_ceil((places.len() / CAREFUL_JOB).clamp(1, threads.max(1))).max(1);
+    std::thread::scope(|s| {
+        let mut shares = places.chunks(share).zip(near.chunks_mut(share * n));
+        let mine = shares.next();
+        shares.for_each(|(places, near)| _ = s.spawn(move || work(places, near)));
+        if let Some((places, near)) = mine {
+            work(places, near);
+        }
+    });
+    near
+}
+
 /// The best first, and of two that are equal, the newest entry and its first passage.
-fn best_first(a: &Found, b: &Found) -> std::cmp::Ordering {
+pub(crate) fn best_first(a: &Found, b: &Found) -> std::cmp::Ordering {
     // A long entry can be in several parts.
     let first = (a.part, a.passage).cmp(&(b.part, b.passage));
     b.score.total_cmp(&a.score).then(b.entry.cmp(&a.entry)).then(first)

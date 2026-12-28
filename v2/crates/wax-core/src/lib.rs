@@ -10,6 +10,7 @@ compile_error!("Wax stores numbers low byte first and does not support big-endia
 pub mod brief;
 mod checksum;
 pub mod code;
+mod company;
 pub mod index;
 pub mod passage;
 pub mod rules;

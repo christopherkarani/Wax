@@ -2,10 +2,11 @@
 
 use crate::Wax;
 use std::{
+    collections::HashSet,
     ops::Range,
     time::{Duration, Instant},
 };
-use wax_core::index::{Asked, Filter, Limits, search};
+use wax_core::index::{Asked, Filter, Limits, in_company};
 use wax_store::{Entry, Result, Shelves};
 
 /// A question, and where to look for what it is about.
@@ -47,7 +48,8 @@ impl Ask {
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub entry: Entry,
-    /// 1 would be every word of the question found with exactly its meaning.
+    /// 1 would be every word of the question found with exactly its meaning. Those that are only
+    /// found around it, in what was said just before or after, count in part.
     pub score: f32,
     /// The part of the text that fits best, in bytes. The whole text, unless it is long.
     pub passage: Range<usize>,
@@ -61,7 +63,7 @@ impl Hit {
     }
 }
 
-/// How one word piece of the question was matched.
+/// How one word piece of the question was matched in the passage itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Why {
     /// Where the piece is in the question, in bytes.
@@ -70,7 +72,7 @@ pub struct Why {
     pub found: Range<usize>,
     /// How close the two are, up to 1.
     pub similarity: f32,
-    /// How much of the score hangs on this piece. All of them add up to 1.
+    /// How much this piece says about what is wanted. All of them add up to 1.
     pub share: f32,
 }
 
@@ -132,8 +134,10 @@ impl Wax {
             let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = search(&parts, asked, &filter, limits);
+                let results = in_company(&parts, asked, &filter, limits, |shelf| s.store.talk(shelf))?;
                 found = results.found;
+                let mut told = HashSet::new();
+                found.retain(|f| told.insert(f.entry));
                 // Many passages of one long text may have taken the places of other entries.
                 if found.len() >= ask.limit || !results.more {
                     break;
