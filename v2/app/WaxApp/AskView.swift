@@ -40,7 +40,7 @@ struct AskView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             answer(asked)
-                            if let brief = asked.brief { sources(brief) }
+                            if let brief = asked.brief { sources(brief, of: asked) }
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,14 +127,31 @@ struct AskView: View {
         }
     }
 
-    private func sources(_ brief: Brief) -> some View {
+    /// What the answer rests on, and out of the way what else there was to read.
+    @ViewBuilder private func sources(_ brief: Brief, of asked: Asked) -> some View {
+        let all = Array(brief.sources.indices)
+        let used = asked.isAnswering ? [] : numbers(in: asked.answer)
+        let known = all.filter { used.contains($0 + 1) }
+        if known.isEmpty {
+            list(all, of: brief)
+        } else {
+            list(known, of: brief)
+            DisclosureGroup("What else it read (\(all.count - known.count))") {
+                list(all.filter { !used.contains($0 + 1) }, of: brief).padding(.top, 10)
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func list(_ places: [Int], of brief: Brief) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             // What was forgotten since goes away, and the others keep their numbers.
-            ForEach(brief.sources.enumerated().filter { !model.ended.contains($1.id) }, id: \.offset) { i, source in
+            ForEach(places.filter { !model.ended.contains(brief.sources[$0].id) }, id: \.self) { i in
+                let source = brief.sources[i]
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(source.shown).textSelection(.enabled)
+                        Text(source.shown).foregroundStyle(.primary).textSelection(.enabled)
                         HStack(spacing: 12) {
                             MemoryDetails(memory: source.memory)
                             Spacer()
@@ -180,10 +197,9 @@ struct AskView: View {
     private func linked(_ answer: String) -> AttributedString {
         var result = AttributedString()
         var rest = answer[...]
-        while let match = rest.firstMatch(of: /\[m\d+(?:\s*[,;]\s*m?\d+)*\]/) {
+        while let match = rest.firstMatch(of: Self.pointer) {
             result += AttributedString(rest[..<match.range.lowerBound])
-            let numbers = match.output.split { !$0.isNumber }
-            for (i, digits) in numbers.enumerated() {
+            for (i, digits) in match.output.split(whereSeparator: { !$0.isNumber }).enumerated() {
                 var number = AttributedString("[\(digits)]")
                 number.link = URL(string: "source://\(digits)")
                 result += i > 0 ? AttributedString(" ") + number : number
@@ -192,6 +208,13 @@ struct AskView: View {
         }
         return result + AttributedString(rest)
     }
+
+    /// The numbers that an answer points to.
+    private func numbers(in answer: String) -> Set<Int> {
+        Set(answer.matches(of: Self.pointer).flatMap { $0.output.split { !$0.isNumber }.compactMap { Int($0) } })
+    }
+
+    private static var pointer: Regex<Substring> { /\[m\d+(?:\s*[,;]\s*m?\d+)*\]/ }
 }
 
 extension Brief.Source {
