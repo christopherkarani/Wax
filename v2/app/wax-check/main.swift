@@ -4,8 +4,10 @@ import Checks
 import Foundation
 import Wax
 
-// So that every line can be seen at once, also in a log.
-setvbuf(stdout, nil, _IOLBF, 0)
+/// Prints a line at once, also into a file.
+func say(_ line: String) {
+    FileHandle.standardOutput.write(Data("\(line)\n".utf8))
+}
 
 let arguments = CommandLine.arguments.dropFirst()
 
@@ -24,15 +26,15 @@ let helper = Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0]
 let every = Check.all + Check.long
 let wanted = arguments.isEmpty ? Check.all : every.filter { arguments.contains($0.id) }
 guard !wanted.isEmpty else {
-    print("There is no such check. There are: \(every.map(\.id).joined(separator: ", "))")
+    say("There is no such check. There are: \(every.map(\.id).joined(separator: ", "))")
     exit(2)
 }
 var failed = 0
 for check in wanted {
-    print("       \(check.title)…")
+    say("       \(check.title)…")
     let report = await check.run(helper: helper) { _ in }
-    print("\(report.passed ? "ok    " : "FAILED") \(check.title) (\(String(format: "%.1f", report.seconds)) s)")
-    for line in report.lines { print("       \(line.ok ? " " : "✗") \(line.text)") }
+    say("\(report.passed ? "ok    " : "FAILED") \(check.title) (\(String(format: "%.1f", report.seconds)) s)")
+    for line in report.lines { say("       \(line.ok ? " " : "✗") \(line.text)") }
     if !report.passed { failed += 1 }
 }
 exit(failed == 0 ? 0 : 1)
