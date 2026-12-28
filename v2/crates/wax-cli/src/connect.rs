@@ -74,7 +74,8 @@ impl Agent {
     /// meantime, and after how many seconds it gives up.
     fn moments(self) -> &'static [(&'static str, Option<&'static str>, bool, u32)] {
         // Not when a conversation goes on, because then the agent has it all in front of it.
-        const BEGINS: (&str, Option<&str>, bool, u32) = ("SessionStart", Some("startup|clear"), false, 5);
+        const BEGINS: (&str, Option<&str>, bool, u32) =
+            ("SessionStart", Some("startup|clear|compact"), false, 5);
         const ASKED: (&str, Option<&str>, bool, u32) = ("UserPromptSubmit", None, false, 5);
         const ANSWERED: (&str, Option<&str>, bool, u32) = ("Stop", None, true, 120);
         match self {

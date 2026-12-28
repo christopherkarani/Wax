@@ -96,10 +96,7 @@ struct NewRuleView: View {
         let new = rule
         guard !new.isEmpty else { return }
         Task {
-            let saved = await model.attempt {
-                let id = try await $0.remember(new, in: space)
-                try await $0.setRule(true, for: id)
-            }
+            let saved: Memory.ID? = await model.attempt { try await $0.remember(new, in: space, isRule: true) }
             if saved != nil && rule == new { text = "" }
         }
     }

@@ -20,6 +20,10 @@ lto = "thin"
 codegen-units = 4
 panic = "unwind"
 
+# macOS 27 does not load these libraries once Cargo has stripped them.
+[profile.release.build-override]
+strip = "none"
+
 [profile.dev.package."*"]
 opt-level = 3
 

@@ -58,6 +58,7 @@ enum What {
     ///
     /// Wax finds such rules in what you say, if you say it in English, and tells them to every
     /// agent that works on the same project.
+    #[command(args_conflicts_with_subcommands = true)]
     Rules {
         #[command(subcommand)]
         change: Option<Change>,
@@ -454,8 +455,7 @@ fn run(mut command: Command, out: &mut impl Write) -> Outcome {
             }
         }
         What::Rules { change: Some(Change::Add { text, space }), .. } => {
-            let id = wax.remember(New { text, space, ..New::default() })?;
-            wax.set_rule(id, true)?;
+            let id = wax.remember(New { text, space, rule: true, ..New::default() })?;
             wax.settle(Duration::from_secs(1))?;
             writeln!(out, "{}", name::of(&wax, id)?)?;
         }

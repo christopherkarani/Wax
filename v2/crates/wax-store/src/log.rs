@@ -1,15 +1,13 @@
 //! The log: what was saved, by whom and when.
 
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, begin};
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Row, Transaction,
-    TransactionBehavior::Immediate,
-    params,
+    Connection, ErrorCode, OptionalExtension, Row, Transaction, params,
     types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef},
 };
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fmt,
     ops::Range,
     path::Path,
@@ -20,6 +18,8 @@ use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
 const VERSION: i32 = 3;
+/// How many entries to look through for rules at once. This takes about a tenth of a second.
+const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
 pub const LONGEST: usize = 16 << 20;
 
@@ -107,8 +107,8 @@ CREATE TABLE rule (
   end   INTEGER NOT NULL,
   PRIMARY KEY (seq, start)
 ) WITHOUT ROWID;
--- What found them.
-CREATE TABLE finder (version INTEGER NOT NULL);
+-- What found them, and up to which entry it has looked.
+CREATE TABLE finder (version INTEGER NOT NULL, seen INTEGER NOT NULL);
 ";
 /// What stores of each version, from 1 on, did not have before the next.
 const SINCE: [&str; VERSION as usize - 1] = [
@@ -116,7 +116,7 @@ const SINCE: [&str; VERSION as usize - 1] = [
      CREATE INDEX log_until ON log (until) WHERE until IS NOT NULL AND text IS NOT NULL;",
     "CREATE TABLE rule (seq INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
        PRIMARY KEY (seq, start)) WITHOUT ROWID;
-     CREATE TABLE finder (version INTEGER NOT NULL);",
+     CREATE TABLE finder (version INTEGER NOT NULL, seen INTEGER NOT NULL);",
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort
@@ -212,6 +212,8 @@ pub struct New {
     /// When it is over, in milliseconds since 1970. From then on it is not found any more, and
     /// soon after it is erased for good. `None` means never.
     pub until: Option<i64>,
+    /// The user says that all of it is a rule.
+    pub rule: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,6 +236,16 @@ pub struct Entry {
     pub current: bool,
     /// When it is over and forgotten by itself.
     pub until: Option<i64>,
+}
+
+/// Something that the user asked for from now on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub entry: Entry,
+    /// The parts of its text that say so, in bytes.
+    pub parts: Vec<Range<usize>>,
+    /// The user said that it is one. Otherwise, it only sounds like one.
+    pub marked: bool,
 }
 
 /// What came of saving.
@@ -364,7 +376,7 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> 
     let t = c.transaction()?;
     if ours(&t)?
         && let Some(origin) = known(&t)?
-        && finder(&t)? >= Some(rules::VERSION)
+        && !unseen(&t)?
     {
         // Nothing to write, so nobody has to be waited for.
         drop(t);
@@ -380,7 +392,7 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> 
         std::thread::sleep(Duration::from_millis(5));
     }
     // Look again under the lock.
-    let t = c.transaction_with_behavior(Immediate)?;
+    let t = begin(c, patience)?;
     if !ours(&t)? {
         if t.query_row("SELECT count(*) = 0 FROM sqlite_schema", [], |r| r.get(0))? {
             t.execute_batch(SCHEMA)?;
@@ -403,27 +415,48 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> 
     Ok((origin, file))
 }
 
-/// The version of what found the rules in this store. A later one knows better.
-fn finder(c: &Connection) -> Result<Option<u32>> {
-    Ok(c.query_row("SELECT max(version) FROM finder", [], |r| r.get(0))?)
+/// Whether there is something in which nobody has looked for rules. A program from before there were
+/// any does not look, and a later version knows better.
+fn unseen(c: &Connection) -> Result<bool> {
+    let finder =
+        "SELECT version > ?1 OR version = ?1 AND seen >= (SELECT ifnull(max(seq), 0) FROM log) FROM finder";
+    Ok(!c.query_row(finder, [rules::VERSION], |r| r.get(0)).optional()?.unwrap_or(false))
 }
 
-/// Finds the rules in everything the user said again, unless that was done by this version or a
-/// later one.
-fn find_rules(t: &Transaction) -> Result<()> {
-    if finder(t)? >= Some(rules::VERSION) {
-        return Ok(());
+/// Looks for rules in the next entries in which nobody has. Returns whether there may be more.
+fn find_rules(t: &Transaction) -> Result<bool> {
+    let row = |r: &Row| Ok((r.get(0)?, r.get(1)?));
+    let finder: Option<(u32, i64)> =
+        t.prepare_cached("SELECT version, seen FROM finder")?.query_row([], row).optional()?;
+    let seen = match finder {
+        Some((v, _)) if v > rules::VERSION => return Ok(false),
+        Some((rules::VERSION, seen)) => seen,
+        _ => {
+            t.execute_batch("DELETE FROM rule; DELETE FROM finder;")?;
+            t.execute("INSERT INTO finder VALUES (?, 0)", [rules::VERSION])?;
+            0
+        }
+    };
+    let last: i64 = t.prepare_cached("SELECT ifnull(max(seq), 0) FROM log")?.query_row([], |r| r.get(0))?;
+    let now = last.min(seen + LOOK);
+    if now > seen {
+        let mut said = t.prepare_cached(
+            "SELECT seq, id, text FROM log CROSS JOIN shelf USING (shelf)
+             WHERE seq > ? AND seq <= ? AND kind < 2 AND who = 0 AND text IS NOT NULL AND ended IS NULL",
+        )?;
+        let mut rows = said.query([seen, now])?;
+        while let Some(r) = rows.next()? {
+            note_rules(t, r.get(0)?, r.get_ref(2)?.as_str().unwrap_or(""), marked(t, r.get(1)?)?)?;
+        }
+        t.prepare_cached("UPDATE finder SET seen = ?")?.execute([now])?;
     }
-    t.execute_batch("DELETE FROM rule; DELETE FROM finder;")?;
-    t.execute("INSERT INTO finder VALUES (?)", [rules::VERSION])?;
-    let mut said = t.prepare(
-        "SELECT seq, id, text FROM log JOIN shelf USING (shelf) WHERE who = 0 AND text IS NOT NULL",
-    )?;
-    let mut rows = said.query([])?;
-    while let Some(r) = rows.next()? {
-        note_rules(t, r.get(0)?, r.get_ref(2)?.as_str().unwrap_or(""), marked(t, r.get(1)?)?)?;
-    }
-    Ok(())
+    Ok(now < last)
+}
+
+/// Ends a change of the log.
+fn done(t: Transaction) -> Result<()> {
+    find_rules(&t)?;
+    Ok(t.commit()?)
 }
 
 /// Whether the user said of an entry that it is a rule, or that it is none.
@@ -501,6 +534,8 @@ fn shelf(t: &Transaction, space: &str, thread: &str, who: Who) -> Result<i64> {
     Ok(t.last_insert_rowid())
 }
 
+const NOT_THE_USERS: Error = Error::Invalid("only what the user said can be a rule");
+
 fn sound(text: &str) -> Result<()> {
     match text {
         _ if text.trim().is_empty() => Err(Error::Invalid("there is no text to save")),
@@ -522,8 +557,8 @@ impl Store {
     pub fn save(&self, all: &[New]) -> Result<Saved> {
         all.iter().try_for_each(|n| sound(&n.text))?;
         self.same_file()?;
-        let mut c = self.writer();
-        let t = c.transaction_with_behavior(Immediate)?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
         let now = now();
         let (mut ids, mut new) = (Vec::with_capacity(all.len()), 0);
         for n in all {
@@ -539,6 +574,9 @@ impl Store {
             {
                 return Err(Error::Invalid("the notes on a memory have to be JSON"));
             }
+            if n.rule && n.who != Who::User {
+                return Err(NOT_THE_USERS);
+            }
             let shelf = shelf(&t, &n.space, &n.thread, n.who)?;
             let (key, meta) = (n.key.as_deref(), n.meta.as_deref());
             let r = Record {
@@ -551,14 +589,14 @@ impl Store {
                 until: n.until,
                 text: Some(&n.text),
             };
-            let (seq, id) = write(&t, self.origin, now, r)?;
-            if n.who == Who::User {
-                note_rules(&t, seq, &n.text, None)?;
+            let (_, id) = write(&t, self.origin, now, r)?;
+            if n.rule {
+                mark(&t, self.origin, now, id, shelf, true)?;
             }
             ids.push(id);
             new += 1;
         }
-        t.commit()?;
+        done(t)?;
         Ok(Saved { ids, new })
     }
 
@@ -566,8 +604,8 @@ impl Store {
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
         sound(text)?;
         self.same_file()?;
-        let mut c = self.writer();
-        let t = c.transaction_with_behavior(Immediate)?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
         let find = format!(
             "SELECT seq, space, thread, meta, until FROM log JOIN shelf USING (shelf)
                     WHERE id = ? AND text IS NOT NULL AND {CURRENT}"
@@ -590,23 +628,21 @@ impl Store {
         };
         let (new, new_id) = write(&t, self.origin, now, r)?;
         t.execute("UPDATE log SET ended = ? WHERE seq = ?", [new, seq])?;
-        if who == Who::User {
-            let marked = marked(&t, id)?;
-            if let Some(rule) = marked {
-                mark(&t, self.origin, now, new_id, shelf, rule)?;
-            }
-            note_rules(&t, new, text, marked)?;
+        if who == Who::User
+            && let Some(rule) = marked(&t, id)?
+        {
+            mark(&t, self.origin, now, new_id, shelf, rule)?;
         }
         t.execute("DELETE FROM todo WHERE seq = ?", [seq])?;
-        t.commit()?;
+        done(t)?;
         Ok(new_id)
     }
 
     /// Says that something the user said is a rule, all of it, or that nothing in it is.
     pub fn set_rule(&self, id: Id, rule: bool) -> Result<()> {
         self.same_file()?;
-        let mut c = self.writer();
-        let t = c.transaction_with_behavior(Immediate)?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
         let find = format!(
             "SELECT seq, shelf, who, text FROM log JOIN shelf USING (shelf)
              WHERE id = ? AND text IS NOT NULL AND {CURRENT}"
@@ -615,51 +651,65 @@ impl Store {
         let (seq, shelf, who, text): (u64, i64, i64, String) =
             t.query_row(&find, [id], row).optional()?.ok_or(Error::NotFound(id))?;
         if Who::from_number(who) != Who::User {
-            return Err(Error::Invalid("only what the user said can be a rule"));
+            return Err(NOT_THE_USERS);
         }
         mark(&t, self.origin, now(), id, shelf, rule)?;
         t.execute("DELETE FROM rule WHERE seq = ?", [seq])?;
         note_rules(&t, seq, &text, Some(rule))?;
-        Ok(t.commit()?)
+        done(t)
     }
 
-    /// What the user asked for from now on, and which parts of it say so, the newest first and no more
-    /// than `most`.
-    pub fn rules(
-        &self,
-        look: &Shelves,
-        time: Range<i64>,
-        most: usize,
-    ) -> Result<Vec<(Entry, Vec<Range<usize>>)>> {
+    /// Looks for rules in some of what nobody has looked through yet, such as after an update of Wax.
+    /// Returns whether there may be more.
+    pub fn find_rules(&self) -> Result<bool> {
+        if !unseen(&self.reader().db)? {
+            return Ok(false);
+        }
+        self.same_file()?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
+        let more = find_rules(&t)?;
+        t.commit()?;
+        Ok(more)
+    }
+
+    /// What the user asked for from now on, the newest first and no more than `most`.
+    pub fn rules(&self, look: &Shelves, time: Range<i64>, most: usize) -> Result<Vec<Rule>> {
         if !look.who.is_empty() && !look.who.contains(&Who::User) {
             return Ok(Vec::new());
         }
-        let mut found: BTreeMap<u64, Vec<Range<usize>>> = BTreeMap::new();
+        let mut found: Vec<(u64, Vec<Range<usize>>, bool)> = Vec::new();
         {
             let r = self.reader();
             // There are few rules. Without CROSS, SQLite goes through all of the log instead.
             let mut q = r.db.prepare_cached(&format!(
-                "SELECT rule.seq, start, end, space, thread
+                "SELECT rule.seq, start, end, space, thread,
+                        EXISTS (SELECT 1 FROM log AS m WHERE m.target = log.id AND m.kind = 3)
                  FROM rule CROSS JOIN log USING (seq) CROSS JOIN shelf USING (shelf)
-                 WHERE {CURRENT} AND at >= ? AND at < ? ORDER BY rule.seq DESC"
+                 WHERE {CURRENT} AND at >= ? AND at < ? ORDER BY at DESC, rule.seq DESC, start"
             ))?;
             let mut rows = q.query([time.start, time.end])?;
             while let Some(r) = rows.next()? {
+                let (seq, part) = (r.get(0)?, r.get(1)?..r.get(2)?);
                 let (space, thread): (String, String) = (r.get(3)?, r.get(4)?);
-                let seq = r.get(0)?;
-                if found.len() == most && !found.contains_key(&seq) {
+                if let Some(last) = found.last_mut().filter(|f| f.0 == seq) {
+                    last.1.push(part);
+                } else if found.len() == most {
                     break;
-                }
-                if look.fits(&space, &thread, Who::User) {
-                    found.entry(seq).or_default().push(r.get(1)?..r.get(2)?);
+                } else if look.fits(&space, &thread, Who::User) {
+                    found.push((seq, vec![part], r.get(5)?));
                 }
             }
         }
-        found.values_mut().for_each(|parts| parts.sort_by_key(|p| p.start));
-        let seqs: Vec<u64> = found.keys().rev().copied().collect();
+        let mut entries: HashMap<u64, Entry> = HashMap::new();
+        for e in self.entries(&found.iter().map(|f| f.0).collect::<Vec<_>>())? {
+            entries.insert(e.seq, e);
+        }
         // One of them may have been forgotten at this very moment.
-        let all = self.entries(&seqs)?.into_iter().filter(|e| e.current);
-        Ok(all.map(|e| (found.remove(&e.seq).unwrap_or_default(), e)).map(|(p, e)| (e, p)).collect())
+        let rule = |(seq, parts, marked)| {
+            entries.remove(&seq).filter(|e| e.current).map(|entry| Rule { entry, parts, marked })
+        };
+        Ok(found.into_iter().filter_map(rule).collect())
     }
 
     /// Erases memories, and every version of them, for good. All or nothing.
@@ -667,8 +717,8 @@ impl Store {
         self.same_file()?;
         let mut erased = Vec::new();
         {
-            let mut c = self.writer();
-            let t = c.transaction_with_behavior(Immediate)?;
+            let c = self.writer();
+            let t = begin(&c, self.patience)?;
             let now = now();
             for &id in ids {
                 // Another program may have corrected it just now, so begin with the newest version.
@@ -718,7 +768,7 @@ impl Store {
             if !erased.is_empty() {
                 t.execute("INSERT INTO purge SELECT -max(seq) FROM log", [])?;
             }
-            t.commit()?;
+            done(t)?;
         }
         // The text is gone from the log. If cleaning up fails, it is tried again later.
         let complete = self.purge().unwrap_or(false);

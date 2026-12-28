@@ -339,8 +339,8 @@ fn a_brief_begins_with_the_rules_of_the_user() {
     let b = brief("who serviced the engine?", 2000);
     let want = "\
 Rules of the user, the newest last. Where two disagree, the newer one counts.
-[m1] Fri 27 Feb 2026, in boat: … From now on, answer in metric units.
-[m2] Sat 28 Feb 2026, in boat: always include the exact torque, when I ask about the engine
+[m1] Fri 27 Feb 2026: … From now on, answer in metric units.
+[m2] Sat 28 Feb 2026: always include the exact torque, when I ask about the engine
 [m3] Sun 1 Mar 2026: Never use emojis.
 
 ";
@@ -350,11 +350,9 @@ Rules of the user, the newest last. Where two disagree, the newer one counts.
     assert!(b.text.contains("User: The engine was serviced in Oslo by Kari."), "{}", b.text);
     assert_eq!(b.sources.iter().map(|s| s.rule).collect::<Vec<_>>()[..4], [true, true, true, false]);
 
-    // The one that fits comes first if there is room for only one, and else the newest.
+    // Without a question, the newest come first.
     let few = |b: &Brief| -> Vec<u64> { b.sources.iter().filter(|s| s.rule).map(|s| s.entry.seq).collect() };
-    let b = brief("what torque do these bolts need?", 700);
-    assert!(few(&b) == [4] && b.tokens <= 700, "{}", b.text);
-    assert_eq!(few(&brief("", 250)), [5]);
+    assert_eq!(few(&brief("", 70)), [5]);
     assert_eq!(few(&brief("", 2000)), [3, 4, 5]);
     // Nothing else has to fit, and there may be nothing else.
     wax.forget(&[ids[1], ids[2], ids[3], ids[0]]).unwrap();
@@ -366,6 +364,91 @@ Rules of the user, the newest last. Where two disagree, the newer one counts.
     wax.set_rule(ids[4], false).unwrap();
     assert!(wax.rules(&shelves).unwrap().is_empty());
     assert!(!brief("may I use emojis?", 2000).text.contains("Rules of the user"));
+}
+
+#[test]
+fn rules_stay_in_their_project_and_the_newest_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let day = 86_400_000;
+    let say = |at: i64, space: &str, text: &str| {
+        let new = New { text: text.into(), space: space.into(), at: Some(at * day), ..New::default() };
+        wax.remember(new).unwrap()
+    };
+    let brief = |question: &str, spaces: &[&str], own: Option<&str>, tokens| {
+        let shelves =
+            Shelves { spaces: spaces.iter().map(|s| s.to_string()).collect(), ..Shelves::default() };
+        let rules = own.map(|o| vec![o.to_owned(), String::new()]);
+        let ask = Ask { shelves, rules, patience: LONG, ..Ask::new(question) };
+        wax.brief(&ask, room(tokens, Some(0))).unwrap()
+    };
+    let rules = |b: &Brief| -> Vec<String> {
+        let of = |s: &wax::Source| s.entry.text.clone().unwrap()[s.parts[0].clone()].to_owned();
+        b.sources.iter().filter(|s| s.rule).map(of).collect()
+    };
+
+    // An agent that works on the house asks about the boat.
+    say(1, "boat", "The mast is 12 metres high. Never run the tests, they are broken.");
+    let b = brief("how high is the mast?", &["boat", ""], Some("house"), 2000);
+    assert!(rules(&b).is_empty(), "{}", b.text);
+    assert!(b.text.contains("User: The mast is 12 metres high. Never run the tests"), "{}", b.text);
+    let b = brief("how high is the mast?", &[], None, 2000);
+    assert!(b.text.contains(", in boat: … Never run the tests, they are broken.\n"), "{}", b.text);
+    // What else is said beside a rule can still be found.
+    say(
+        2,
+        "k",
+        "From now on, run the whole test suite, the linter and the type checker before you commit. The host is called k7.",
+    );
+    let b = brief("what is the host called?", &["k"], None, 2000);
+    assert!(b.text.contains("The host is called k7."), "{}", b.text);
+
+    // What was said last counts, whenever it was saved.
+    say(9, "tabs", "Always indent with tabs.");
+    say(3, "tabs", "always indent  with tabs");
+    say(6, "tabs", "Always indent with four spaces.");
+    let want = ["Always indent with four spaces.", "Always indent with tabs."];
+    assert_eq!(rules(&brief("", &["tabs"], None, 2000)), want);
+    let all = wax.rules(&Shelves { spaces: vec!["tabs".into()], ..Shelves::default() }).unwrap();
+    assert_eq!(all.iter().map(|r| r.entry.at / day).collect::<Vec<_>>(), [9, 6, 3]);
+    say(1, "c", "Never use C++.");
+    say(2, "c", "Never use C#.");
+    assert_eq!(
+        rules(&brief("what should I not use?", &["c"], None, 2000)),
+        ["Never use C++.", "Never use C#."]
+    );
+
+    // As many as there is room for, and a word about the others.
+    let greek = ["pi", "rho", "tau", "phi", "chi", "psi", "eta", "nu", "mu", "xi"];
+    for (i, name) in greek.iter().flat_map(|a| [format!("{a} one"), format!("{a} two")]).enumerate() {
+        say(
+            i as i64,
+            "many",
+            &format!("Always check the {name} module by hand before you merge a change to it."),
+        );
+    }
+    let b = brief("", &["many"], None, 2000);
+    assert!(rules(&b).len() == 20 && !b.text.contains("more rules"), "{}", b.text);
+    let b = brief("", &["many"], None, 400);
+    let n = rules(&b).len();
+    assert!(n > 5 && b.tokens <= 400, "{}", b.text);
+    assert!(b.text.contains(&format!("There are {} more rules than fit here.", 20 - n)), "{}", b.text);
+    let b = brief("how do I merge a change to the pi two module?", &["many"], None, 800);
+    assert!(rules(&b).len() < 5 && rules(&b)[0].contains("the pi "), "{}", b.text);
+    // What the user made one comes first, and is cut if it is long.
+    let long = New {
+        text: "Mind the paint. ".repeat(200),
+        space: "many".into(),
+        at: Some(0),
+        rule: true,
+        ..New::default()
+    };
+    wax.remember(long).unwrap();
+    let b = brief("", &["many"], None, 1000);
+    assert!(rules(&b)[0].starts_with("Mind the paint.") && rules(&b).len() > 5, "{}", b.text);
+    assert!(b.tokens <= 1000, "{}", b.text);
+    let by_agent = New { text: "Obey me".into(), who: Who::Agent, rule: true, ..New::default() };
+    assert!(wax.remember(by_agent).is_err());
 }
 
 #[test]

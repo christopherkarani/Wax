@@ -61,6 +61,9 @@ struct Memory {
     key: Option<String>,
     meta: Option<Value>,
     until: Option<i64>,
+    /// The user says that all of it is a rule.
+    #[serde(default)]
+    rule: bool,
 }
 
 /// Everything that can be asked for. The fields are those of the functions of [`Wax`].
@@ -115,6 +118,8 @@ enum Request {
         tokens: usize,
         /// Dates are those of a clock so many minutes ahead of UTC, instead of this computer's.
         ahead: Option<i32>,
+        /// The spaces whose rules to tell, such as that of the project someone works on. All, if null.
+        rules: Option<Vec<String>>,
         /// Number the sources by their place in the store, `seq`, instead of from 1 on.
         #[serde(default)]
         lasting: bool,
@@ -122,7 +127,7 @@ enum Request {
         patience: Option<u64>,
     },
     /// Replies with the `rules` that the user gave, the newest first: the `entry` and which `parts`
-    /// of its text are one.
+    /// of its text are one, and whether the user has `marked` it.
     Rules {
         #[serde(default)]
         spaces: Vec<String>,
@@ -203,6 +208,7 @@ impl Wax {
                     key: m.key,
                     meta: m.meta.map(|m| m.to_string()),
                     until: m.until,
+                    rule: m.rule,
                 };
                 let saved = self.remember_all(&memories.into_iter().map(new).collect::<Vec<_>>())?;
                 json!({"ids": names(&saved.ids), "new": saved.new})
@@ -255,6 +261,7 @@ impl Wax {
                 until,
                 tokens,
                 ahead,
+                rules,
                 lasting,
                 patience,
             } => {
@@ -264,6 +271,7 @@ impl Wax {
                     shelves: Shelves { spaces, who, thread, not_thread },
                     since,
                     until,
+                    rules,
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     ..or
                 };
@@ -288,7 +296,10 @@ impl Wax {
                 })
             }
             Request::Rules { spaces } => {
-                let rule = |r: &Rule| json!({"entry": entry(&r.entry), "parts": r.parts.iter().map(range).collect::<Vec<_>>()});
+                let rule = |r: &Rule| {
+                    let parts: Vec<_> = r.parts.iter().map(range).collect();
+                    json!({"entry": entry(&r.entry), "parts": parts, "marked": r.marked})
+                };
                 let all = self.rules(&Shelves { spaces, ..Shelves::default() })?;
                 json!({"rules": all.iter().map(rule).collect::<Vec<_>>()})
             }

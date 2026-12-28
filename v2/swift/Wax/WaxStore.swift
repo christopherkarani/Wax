@@ -51,9 +51,10 @@ public final class WaxStore: Sendable {
     /// Saves a text. It is on disk when this returns.
     @discardableResult
     public func remember(
-        _ text: String, from who: Speaker = .user, in space: String = "", thread: String = ""
+        _ text: String, from who: Speaker = .user, in space: String = "", thread: String = "",
+        isRule: Bool = false
     ) async throws -> Memory.ID {
-        try await remember([NewMemory(text, from: who, in: space, thread: thread)])[0]
+        try await remember([NewMemory(text, from: who, in: space, thread: thread, isRule: isRule)])[0]
     }
 
     /// Saves many texts at once, all or none. Much quicker than one by one.
@@ -103,11 +104,14 @@ public final class WaxStore: Sendable {
     /// nothing fits well, what fits best is in there anyway. The question's `limit` and `explain` do
     /// not count here. Without a question, it says how the latest conversations ended.
     ///
-    /// Dates are those of this device, or of a clock so many minutes ahead of UTC.
+    /// It begins with what the user asked for from now on, in all spaces where the question looks,
+    /// or only in some of them, such as the project that someone is working on. Dates are those of
+    /// this device, or of a clock so many minutes ahead of UTC.
     public func brief(
-        _ question: Question, tokens: Int = 2000, minutesAheadOfUTC ahead: Int? = nil
+        _ question: Question, tokens: Int = 2000, rulesIn spaces: [String]? = nil,
+        minutesAheadOfUTC ahead: Int? = nil
     ) async throws -> Brief {
-        try await call(ForBrief(question: question, tokens: max(0, tokens), ahead: ahead))
+        try await call(ForBrief(question: question, tokens: max(0, tokens), rules: spaces, ahead: ahead))
     }
 
     // MARK: Looking around
@@ -315,6 +319,7 @@ private struct List: Encodable {
 private struct ForBrief: Encodable {
     let question: Question
     let tokens: Int
+    let rules: [String]?
     let ahead: Int?
 
     func encode(to encoder: any Encoder) throws {
@@ -322,6 +327,7 @@ private struct ForBrief: Encodable {
         try c.encode("brief", forKey: .do)
         try question.encodeSearch(in: &c)
         try c.encode(tokens, forKey: .tokens)
+        try c.encodeIfPresent(rules, forKey: .rules)
         try c.encodeIfPresent(ahead, forKey: .ahead)
     }
 }

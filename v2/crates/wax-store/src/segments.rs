@@ -7,12 +7,10 @@
 //! was based on has changed, and files that are not entered are removed.
 
 use crate::{
-    Error, Result, Store,
+    Error, Result, Store, begin,
     view::{Loaded, open_segment},
 };
-use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, ToSql, Transaction, TransactionBehavior::Immediate, params,
-};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, ToSql, Transaction, params};
 use std::{
     fs::{self, File, TryLockError},
     io::Write,
@@ -256,21 +254,19 @@ impl Store {
             return Err(Error::Invalid("every word piece needs a code"));
         }
         let Some(end) = end else {
-            self.write_done(&mut self.writer(), all)?;
+            self.write_done(&self.writer(), all, self.patience)?;
             return Ok(true);
         };
-        let Some(mut c) = self.writer_until(end) else { return Ok(false) };
-        c.busy_timeout(end.saturating_duration_since(Instant::now()).min(self.patience))?;
-        let done = self.write_done(&mut c, all);
-        c.busy_timeout(self.patience)?;
-        match done {
+        let Some(c) = self.writer_until(end) else { return Ok(false) };
+        let patience = end.saturating_duration_since(Instant::now()).min(self.patience);
+        match self.write_done(&c, all, patience) {
             Err(Error::Sqlite(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(false),
             done => done.map(|()| true),
         }
     }
 
-    fn write_done(&self, c: &mut Connection, all: &[Read]) -> Result<()> {
-        let t = c.transaction_with_behavior(Immediate)?;
+    fn write_done(&self, c: &Connection, all: &[Read], patience: Duration) -> Result<()> {
+        let t = begin(c, patience)?;
         self.same_codes(&t)?;
         for r in all {
             let still_to_do = if r.rest {
@@ -514,7 +510,7 @@ impl Store {
                 fs::rename(&part, index.join(&file))?;
                 sync_folder(&index)?;
             }
-            let t = c.transaction_with_behavior(Immediate)?;
+            let t = begin(c, self.patience)?;
             self.same_codes(&t)?;
             // What was only corrected since is taken out when the segment is opened.
             let forgotten =
@@ -542,8 +538,8 @@ impl Store {
 
     /// Takes out what cannot be used and has its entries read again.
     pub(crate) fn rebuild(&self, broken: &Broken) -> Result<()> {
-        let mut c = self.writer();
-        let t = c.transaction_with_behavior(Immediate)?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
         match broken {
             Broken::Segment(file) => {
                 t.execute(
@@ -578,12 +574,12 @@ impl Store {
 
     /// Makes the index this process's own: if its codes were made another way, all are made again.
     pub(crate) fn adopt(&self) -> Result<()> {
-        let mut c = self.writer();
+        let c = self.writer();
         if made(&c)? == Some((self.codes.version, self.codes.model)) {
             // Nothing to write, so nobody has to be waited for.
             return Ok(());
         }
-        let t = c.transaction_with_behavior(Immediate)?;
+        let t = begin(&c, self.patience)?;
         match made(&t)? {
             Some((version, _)) if version > self.codes.version => return Err(Error::Newer),
             Some(m) if m == (self.codes.version, self.codes.model) => {}

@@ -81,6 +81,7 @@ fn for_people() {
     assert_eq!(ends, [" car: Short answers", " boat: Never moor there."], "{rules}");
     assert_eq!(run(&["rules", "off", "m7"]).unwrap(), "");
     assert_eq!(run(&["rules", "on", "m6"]).unwrap(), "");
+    assert!(run(&["rules", "--space", "boat", "add", "Short answers"]).is_err(), "which space?");
     let rules = run(&["rules", "--space", "boat", "--space", "car"]).unwrap();
     assert!(rules.ends_with("  boat: The harbour is full. Never moor there.\n"), "{rules}");
     assert_eq!(rules.lines().count(), 1);
@@ -459,7 +460,7 @@ impl Conversation<'_> {
     fn happens_with(&self, what: &str, prompt: &str, entrypoint: &str) -> (String, String) {
         let about = json!({
             "hook_event_name": what, "session_id": self.id, "transcript_path": self.file(),
-            "cwd": self.project, "prompt": prompt, "something_new": [1],
+            "cwd": self.project, "prompt": prompt, "source": prompt, "something_new": [1],
         });
         let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
         // Connected in 2001.
@@ -562,6 +563,9 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     let told = talk("d", &boat).happens("SessionStart", "");
     assert!(told.contains("At the top are rules that the user gave: keep to them"), "{told}");
     assert!(told.contains("From now on, please call the boat Seabird.\n"), "{told}");
+    // The same conversation, of which only a summary is left.
+    let told = b.happens("SessionStart", "compact");
+    assert!(told.contains("call the boat Seabird.\n") && !told.contains("dark blue"), "{told}");
     let told = talk("e", &car).happens("SessionStart", "");
     assert!(!told.is_empty() && !told.contains("Seabird") && !told.contains("At the top"), "{told}");
 
@@ -886,7 +890,7 @@ fn connects_codex_and_lets_go_of_it() {
     let all: Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
     let command = &all["hooks"]["Stop"][0]["hooks"][0]["command"];
     let trusted = [
-        ("session_start", "false", 5, r#","matcher":"startup|clear""#),
+        ("session_start", "false", 5, r#","matcher":"startup|clear|compact""#),
         ("user_prompt_submit", "false", 5, ""),
         ("stop", "true", 120, ""),
     ]

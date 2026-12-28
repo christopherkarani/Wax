@@ -16,6 +16,10 @@ pub struct Ask {
     /// The earliest time, and the first time that is too late, in milliseconds since 1970.
     pub since: Option<i64>,
     pub until: Option<i64>,
+    /// The spaces whose rules a brief tells, such as the project that an agent works on: of those
+    /// where the question looks, that is. What is asked for in others is told like anything else.
+    /// `None` means all of them.
+    pub rules: Option<Vec<String>>,
     /// The most memories to give back.
     pub limit: usize,
     /// How long to wait for the model to read what was only just saved. If it has far more to read
@@ -31,6 +35,7 @@ impl Ask {
             shelves: Shelves::default(),
             since: None,
             until: None,
+            rules: None,
             limit: 10,
             patience: Duration::from_secs(2),
             explain: false,

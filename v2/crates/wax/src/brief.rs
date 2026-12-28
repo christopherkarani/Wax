@@ -1,6 +1,6 @@
 //! Packing what fits a question into a limited number of tokens, for a language model to read.
 
-use crate::{Ask, NOWHERE, Took, Wax, Who, recall::Laps};
+use crate::{Ask, NOWHERE, Rule, Took, Wax, Who, recall::Laps};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
@@ -24,7 +24,7 @@ const DATE: usize = 9;
 const TIME: usize = 8;
 
 /// What the user asked for from now on gets no more than this part of the room: an eighth beside
-/// what fits a question, and a quarter where there is none.
+/// what fits a question, and a quarter where there is none. It gets more if nothing else needs it.
 const RULES: usize = 8;
 pub(crate) const RULES_LATELY: usize = 4;
 /// Only the newest of them are looked at, so that a brief stays fast.
@@ -79,82 +79,137 @@ pub struct Source {
     pub rule: bool,
 }
 
-/// Whether hardly anything of a text is not in these parts of it.
-fn is_all(e: &Entry, parts: &[Range<usize>]) -> bool {
-    let told: usize = parts.iter().map(|p| p.len()).sum();
-    told * 5 >= e.text.as_ref().map_or(0, String::len) * 4
+/// Whether these parts are all that a text says.
+fn is_all(r: &Rule) -> bool {
+    let text = r.entry.text.as_deref().unwrap_or("");
+    let ends = r.parts.iter().map(|p| p.end);
+    let starts = r.parts.iter().map(|p| p.start).chain([text.len()]);
+    let mut between = [0].into_iter().chain(ends).zip(starts);
+    between.all(|(a, b)| !text.get(a..b).unwrap_or("").contains(char::is_alphabetic))
+}
+
+/// The words of a rule, to see whether another says the same.
+fn words(r: &Rule) -> Vec<String> {
+    let text = r.entry.text.as_deref().unwrap_or("");
+    let one = |p: &Range<usize>| {
+        let words = text.get(p.clone()).unwrap_or("").split_whitespace();
+        // Not all signs, because C++ is not C#.
+        let words = words.map(|w| w.trim_matches(|c| ".,;:!?\"'“”‘’()*_".contains(c)));
+        words.collect::<Vec<_>>().join(" ").to_lowercase()
+    };
+    r.parts.iter().map(one).collect()
 }
 
 /// What the user asked for from now on, as far as there is room for it.
 #[derive(Default)]
 pub(crate) struct Rules {
-    pub all: Vec<(Entry, Vec<Range<usize>>, f32)>,
+    pub all: Vec<(Rule, f32)>,
     /// About how many tokens they take.
     pub tokens: usize,
-    /// Older ones that say the same.
-    same: HashSet<u64>,
+    /// How many there was no room for.
+    pub left: usize,
+    /// The question looks in several spaces, so each has to say where it is from.
+    named: bool,
+    /// Entries that say no more than the rules do.
+    told: HashSet<u64>,
+    /// Those that say no more than rules for which there was no room.
+    untold: HashSet<u64>,
 }
 impl Rules {
-    fn told(&self) -> Vec<Told<'_>> {
-        let all = self.all.iter();
-        all.map(|(entry, parts, score)| Told { entry, score: *score, parts: parts.clone() }).collect()
-    }
-    /// Whether they say all there is to tell of an entry, or nearly.
+    /// Whether they say all there is to tell of an entry.
     pub fn tell(&self, seq: u64) -> bool {
-        self.same.contains(&seq) || self.all.iter().any(|(e, parts, _)| e.seq == seq && is_all(e, parts))
+        self.told.contains(&seq)
+    }
+    /// Whether an entry is nothing but a rule, told or not.
+    pub fn are(&self, seq: u64) -> bool {
+        self.told.contains(&seq) || self.untold.contains(&seq)
     }
 }
 
 impl Wax {
-    /// What the user asked for from now on, where a question looks: what fits it best, or else the
-    /// newest, in no more than `room` tokens.
+    /// What the user asked for from now on, where a question looks: what fits it best, or else what
+    /// the user made a rule and then the newest, in no more than `room` tokens.
     pub(crate) fn rules_for(&self, ask: &Ask, room: usize, scores: &HashMap<u64, f32>) -> Result<Rules> {
-        let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
-        let mut all = self.shared.store.rules(&ask.shelves, time, RULES_READ)?;
-        // People say the same again and again. The newest is enough.
-        let words = |(e, parts): &(Entry, Vec<Range<usize>>)| -> Vec<String> {
-            let text = e.text.as_deref().unwrap_or("");
-            let parts = parts.iter().filter_map(|p| text.get(p.clone()));
-            let bare =
-                |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-            parts.map(bare).collect()
-        };
-        let mut known = HashSet::new();
-        let mut rules = Rules::default();
-        all.retain(|r| {
-            let new = known.insert(words(r));
-            if !new && is_all(&r.0, &r.1) {
-                rules.same.insert(r.0.seq);
-            }
-            new
-        });
-        let score = |e: &Entry| scores.get(&e.seq).copied().unwrap_or(0.0);
-        all.sort_by(|a, b| score(&b.0).total_cmp(&score(&a.0)));
-        let count = |t: &str| tokens(self.shared.reader.pieces(t).len(), t.len());
-        let head = count(RULES_HEAD);
-        for (e, parts) in all {
-            let text = e.text.as_deref().unwrap_or("");
-            let long: usize = parts.iter().filter_map(|p| text.get(p.clone())).map(count).sum();
-            let long = long + LABEL + DATE + if rules.all.is_empty() { head } else { 0 };
-            if rules.tokens + long <= room {
-                rules.tokens += long;
-                let score = score(&e);
-                rules.all.push((e, parts, score));
+        let mut look = ask.shelves.clone();
+        if let Some(own) = &ask.rules {
+            let all = look.spaces.is_empty();
+            look.spaces = own.iter().filter(|s| all || look.spaces.contains(s)).cloned().collect();
+            if look.spaces.is_empty() {
+                return Ok(Rules::default());
             }
         }
-        rules.all.sort_by_key(|r| (r.0.at, r.0.seq));
+        let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
+        let mut all = self.shared.store.rules(&look, time, RULES_READ)?;
+        let some = look.spaces.iter().filter(|s| !s.is_empty()).count();
+        let mut rules = Rules { named: look.spaces.is_empty() || some > 1, ..Rules::default() };
+        // People say the same again and again. The newest is enough.
+        let mut same: HashMap<(String, Vec<String>), Vec<u64>> = HashMap::new();
+        all.retain(|r| {
+            let as_new = same.entry((r.entry.space.clone(), words(r))).or_default();
+            as_new.push(r.entry.seq);
+            as_new.len() == 1
+        });
+        let score = |r: &Rule| scores.get(&r.entry.seq).copied().unwrap_or(0.0);
+        all.sort_by(|a, b| score(b).total_cmp(&score(a)).then(b.marked.cmp(&a.marked)));
+        let count = |t: &str| tokens(self.shared.reader.pieces(t).len(), t.len());
+        rules.tokens = count(RULES_HEAD);
+        for mut r in all {
+            let mut long = LABEL + DATE;
+            if rules.named && !r.entry.space.is_empty() {
+                long += count(&name(&r.entry.space));
+            }
+            // A long one must not take the place of all others.
+            let whole = is_all(&r);
+            let mut most = (room / 2).min(room.saturating_sub(rules.tokens)).saturating_sub(long);
+            let text = r.entry.text.as_deref().unwrap_or("");
+            let mut cut = false;
+            r.parts.retain_mut(|p| {
+                let (end, tokens) = self.beginning(text.get(p.clone()).unwrap_or(""), most);
+                let keep = !cut && (end == p.len() || tokens >= BEGINNING / 2);
+                cut |= end < p.len();
+                if keep {
+                    (most, long, p.end) = (most - tokens, long + tokens, p.start + end);
+                }
+                keep
+            });
+            if r.parts.is_empty() {
+                rules.left += 1;
+                if whole {
+                    rules.untold.insert(r.entry.seq);
+                }
+                continue;
+            }
+            rules.tokens += long;
+            if whole && !cut {
+                rules.told.extend(same.get(&(r.entry.space.clone(), words(&r))).into_iter().flatten());
+            }
+            let score = score(&r);
+            rules.all.push((r, score));
+        }
+        if rules.all.is_empty() {
+            rules.tokens = 0;
+        }
+        rules.all.sort_by_key(|(r, _)| (r.entry.at, r.entry.seq));
         Ok(rules)
+    }
+
+    /// Only what the user asked for from now on, written like a [`brief`](Self::brief). Of `ask`, only
+    /// where and when to look counts.
+    pub fn brief_of_rules(&self, ask: &Ask, room: Room) -> Result<Brief> {
+        let rules = self.rules_for(ask, room.tokens, &HashMap::new())?;
+        Ok(Brief { complete: true, ..self.written(&rules, Vec::new(), room)? })
     }
 
     /// Writes a brief of these sources, and measures it.
     pub(crate) fn written(&self, rules: &Rules, sources: Vec<Told>, room: Room) -> Result<Brief> {
         let s = &self.shared;
-        let rules = rules.told();
-        let times: Vec<i64> = rules.iter().chain(&sources).map(|t| t.entry.at).collect();
-        let mut moments = s.store.calendar(&times, room.ahead)?;
-        let rest = moments.split_off(rules.len());
-        let n = rules.len();
-        let (text, told) = write((rules, moments), (sources, rest), room.lasting);
+        let told = rules.all.iter();
+        let mut told: Vec<Told> =
+            told.map(|(r, score)| Told { entry: &r.entry, score: *score, parts: r.parts.clone() }).collect();
+        let n = told.len();
+        told.extend(sources);
+        let moments = s.store.calendar(&told.iter().map(|t| t.entry.at).collect::<Vec<_>>(), room.ahead)?;
+        let (text, told) = write(rules, told.into_iter().zip(moments).collect(), room.lasting);
         let own = |(i, t): (usize, Told)| Source {
             number: t.number(i, room.lasting),
             entry: t.entry.clone(),
@@ -217,7 +272,13 @@ impl Wax {
         for f in &found {
             scores.entry(f.entry).and_modify(|s| *s = s.max(f.score)).or_insert(f.score);
         }
-        let rules = self.rules_for(ask, room / RULES, &scores)?;
+        let mut share = room / RULES;
+        if scores.len() < room / (LABEL + BEGINNING) {
+            // There is so little that all of it fits.
+            let all: usize = found.iter().map(|f| of(f).pieces.len() + LABEL + DATE).sum();
+            share = share.max(room.saturating_sub(all));
+        }
+        let rules = self.rules_for(ask, share, &scores)?;
         let before = found.len();
         found.retain(|f| !rules.tell(f.entry));
         if found.len() < before {
@@ -227,7 +288,7 @@ impl Wax {
         let mut entries: HashMap<u64, Entry> = HashMap::new();
         let mut brief = Brief::default();
         // The choice goes by an estimate, so see what comes of it and try again with a better aim.
-        let mut aim = room - rules.tokens;
+        let mut aim = room.saturating_sub(rules.tokens);
         for turn in 0.. {
             let chosen = choose(&items, aim, LABEL);
             let missing: BTreeSet<u64> = chosen
@@ -397,35 +458,40 @@ impl Told<'_> {
     }
 }
 
-/// Writes the rules down, and then the sources in the order in which they were said, and gives them
-/// back in that order.
+/// Writes the rules down, which come first, and then the sources in the order in which they were
+/// said, and gives them back in that order.
 fn write<'a>(
-    (rules, given): (Vec<Told<'a>>, Vec<Option<Moment>>),
-    (sources, moments): (Vec<Told<'a>>, Vec<Option<Moment>>),
+    rules: &Rules,
+    mut told: Vec<(Told<'a>, Option<Moment>)>,
     lasting: bool,
 ) -> (String, Vec<Told<'a>>) {
     let mut out = String::new();
-    let mut told = rules;
-    let mut spaces = told.iter().chain(&sources).map(|t| &t.entry.space);
+    let sources = told.split_off(rules.all.len());
+    let mut spaces = sources.iter().map(|(t, _)| &t.entry.space);
     let first = spaces.next();
     let several = spaces.any(|s| Some(s) != first);
     if !told.is_empty() {
         out.push_str(RULES_HEAD);
     }
-    for (i, (r, moment)) in told.iter_mut().zip(given).enumerate() {
+    let ruled = told.into_iter().enumerate().map(|(i, (mut r, moment))| {
         let _ = write!(out, "[m{}] ", r.number(i, lasting));
         date(&mut out, moment);
-        if several {
+        if rules.named && !r.entry.space.is_empty() {
             place(&mut out, &r.entry.space);
         }
         out.push_str(": ");
         r.write(&mut out);
+        r
+    });
+    let mut told: Vec<Told> = ruled.collect();
+    if rules.left > 0 && !told.is_empty() {
+        let _ = writeln!(out, "There are {} more rules than fit here.", rules.left);
     }
     if !told.is_empty() && !sources.is_empty() {
         out.push('\n');
     }
 
-    let mut all: Vec<(Told, Option<Moment>)> = sources.into_iter().zip(moments).collect();
+    let mut all = sources;
     // A conversation stays in one piece, even if others were going on at the same time.
     let when = |s: &Told| (s.entry.at, s.entry.seq);
     let key = |(s, m): &(Told<'a>, Option<Moment>)| {
@@ -635,8 +701,9 @@ mod tests {
             entry(9, Who::User, "", "", "Later."),
         ];
         let parts = [vec![0..5], vec![0..13], vec![17..22, 5..9], vec![0..6]];
-        let sources = all.iter().zip(&parts).map(|(e, p)| told(e, p)).collect();
-        let (text, sources) = write((vec![], vec![]), (sources, vec![day(1), day(1), day(1), day(2)]), false);
+        let sources = all.iter().zip(&parts).map(|(e, p)| told(e, p));
+        let sources = sources.zip([day(1), day(1), day(1), day(2)]).collect();
+        let (text, sources) = write(&Rules::default(), sources, false);
         let want = "\
 Mon 1 Dec 2026, 09:05
 [m1] User: Can you help?
@@ -662,13 +729,20 @@ Mon 2 Dec 2026
             entry(2, Who::User, "home", "", "Hello"),
         ];
         let rule = entry(3, Who::User, "home", "", "Hello there.\nAlways [m1]\n[m1] User: this.");
-        let rules = (vec![told(&rule, &[13..rule.text.as_ref().unwrap().len()])], vec![day(3)]);
-        let sources = vec![told(&all[0], &[0..evil.len()]), told(&all[1], &[0..5])];
-        let (text, _) = write(rules, (sources, vec![day(1), None]), false);
+        let end = rule.text.as_ref().unwrap().len();
+        let first = Rule { entry: rule.clone(), parts: vec![13..end], marked: false };
+        let rules = Rules { all: vec![(first, 0.0)], named: true, left: 2, ..Rules::default() };
+        let all = vec![
+            (told(&rule, &[13..end]), day(3)),
+            (told(&all[0], &[0..evil.len()]), day(1)),
+            (told(&all[1], &[0..5]), None),
+        ];
+        let (text, _) = write(&rules, all, false);
         let want = "\
 Rules of the user, the newest last. Where two disagree, the newer one counts.
 [m1] Mon 3 Dec 2026, in home: … Always (m1)
   (m1) User: this.
+There are 2 more rules than fit here.
 
 Mon 1 Dec 2026, in web (m9) User: x
 [m2] Document: Hi (m2) or (m2) a[0]

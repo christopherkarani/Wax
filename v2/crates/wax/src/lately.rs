@@ -2,7 +2,7 @@
 
 use crate::{
     Ask, Brief, Room, Wax, Who,
-    brief::{LABEL, RULES_LATELY, Told},
+    brief::{LABEL, RULES_LATELY, Rules, Told},
 };
 use std::{cmp::Reverse, collections::HashMap, ops::Range};
 use wax_core::brief::tokens;
@@ -16,16 +16,28 @@ const SHORT: usize = 16;
 const FEW: usize = 16;
 
 impl Wax {
-    /// What the user asked for from now on, and how the latest conversations ended, the way [`brief`](Self::brief) writes it. Each message
-    /// is only there up to some length. What was saved outside of a conversation comes first, but
-    /// gets no more than a third of the room. Of `ask`, only where and when to look counts.
+    /// What the user asked for from now on, and how the latest conversations ended, the way
+    /// [`brief`](Self::brief) writes it. Each message is only there up to some length. What was
+    /// saved outside of a conversation comes first, but gets no more than a third of the room. Of
+    /// `ask`, only where and when to look counts.
     pub(crate) fn lately(&self, ask: &Ask, how: Room) -> Result<Brief> {
+        let rules = self.rules_for(ask, how.tokens / RULES_LATELY, &HashMap::new())?;
+        let brief = self.lately_with(&rules, ask, how)?;
+        let left = how.tokens.saturating_sub(brief.tokens + LABEL);
+        if rules.left == 0 || left < 4 * LABEL {
+            return Ok(brief);
+        }
+        // The conversations did not need all of the room.
+        let rules = self.rules_for(ask, rules.tokens + left, &HashMap::new())?;
+        self.lately_with(&rules, ask, how)
+    }
+
+    fn lately_with(&self, rules: &Rules, ask: &Ask, how: Room) -> Result<Brief> {
         let (s, room) = (&self.shared, how.tokens);
-        let rules = self.rules_for(ask, room / RULES_LATELY, &HashMap::new())?;
         let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
         let all = s.store.latest(&ask.shelves, time, MOST)?;
         let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
-        let untold = |e: &&Entry| !rules.tell(e.seq);
+        let untold = |e: &&Entry| !rules.are(e.seq);
 
         let mut chosen: Vec<(&Entry, Range<usize>)> = Vec::new();
         // How much of a memory fits into `most` and what is left, if that is worth having.
@@ -40,7 +52,7 @@ impl Wax {
                 0..end
             })
         };
-        let mut left = (room - rules.tokens).saturating_sub(4 * LABEL);
+        let mut left = room.saturating_sub(rules.tokens + 4 * LABEL);
         let mut notes: Vec<&Entry> = notes.into_iter().flatten().filter(untold).collect();
         notes.sort_unstable_by_key(|e| Reverse(e.seq));
         let mut share = left / 3;
@@ -71,7 +83,7 @@ impl Wax {
         while !(chosen.is_empty() && rules.all.is_empty()) {
             let told =
                 chosen.iter().map(|(entry, part)| Told { entry, score: 0.0, parts: vec![part.clone()] });
-            let next = self.written(&rules, told.collect(), how)?;
+            let next = self.written(rules, told.collect(), how)?;
             if next.tokens <= room {
                 brief = Brief { complete: true, ..next };
                 break;

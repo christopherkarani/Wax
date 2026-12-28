@@ -577,13 +577,13 @@ fn keeps_the_rules_of_the_user() {
         let look = Shelves { spaces: spaces.iter().map(|s| s.to_string()).collect(), ..Shelves::default() };
         let all = s.rules(&look, i64::MIN..i64::MAX, usize::MAX).unwrap();
         all.into_iter()
-            .flat_map(|(e, p)| p.into_iter().map(move |p| e.text.clone().unwrap()[p].to_owned()))
+            .flat_map(|r| r.parts.into_iter().map(move |p| r.entry.text.clone().unwrap()[p].to_owned()))
             .collect()
     };
     assert_eq!(rules(&s, &[]), ["Never push to main.", "Always run the tests first."]);
     assert_eq!(rules(&s, &["boat", ""]), ["Always run the tests first."]);
     let newest = s.rules(&Shelves::default(), i64::MIN..i64::MAX, 1).unwrap();
-    assert_eq!(newest.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [ids[2]]);
+    assert_eq!(newest.iter().map(|r| r.entry.id).collect::<Vec<_>>(), [ids[2]]);
 
     // The user knows better, also about what is said instead of it.
     s.set_rule(ids[3], true).unwrap();
@@ -607,6 +607,28 @@ fn keeps_the_rules_of_the_user() {
     s.correct(still, "Always run the linter last.", Who::Agent).unwrap();
     assert_eq!(rules(&s, &[]), [""; 0], "these are not the user's words any more");
     assert_eq!(s.stats().unwrap().ever, 7, "what is said about a memory is none itself");
+}
+
+#[test]
+fn finds_rules_that_an_older_program_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let mut all: Vec<New> = (0..12_000).map(|i| said(format!("number {i}"))).collect();
+    all[11_000].text = "Always run the tests first.".into();
+    s.save(&all).unwrap();
+    let rules = |s: &Store| s.rules(&Shelves::default(), i64::MIN..i64::MAX, usize::MAX).unwrap().len();
+    assert_eq!(rules(&s), 0, "only the first ones were looked at");
+    while s.find_rules().unwrap() {}
+    assert_eq!(rules(&s), 1);
+    // It does not know of rules, and has the store open while this one is used.
+    let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    let copy = "INSERT INTO log (id, origin, n, kind, shelf, at, saved, text)
+                SELECT randomblob(16), origin, n + 1000000, 0, shelf, 0, 0, 'Never push to main.' FROM log WHERE seq = 1";
+    db.execute(copy, []).unwrap();
+    s.save(&[said("nothing")]).unwrap();
+    assert_eq!(rules(&s), 2);
+    db.execute(&copy.replace("1000000", "2000000"), []).unwrap();
+    assert_eq!(rules(&open(dir.path())), 3);
 }
 
 #[test]

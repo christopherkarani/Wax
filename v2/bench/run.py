@@ -11,6 +11,7 @@ results stay in the folder for the work, so that a run that was stopped goes on 
 run of LongMemEval takes hours, because the model has to read 250,000 messages."""
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -153,16 +154,21 @@ class Claude:
     def __init__(self, model, file):
         self.model, self.file, self.lock = model, file, threading.Lock()
         lines = file.read_text().splitlines() if file.exists() else []
-        self.known = {a["id"]: a["answer"] for a in map(json.loads, lines)}
+        # By what was asked, because another version of Wax makes other briefs of the same question.
+        self.known = {a["asked"]: a["answer"] for a in map(json.loads, lines)}
+
+    @staticmethod
+    def asked(prompt):
+        return hashlib.sha256(f"{prompt.system}\0{prompt.text}".encode()).hexdigest()
 
     def ask(self, prompts, workers):
         """The answers to prompts by their ids. Asks only for those that it does not have."""
-        new = [p for p in prompts if p.id not in self.known]
+        new = [p for p in prompts if self.asked(p) not in self.known]
         with ThreadPoolExecutor(workers) as pool:
             for n, _ in enumerate(pool.map(self.one, new), 1):
                 if n % 100 == 0 or n == len(new):
                     print(f"  {n:,} of {len(new):,} answers", flush=True)
-        return {p.id: self.known[p.id] for p in prompts}
+        return {p.id: self.known[self.asked(p)] for p in prompts}
 
     def one(self, prompt):
         # Without settings, tools or a project, so that it knows nothing but the prompt.
@@ -191,8 +197,9 @@ class Claude:
         else:
             raise SystemExit(f"Claude did not answer: {trouble}")
         with self.lock, self.file.open("a") as file:
-            file.write(json.dumps({"id": prompt.id, "answer": reply["result"]}) + "\n")
-            self.known[prompt.id] = reply["result"]
+            asked, answer = self.asked(prompt), reply["result"]
+            file.write(json.dumps({"id": prompt.id, "asked": asked, "answer": answer}) + "\n")
+            self.known[asked] = answer
 
 
 def answers(benchmark, questions, found, model, workers, folder):

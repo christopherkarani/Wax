@@ -27,9 +27,11 @@ mod wax_1;
 
 pub use brief::{Brief, Room, Source, unseen};
 pub use codex::Heard;
-pub use engine::{Rule, Wax};
+pub use engine::Wax;
 pub use import::{Imported, NOWHERE, asked};
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
 pub use wax_1::{Moved, wax_1_stores};
-pub use wax_store::{Entry, Error, Forgotten, Id, Moment, New, Page, Result, Saved, Shelves, Stats, Who};
+pub use wax_store::{
+    Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Shelves, Stats, Who,
+};

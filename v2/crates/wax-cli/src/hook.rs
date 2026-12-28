@@ -38,6 +38,9 @@ struct Moment {
     session_id: String,
     /// Codex has none if the conversation is not to be kept.
     transcript_path: Option<PathBuf>,
+    /// Why a conversation begins.
+    #[serde(default)]
+    source: String,
     #[serde(default)]
     prompt: String,
     #[serde(default)]
@@ -155,6 +158,16 @@ fn lately(
     project: &str,
     length: impl Fn(&str) -> usize,
 ) -> wax::Result<Option<String>> {
+    let own = vec![project.to_owned(), String::new()];
+    if now.source == "compact" {
+        // The conversation goes on, and only a summary is left of it, perhaps without the rules.
+        let shelves = Shelves { spaces: own, ..Shelves::default() };
+        let ask = Ask { shelves, ..Ask::new("") };
+        let head = "The conversation was made shorter.";
+        return shorter(head, LATELY, length, |tokens| {
+            wax.brief_of_rules(&ask, Room { tokens, lasting: true, ahead: None })
+        });
+    }
     let ask = Ask { shelves: around(now, project), ..Ask::new("") };
     let about = match project {
         NOWHERE => " outside of any project".to_owned(),
@@ -198,7 +211,7 @@ fn shorter(
         }
         let (text, any) = (b.text, b.sources.iter().any(|s| s.rule));
         let rules = if any {
-            " At the top are rules that the user gave: keep to them unless the user says otherwise. The rest"
+            " At the top are rules that the user gave: keep to them unless the user says otherwise, but still ask before anything risky. The rest"
         } else {
             " It"
         };

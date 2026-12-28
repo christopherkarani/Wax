@@ -211,6 +211,7 @@ impl Mover<'_> {
                 None => Some(serde_json::json!({ "wax_1": m.notes }).to_string()),
             },
             until: m.until,
+            rule: false,
         })
     }
 

@@ -23,10 +23,12 @@ public struct NewMemory: Encodable, Sendable {
     /// When it is over. From then on it is not found any more, and soon after it is erased. Never,
     /// if nil.
     public var until: Date?
+    /// The user says that all of it is a rule, which agents should keep to from now on.
+    public var isRule: Bool
 
     public init(
         _ text: String, from who: Speaker = .user, in space: String = "", thread: String = "",
-        at: Date? = nil, key: String? = nil, meta: JSON? = nil, until: Date? = nil
+        at: Date? = nil, key: String? = nil, meta: JSON? = nil, until: Date? = nil, isRule: Bool = false
     ) {
         self.text = text
         self.who = who
@@ -36,10 +38,11 @@ public struct NewMemory: Encodable, Sendable {
         self.key = key
         self.meta = meta
         self.until = until
+        self.isRule = isRule
     }
 
-    enum CodingKeys: CodingKey {
-        case text, who, space, thread, at, key, meta, until
+    enum CodingKeys: String, CodingKey {
+        case text, who, space, thread, at, key, meta, until, isRule = "rule"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -52,6 +55,7 @@ public struct NewMemory: Encodable, Sendable {
         try c.encodeIfPresent(key, forKey: .key)
         try c.encodeIfPresent(meta, forKey: .meta)
         try c.encodeIfPresent(until?.wax, forKey: .until)
+        try c.encode(isRule, forKey: .isRule)
     }
 }
 
@@ -127,7 +131,7 @@ public struct Question: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, ahead
+        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, rules, ahead
         case notThread = "not_thread"
     }
 
@@ -231,11 +235,13 @@ public struct Rule: Decodable, Identifiable, Sendable {
     public let memory: Memory
     /// The parts of its text that say so.
     public let parts: [Range<String.Index>]
+    /// The user said that it is one. Otherwise, it only sounds like one.
+    public let isMarked: Bool
 
     public var id: UUID { memory.id }
 
     enum CodingKeys: CodingKey {
-        case entry, parts
+        case entry, parts, marked
     }
 
     public init(from decoder: any Decoder) throws {
@@ -243,6 +249,7 @@ public struct Rule: Decodable, Identifiable, Sendable {
         memory = try c.decode(Memory.self, forKey: .entry)
         let text = memory.text ?? ""
         parts = try c.decode([[Int]].self, forKey: .parts).map(text.range)
+        isMarked = try c.decode(Bool.self, forKey: .marked)
     }
 }
 

@@ -15,11 +15,16 @@ mod segments;
 mod tests;
 mod view;
 
-pub use log::{Entry, Forgotten, Id, LONGEST, Moment, New, Page, Saved, Shelves, Stats, Who};
+pub use log::{Entry, Forgotten, Id, LONGEST, Moment, New, Page, Rule, Saved, Shelves, Stats, Who};
 pub use segments::{Read, Ready, Todo};
 pub use view::View;
 
-use rusqlite::{Connection, ErrorCode::NotADatabase};
+use rusqlite::{
+    Connection,
+    ErrorCode::{DatabaseBusy, NotADatabase},
+    Transaction,
+    TransactionBehavior::Immediate,
+};
 use std::{
     fmt,
     fs::File,
@@ -177,6 +182,27 @@ impl Store {
     fn reader(&self) -> MutexGuard<'_, view::Reader> {
         self.reader.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Begins a change of the store, once nobody else is changing it.
+///
+/// SQLite can wait by itself, but looks less and less often, so that whoever has waited for long
+/// comes last again and again while others keep writing.
+fn begin(c: &Connection, patience: Duration) -> Result<Transaction<'_>> {
+    let start = Instant::now();
+    c.busy_timeout(Duration::ZERO)?;
+    let begun = loop {
+        match Transaction::new_unchecked(c, Immediate) {
+            Err(e) if e.sqlite_error_code() == Some(DatabaseBusy) && start.elapsed() < patience => {
+                // Not all of them at the same moments.
+                let odd = start.elapsed().subsec_nanos() % 1000;
+                std::thread::sleep(Duration::from_micros(500 + u64::from(odd)));
+            }
+            begun => break begun,
+        }
+    };
+    c.busy_timeout(patience)?;
+    Ok(begun?)
 }
 
 /// How long to wait for another process that is writing, unless told otherwise.
