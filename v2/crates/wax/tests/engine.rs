@@ -913,7 +913,8 @@ fn shares_by_itself_what_is_new() {
     assert_eq!(mac.recall(&ask).unwrap().hits.len(), 1);
 
     // A folder that is gone is told of, and harms nothing.
-    std::fs::rename(&folder, dir.path().join("away")).unwrap();
+    // Windows does not let it go while one of them reads a file in there.
+    assert!(soon(|| std::fs::rename(&folder, dir.path().join("away")).is_ok()));
     phone.remember(said("The mooring is paid for.")).unwrap();
     assert!(soon(|| phone.sharing_trouble().is_some()));
     std::fs::rename(dir.path().join("away"), &folder).unwrap();
