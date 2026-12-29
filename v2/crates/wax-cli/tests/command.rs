@@ -640,6 +640,15 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     assert_eq!(run(&["list"]).unwrap().lines().count(), 5);
     std::fs::remove_file(program.file()).unwrap();
 
+    // Cursor runs these hooks as well, and says less.
+    let mut cursor = Command::new(env!("CARGO_BIN_EXE_wax"));
+    cursor.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).stdin(Stdio::piped());
+    let mut cursor = cursor.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let moment = json!({"hook_event_name": "beforeSubmitPrompt", "prompt": "Is the hull dark blue by now?", "cursor_version": "3.9"});
+    write!(cursor.stdin.take().unwrap(), "{moment}").unwrap();
+    let done = cursor.wait_with_output().unwrap();
+    assert!(done.status.success() && done.stdout.is_empty() && done.stderr.is_empty(), "{done:?}");
+
     // The next one begins with how these ended.
     let b = talk("b", &boat);
     let told = b.happens("SessionStart", "");

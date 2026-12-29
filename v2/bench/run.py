@@ -5,6 +5,8 @@
     python3 bench/run.py locomo --sample 10       every tenth question
     python3 bench/run.py beam --tokens 8000 --answers claude-sonnet-5-6
                                                   also has Claude answer from the briefs and judge it
+    python3 bench/run.py locomo --answers claude-sonnet-5-6 --judge-with "ollama run qwen3"
+                                                  has another model judge the answers of Claude
     python3 bench/run.py beam --notes claude-sonnet-5-6
                                                   has Claude first write notes, as `wax notes` does
 
@@ -16,6 +18,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 import statistics
 import subprocess
 import sys
@@ -189,11 +193,11 @@ def evidence(questions, found):
     }
 
 
-class Claude:
-    """Asks Claude through the claude command, and keeps every answer in a file."""
+class Model:
+    """Asks a language model through a command, and keeps every answer in a file."""
 
-    def __init__(self, model, file):
-        self.model, self.file, self.lock = model, file, threading.Lock()
+    def __init__(self, name, file):
+        self.name, self.file, self.lock = name, file, threading.Lock()
         lines = file.read_text().splitlines() if file.exists() else []
         # By what was asked, because another version of Wax makes other briefs of the same question.
         self.known = {a["asked"]: a["answer"] for a in map(json.loads, lines)}
@@ -212,42 +216,55 @@ class Claude:
         return {p.id: self.known[self.asked(p)] for p in prompts}
 
     def one(self, prompt):
-        # Without settings, tools or a project, so that it knows nothing but the prompt.
-        command = ["claude", "-p", "--model", self.model, "--system-prompt", prompt.system, "--tools", ""]
-        command += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
-        command += ["--no-session-persistence", "--output-format", "json"]
         for attempt in range(7):
             if attempt:
                 time.sleep(min(5 * 2**attempt, 300))
             try:
-                done = subprocess.run(
-                    command,
-                    input=prompt.text,
-                    capture_output=True,
-                    text=True,
-                    timeout=600,
-                    cwd=self.file.parent,
-                    check=False,
-                )
-                reply = json.loads(done.stdout)
-                if not reply["is_error"]:
-                    # Another one would make the numbers mean something else.
-                    if not any(used.startswith(self.model) for used in reply.get("modelUsage", [self.model])):
-                        raise SystemExit(f"{', '.join(reply['modelUsage'])} answered instead of {self.model}")
-                    break
-                trouble = reply.get("result")
-            except (ValueError, KeyError, subprocess.TimeoutExpired) as e:
+                answer = self.answer(prompt)
+                break
+            except (ValueError, KeyError, subprocess.SubprocessError) as e:
                 trouble = e
         else:
-            raise SystemExit(f"Claude did not answer: {trouble}")
+            raise SystemExit(f"{self.name} did not answer: {trouble}")
         with self.lock, self.file.open("a") as file:
-            asked, answer = self.asked(prompt), reply["result"]
+            asked = self.asked(prompt)
             file.write(json.dumps({"id": prompt.id, "asked": asked, "answer": answer}) + "\n")
             self.known[asked] = answer
 
+    def run(self, command, text, check):
+        done = subprocess.run(
+            command, input=text, capture_output=True, encoding="utf-8", timeout=600, cwd=self.file.parent, check=check
+        )
+        return done.stdout
 
-def answers(benchmark, questions, found, model, workers, folder):
-    """Has Claude answer from the briefs alone, and judge the answers."""
+    def answer(self, prompt):
+        """Any command that reads what is asked and prints the answer."""
+        said = self.run(shlex.split(self.name), f"{prompt.system}\n\n{prompt.text}", True)
+        # Some print first what they think.
+        if said := re.sub(r"<think>.*?</think>|Thinking\.\.\..*?\.\.\.done thinking\.", "", said, flags=re.S).strip():
+            return said
+        raise ValueError("it printed nothing")
+
+
+class Claude(Model):
+    """Asks a model of Claude through the claude command."""
+
+    def answer(self, prompt):
+        # Without settings, tools or a project, so that it knows nothing but the prompt.
+        command = ["claude", "-p", "--model", self.name, "--system-prompt", prompt.system, "--tools", ""]
+        command += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
+        command += ["--no-session-persistence", "--output-format", "json"]
+        reply = json.loads(self.run(command, prompt.text, False))
+        if reply["is_error"]:
+            raise ValueError(reply.get("result"))
+        # Another one would make the numbers mean something else.
+        if not any(used.startswith(self.name) for used in reply.get("modelUsage", [self.name])):
+            raise SystemExit(f"{', '.join(reply['modelUsage'])} answered instead of {self.name}")
+        return reply["result"]
+
+
+def answers(benchmark, questions, found, model, judge, workers, folder):
+    """Has Claude answer from the briefs alone, and Claude or another judge say which answers are right."""
     folder.mkdir(parents=True, exist_ok=True)
     asked = [benchmark.ask(q, b["text"]) for q, b in zip(questions, found)]
     given = Claude(model, folder / "answers.jsonl").ask(asked, workers)
@@ -256,7 +273,12 @@ def answers(benchmark, questions, found, model, workers, folder):
         for p in benchmark.judge(q, given[q.id]):
             p.id = f"{q.id}#{p.id}"
             judged.append(p)
-    said = Claude(model, folder / "judged.jsonl").ask(judged, workers)
+    if judge:
+        # Each judge has a file of its own.
+        name = re.sub(r"\W+", "-", judge)[:40] + f"-{zlib.crc32(judge.encode()):08x}"
+        said = Model(judge, folder / f"judged-{name}.jsonl").ask(judged, workers)
+    else:
+        said = Claude(model, folder / "judged.jsonl").ask(judged, workers)
     of = defaultdict(dict)
     for id, answer in said.items():
         q, _, part = id.rpartition("#")
@@ -280,6 +302,7 @@ def main():
     p.add_argument("--tokens", type=int, nargs="+", default=[2000, 4000, 8000], help="sizes of the briefs")
     p.add_argument("--sample", type=int, default=1, metavar="N", help="only every Nth question")
     p.add_argument("--answers", metavar="MODEL", help="have this model of Claude answer and judge")
+    p.add_argument("--judge-with", metavar="COMMAND", help="have this command judge the answers, not Claude")
     p.add_argument("--notes", metavar="MODEL", help="have this model of Claude write notes first")
     p.add_argument("--workers", type=int, default=8, help="how many to ask at the same time")
     p.add_argument("--yes", action="store_true", help="do not ask before using Claude")
@@ -289,6 +312,8 @@ def main():
     args = p.parse_args()
     if unknown := set(args.benchmarks) - set(ALL):
         p.error(f"there is no benchmark called {unknown.pop()}")
+    if args.judge_with and not args.answers:
+        p.error("--judge-with needs --answers, to have something to judge")
     if not args.wax.exists():
         p.error(f"{args.wax} is missing. Build it with: cargo build --release -p wax-cli")
     args.work.mkdir(parents=True, exist_ok=True)
@@ -304,7 +329,11 @@ def main():
         print(f"{name}: {len(questions):,} questions", flush=True)
         if args.answers and not args.yes:
             calls = number_of_calls(benchmark, questions) * len(args.tokens)
-            if input(f"  This asks Claude about {calls:,} times. Go on? [y/N] ").strip().lower() != "y":
+            asked = len(questions) * len(args.tokens)
+            whom = f"Claude about {calls:,}"
+            if args.judge_with:
+                whom = f"Claude {asked:,} times and the judge about {calls - asked:,}"
+            if input(f"  This asks {whom} times. Go on? [y/N] ").strip().lower() != "y":
                 raise SystemExit("stopped")
         # Those that were filled before the messages of BEAM had their real days are of no use any more.
         made = f"{name}-dated" if name == "beam" else name
@@ -322,7 +351,7 @@ def main():
             line += f"  {r['ms_p50']:6.0f}  {r['ms_p95']:6.0f}"
             if args.answers:
                 folder = args.work / f"{name}-{tokens}-{args.answers}"
-                r |= answers(benchmark, questions, found, args.answers, args.workers, folder)
+                r |= answers(benchmark, questions, found, args.answers, args.judge_with, args.workers, folder)
                 line += f"  {r['score']:7.1%}"
             print(line, flush=True)
             results[f"{name} {tokens}"] = r

@@ -31,8 +31,14 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
 
-MODEL = "e5-small-v2, the text model, https://huggingface.co/intfloat/e5-small-v2 (MIT)", "Copyright (c) Microsoft Corporation"
-MUSL = "musl, the C library, also as a part of wasi-libc, https://musl.libc.org (MIT)", "Copyright © 2005-2020 Rich Felker, et al."
+MODEL = (
+    "e5-small-v2, the text model, https://huggingface.co/intfloat/e5-small-v2 (MIT)",
+    "Copyright (c) Microsoft Corporation",
+)
+MUSL = (
+    "musl, the C library, also as a part of wasi-libc, https://musl.libc.org (MIT)",
+    "Copyright © 2005-2020 Rich Felker, et al.",
+)
 SQLITE = "SQLite, https://sqlite.org (public domain)"
 LINE = f"\n\n{'=' * 100}\n\n"
 
@@ -57,7 +63,10 @@ def crates(target):
     """What the programs are made from, without what only builds or tests them."""
     args = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
     all = json.loads(subprocess.run(args, cwd=HERE, check=True, stdout=subprocess.PIPE).stdout)
-    needs = {n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])] for n in all["resolve"]["nodes"]}
+    needs = {
+        n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+        for n in all["resolve"]["nodes"]
+    }
     todo, seen = [p["id"] for p in all["packages"] if p["name"] in programs(target)], set()
     while todo:
         if (id := todo.pop()) not in seen:
@@ -70,7 +79,9 @@ def texts(license, files):
     """What to pass on of these license files, by name. Where one may choose, MIT, which also names who wrote it."""
     if " OR " in license or "/" in license:
         mit = any(re.search("MIT", name, re.I) for name in files)
-        files = {n: t for n, t in files.items() if not (mit and re.search("APACHE|UNLICENSE|BOOST|BSL|ZLIB|LGPL", n, re.I))}
+        files = {
+            n: t for n, t in files.items() if not (mit and re.search("APACHE|UNLICENSE|BOOST|BSL|ZLIB|LGPL", n, re.I))
+        }
     return [text.strip() for _, text in sorted(files.items())]
 
 
@@ -84,7 +95,9 @@ def of_crate(crate):
 
 def of_rust():
     """What the standard library of Rust is made from, as Rust says itself: about all of it, and for each crate in it."""
-    root = subprocess.run(["rustc", "--print", "sysroot"], cwd=HERE, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
+    root = subprocess.run(
+        ["rustc", "--print", "sysroot"], cwd=HERE, check=True, stdout=subprocess.PIPE, encoding="utf-8"
+    ).stdout.strip()
     said = Path(root, "share/doc/rust/COPYRIGHT-library.html").read_text("utf-8")
     plain = lambda part: html.unescape(re.sub(r"<[^>]+>", "", part)).strip()  # noqa: E731
     own, *others = said.split("<h3>")
@@ -92,11 +105,16 @@ def of_rust():
     for other in others:
         files = re.findall(r"<summary>(.*?)</summary>\s*<pre>(.*?)</pre>", other, re.S)
         license = re.search(r"License:</b>(.*?)</p>", other)[1]
-        crates.append((plain(other.split("</h3>")[0]).lstrip("📦 "), plain(license), {plain(n): plain(t) for n, t in files}))
+        crates.append(
+            (plain(other.split("</h3>")[0]).lstrip("📦 "), plain(license), {plain(n): plain(t) for n, t in files})
+        )
     if len(crates) < 50:
         raise SystemExit("Rust writes down its licenses in another way than before.")
     # Without the table of contents, and without the heading of the list.
-    own = own[own.index("<h1>") : own.index("<h2>Table")] + own[own.index('<h2 id="short') : own.index('<h2 id="out-of-tree')]
+    own = (
+        own[own.index("<h1>") : own.index("<h2>Table")]
+        + own[own.index('<h2 id="short') : own.index('<h2 id="out-of-tree')]
+    )
     return re.sub(r"\s*\n\s*\n\s*", "\n\n", plain(own)), crates
 
 
@@ -132,7 +150,10 @@ def main(target, file):
         *("\n".join(names) + f"\n\n{text}" for text, names in by_text.values()),
     ]
     if bare:
-        out.append("\n".join(bare) + "\n\nThese come without the text of the Apache License 2.0, which is the one in the file LICENSE.")
+        out.append(
+            "\n".join(bare)
+            + "\n\nThese come without the text of the Apache License 2.0, which is the one in the file LICENSE."
+        )
     Path(file).write_text(LINE.join([*out, rust]) + "\n", "utf-8")
 
 

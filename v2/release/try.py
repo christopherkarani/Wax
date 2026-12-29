@@ -1,6 +1,6 @@
 """Installs what release/build.py made in new, empty folders, and tries it, without the Internet.
 
-    python3 release/try.py <folder> [programs] [python] [node]
+python3 release/try.py <folder> [programs] [python] [node]
 """
 
 import contextlib
@@ -124,7 +124,9 @@ def two_devices(wax, server, folder):
             # A stand-in for a computer nearby, which only the system knows by its name.
             name = "try.local"
             (folder / "bin").mkdir()
-            (folder / "bin/getent").write_text('#!/bin/sh\n[ "$*" = "ahosts -- try.local" ] && echo "127.0.0.1 STREAM try.local"\n')
+            (folder / "bin/getent").write_text(
+                '#!/bin/sh\n[ "$*" = "ahosts -- try.local" ] && echo "127.0.0.1 STREAM try.local"\n'
+            )
             (folder / "bin/getent").chmod(0o755)
             path = f"{folder / 'bin'}:{path}"
         first, second = ((wax, "--store", folder / f"{which}.wax") for which in ("first", "second"))
@@ -146,16 +148,36 @@ def python(packages, folder):
     run(sys.executable, "-m", "venv", "own", cwd=folder)
     own = folder / "own" / ("Scripts" if WINDOWS else "bin")
     # pip takes the one that is for this computer.
-    run(own / "python", "-m", "pip", "install", "--quiet", "--no-index", "--pre", "--find-links", packages, "wax-memory", cwd=folder)
-    said = run(own / "python", "-c", IN_PYTHON, cwd=folder).split("\n")
+    run(
+        own / "python",
+        "-m",
+        "pip",
+        "install",
+        "--quiet",
+        "--no-index",
+        "--pre",
+        "--find-links",
+        packages,
+        "wax-memory",
+        cwd=folder,
+    )
+    said = run(own / "python", "-X", "utf8", "-c", IN_PYTHON, cwd=folder).split("\n")
     assert said[0] == TEXT, said
     needs_nothing(folder / said[1]) if WINDOWS else None
-    the_command(own / "wax", folder, the_only(packages, f"wax-*-{SYSTEM}-{CPU}.*").name.split(f"-{SYSTEM}")[0].removeprefix("wax-"))
+    the_command(
+        own / "wax",
+        folder,
+        the_only(packages, f"wax-*-{SYSTEM}-{CPU}.*").name.split(f"-{SYSTEM}")[0].removeprefix("wax-"),
+    )
 
 
 def in_npm(file):
     with tarfile.open(file) as packed:
-        return {m.name.removeprefix("package/"): packed.extractfile(m).read() for m in packed if not m.name.endswith((".exe", "bin/wax"))}
+        return {
+            m.name.removeprefix("package/"): packed.extractfile(m).read()
+            for m in packed
+            if not m.name.endswith((".exe", "bin/wax"))
+        }
 
 
 class Registry(http.server.BaseHTTPRequestHandler):
@@ -199,7 +221,16 @@ def node(packages, folder):
         if name != "waxmcp":
             has_licenses({n: t.decode() for n, t in inside.items()})
             continue
-        assert {"LICENSE", "README.md", "index.js", "index.d.ts", "calls.js", "calls.d.ts", "command.js", "bin/wax.js"} < set(inside)
+        assert {
+            "LICENSE",
+            "README.md",
+            "index.js",
+            "index.d.ts",
+            "calls.js",
+            "calls.d.ts",
+            "command.js",
+            "bin/wax.js",
+        } < set(inside)
         assert not any(b"\r" in text for text in inside.values())
     registry = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
     threading.Thread(target=registry.serve_forever, daemon=True).start()

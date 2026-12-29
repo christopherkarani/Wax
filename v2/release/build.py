@@ -35,7 +35,9 @@ def run(*args, cwd=HERE, **env):
     print("$", *args, flush=True)
     # On Windows, npm is a script.
     program = shutil.which(str(args[0]))
-    subprocess.run([program, *map(str, args[1:])], cwd=cwd, check=True, env=os.environ | {k: str(v) for k, v in env.items()})
+    subprocess.run(
+        [program, *map(str, args[1:])], cwd=cwd, check=True, env=os.environ | {k: str(v) for k, v in env.items()}
+    )
 
 
 def cargo(target, *packages, tool="build", folder="target", **env):
@@ -52,7 +54,10 @@ def version():
     python = re.sub(r"-(a|b|r)\w*\.(\d+)", lambda m: {"r": "rc"}.get(m[1], m[1]) + m[2], of)
     said = {
         "node/package.json": (json.loads((HERE / "node/package.json").read_text("utf-8"))["version"], of),
-        "python/pyproject.toml": (re.search(r'^version = "(.+)"', (HERE / "python/pyproject.toml").read_text("utf-8"), re.M)[1], python),
+        "python/pyproject.toml": (
+            re.search(r'^version = "(.+)"', (HERE / "python/pyproject.toml").read_text("utf-8"), re.M)[1],
+            python,
+        ),
     }
     for file, (is_, should) in said.items():
         if is_ != should:
@@ -86,7 +91,19 @@ def wheel(out, library, command, texts, tag=""):
             shutil.copy(file, built)
         for file in texts:
             shutil.copy(file, source)
-        run(sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "--wheel-dir", out, source, WAX_BUILT=built, WAX_PLATFORM=tag)
+        run(
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "--quiet",
+            "--no-deps",
+            "--wheel-dir",
+            out,
+            source,
+            WAX_BUILT=built,
+            WAX_PLATFORM=tag,
+        )
 
 
 def main(folder):
@@ -98,7 +115,9 @@ def main(folder):
     if sys.platform == "linux":
         # The programs contain all they need, so they run on every Linux. A library uses what the program that loads it uses.
         alone = f"{CPU}-unknown-linux-musl"
-        shared = cargo(alone, "wax-ffi", tool="zigbuild", folder="target/shared", RUSTFLAGS="-C target-feature=-crt-static")
+        shared = cargo(
+            alone, "wax-ffi", tool="zigbuild", folder="target/shared", RUSTFLAGS="-C target-feature=-crt-static"
+        )
         usual = cargo(f"{CPU}-unknown-linux-gnu.2.17", "wax-ffi", tool="zigbuild")
         wheels = [(usual, f"manylinux_2_17_{CPU}"), (shared, f"musllinux_1_2_{CPU}")]
         kinds = [("linux", "linux", CPU, alone, cargo(alone, *programs, tool="zigbuild"), wheels)]
@@ -124,7 +143,15 @@ def main(folder):
             archive(out, f"wax-{v}-{system}-{NODE_CPU[cpu]}", [command, built / f"wax-server{exe}", *texts])
             for place, tag in wheels:
                 wheel(out, place / library, command, texts, tag)
-            run("node", "scripts/pack.js", out, f"{node_system}-{NODE_CPU[cpu]}", *texts, cwd=HERE / "node", WAX_COMMAND=command)
+            run(
+                "node",
+                "scripts/pack.js",
+                out,
+                f"{node_system}-{NODE_CPU[cpu]}",
+                *texts,
+                cwd=HERE / "node",
+                WAX_COMMAND=command,
+            )
     for file in sorted(out.iterdir()):
         print(f"{file.stat().st_size / 1e6:6.1f} MB  {file.name}")
 

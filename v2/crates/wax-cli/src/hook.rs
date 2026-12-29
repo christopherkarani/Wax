@@ -6,7 +6,7 @@
 
 use crate::{connect::Agent, mcp::here, notes};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
@@ -61,7 +61,12 @@ pub fn run(agent: Agent, folder: &Path, since: i64, out: &mut impl Write) -> Res
     if std::env::var_os(notes::WRITES).is_some() {
         return Ok(());
     }
-    let now: Moment = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let now: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // Cursor, by now called Grok Build, also runs the hooks of Claude Code. It says other things about the moment.
+    if now.get("cursor_version").is_some() {
+        return Ok(());
+    }
+    let now: Moment = serde_json::from_value(now).map_err(|e| e.to_string())?;
     let said = match agent {
         Agent::ClaudeCode => claude_code(folder, &now, since),
         Agent::Codex => codex(folder, &now, since),
