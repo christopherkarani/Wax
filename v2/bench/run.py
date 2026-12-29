@@ -43,7 +43,10 @@ class Wax:
 
     def __init__(self, program, store):
         command = [program, "--store", store, "call"]
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+        # An agent may run the benchmarks. What it saves here as the user goes only into stores made for them.
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI")}
+        pipe = subprocess.PIPE
+        self.process = subprocess.Popen(command, stdin=pipe, stdout=pipe, encoding="utf-8", env=env)
 
     def __call__(self, do, **more):
         self.process.stdin.write(json.dumps({"do": do, **more}) + "\n")
