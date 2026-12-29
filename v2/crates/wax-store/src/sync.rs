@@ -626,6 +626,10 @@ impl Store {
         }
     }
 
+    /// The ids that this one has among the [devices](Self::devices), or had before it was set back to a backup.
+    pub fn own_devices(&self) -> Result<Vec<Id>> {
+        self.own_origins()
+    }
     /// Where the lines come from that were saved to this file, the newest first.
     pub(crate) fn own_origins(&self) -> Result<Vec<Id>> {
         let r = self.reader();

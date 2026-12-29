@@ -145,7 +145,11 @@ pub fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
     let Synced { new, sent, erased, told, waiting, unreadable, .. } = done;
     let there = there(wax)?;
     let damaged = &done.damaged;
-    writeln!(out, "Sent {}, and got {new}.", count(sent, "memory", "memories"))?;
+    if new + sent + told + erased == 0 {
+        writeln!(out, "There was nothing new to send or to get.")?;
+    } else if new + sent > 0 {
+        writeln!(out, "Sent {}, and got {new}.", count(sent, "memory", "memories"))?;
+    }
     if told > 0 {
         writeln!(out, "Told the others to forget {}.", count(told, "memory", "memories"))?;
     }
@@ -182,7 +186,9 @@ pub fn after_forgetting(wax: &Wax, out: &mut impl Write) -> Outcome {
     }
     let left = |unreadable| {
         let those = done.devices.iter().filter(move |d| d.to_forget > 0 && d.unreadable == unreadable);
-        those.map(|d| called(d, &done.devices)).collect::<Vec<_>>().join(", ")
+        let mut names: Vec<String> = those.map(|d| called(d, &done.devices)).collect();
+        names.dedup();
+        names.join(", ")
     };
     if !left(false).is_empty() {
         writeln!(out, "Not yet erased on {}. That happens when Wax next runs there.", left(false))?;

@@ -112,6 +112,9 @@ struct About {
     mask: String,
     #[serde(default)]
     left: bool,
+    /// What this device was called in the lists of the team that the user has left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    was: Vec<String>,
 }
 impl About {
     fn new(id: String, team: &str, me: &str) -> Result<Self> {
@@ -123,10 +126,10 @@ impl About {
         if id.parse::<Id>().is_err() {
             return Err(NOT_WHOLE);
         }
-        Ok(Self { id, name: team, me: name(me)?, mask: random().to_string(), left: false })
+        Ok(Self { id, name: team, me: name(me)?, mask: random().to_string(), left: false, was: Vec::new() })
     }
-    fn is_of(t: Membership, left: bool) -> Self {
-        Self { id: t.id, name: t.name, me: t.me, mask: t.mask.to_string(), left }
+    fn left(t: Membership, was: Vec<String>) -> Self {
+        Self { id: t.id, name: t.name, me: t.me, mask: t.mask.to_string(), left: true, was }
     }
     fn read(number: u64, file: &[u8]) -> Option<(Membership, bool)> {
         let a: Self = serde_json::from_slice(file).ok()?;
@@ -464,6 +467,13 @@ fn look(folder: &Path) -> (Vec<Membership>, Option<PathBuf>) {
     (all, damaged)
 }
 
+/// Which devices of a team this one was, each time that the user has left it.
+fn left_as(folder: &Path, id: &str) -> Vec<Id> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let about = files.filter_map(|f| serde_json::from_slice::<About>(&fs::read(f.path()).ok()?).ok());
+    about.filter(|a| a.left && a.id == id).flat_map(|a| a.was).filter_map(|w| w.parse().ok()).collect()
+}
+
 fn about(folder: &Path, number: u64) -> PathBuf {
     folder.join(format!("{number}.json"))
 }
@@ -668,6 +678,10 @@ impl Wax {
             let (t, _) = About::read(number, &bytes).ok_or(NOT_A_TEAM)?;
             let wax = self.shared.open_to_enter(t)?;
             share(&wax, &a.me).await?;
+            // If the user has left this team before while nobody could be told, the others still have that device.
+            for was in left_as(&folder, &a.id) {
+                let _ = wax.remove_device(was);
+            }
             let end = || -> Result<()> {
                 // A pause waits for this.
                 let _store = wax.shared.store()?;
@@ -707,13 +721,15 @@ impl Wax {
         let is_it = |t: &Membership| t.number == number;
         let known = self.shared.memberships().into_iter().find(is_it);
         let known = known.ok_or(Error::Invalid("there is no team with this number"))?;
+        let was = self.team(number).and_then(|t| t.shared.store()?.own_devices()).unwrap_or_default();
         let told = match self.leave_the_others(number, anyway).await {
             Err(Error::Paused) => return Err(Error::Paused),
             // Such as a store that is damaged.
             Err(_) if anyway => false,
             told => told?,
         };
-        write(&self.shared.teams_folder(), number, &About::is_of(known, true))?;
+        let was = was.iter().map(Id::to_string).collect();
+        write(&self.shared.teams_folder(), number, &About::left(known, was))?;
         // Nobody finds it any more. Once nobody uses it, its files can go.
         self.shared.teams();
         clear(&self.shared.folder);
@@ -883,15 +899,16 @@ impl Wax {
         }
         // The own store first. Whatever goes wrong after that, the copies in teams follow later.
         homes.sort_by_key(|h| h.0.first());
+        // This may be the store of a team, of which the user has accepted something.
+        let own = self.shared.own().unwrap_or_else(|| self.shared.clone());
+        let copies = copies_of_all(&own, &homes)?;
         let (mut gone, mut complete) = (Vec::new(), true);
         for (home, ids) in homes {
             let one = home.store()?.forget(&ids)?;
-            gone.extend(one.ids.into_iter().map(|id| (home.clone(), id)));
+            gone.extend(one.ids.into_iter().map(|id| home.masked(id)));
             complete &= one.complete;
             home.wake();
         }
-        // This may be the store of a team, of which the user has accepted something.
-        let own = self.shared.own().unwrap_or_else(|| self.shared.clone());
         // What was accepted from one team may have been shared with another.
         loop {
             let copies = own.follow()?;
@@ -900,8 +917,12 @@ impl Wax {
                 break;
             }
         }
-        add_what_went_with(&own, &mut gone)?;
-        Ok(Forgotten { ids: gone.iter().map(|(home, id)| home.masked(*id)).collect(), complete })
+        for (home, id) in copies {
+            if !gone.contains(&home.masked(id)) && home.store()?.is_forgotten(id)? {
+                gone.push(home.masked(id));
+            }
+        }
+        Ok(Forgotten { ids: gone, complete })
     }
 
     /// What others in the teams said that sounds like a rule, or what they or an agent want to be one, unless the user
@@ -974,29 +995,35 @@ impl Wax {
     }
 }
 
-/// Adds the copies of forgotten memories. Another thread or program may have been the one that forgot them, so what
-/// [`follow`](Shared::follow) says is not enough.
-fn add_what_went_with(own: &Arc<Shared>, gone: &mut Vec<(Arc<Shared>, Id)>) -> Result<()> {
+/// What goes with memories that are about to be forgotten: their copies in teams, and rules that came from them. Another
+/// thread or program may be the one that forgets them, so what [`follow`](Shared::follow) says is not enough to know.
+fn copies_of_all(own: &Arc<Shared>, homes: &[(Arc<Shared>, Vec<Id>)]) -> Result<Vec<(Arc<Shared>, Id)>> {
+    let mut all: Vec<(Arc<Shared>, Id)> = Vec::new();
+    // Every version that is not forgotten yet.
+    let add = |all: &mut Vec<(Arc<Shared>, Id)>, home: &Arc<Shared>, id: Id| -> Result<()> {
+        for v in home.store()?.history(id)?.iter().filter(|v| v.text.is_some()) {
+            if !all.iter().any(|(h, id)| Arc::ptr_eq(h, home) && *id == v.id) {
+                all.push((home.clone(), v.id));
+            }
+        }
+        Ok(())
+    };
+    for (home, ids) in homes {
+        ids.iter().try_for_each(|id| add(&mut all, home, *id))?;
+    }
     let mut next = 0;
-    while let Some((home, id)) = gone.get(next).cloned() {
+    while let Some((home, id)) = all.get(next).cloned() {
         next += 1;
         let mut look = |there: &Arc<Shared>, key: &str| -> Result<()> {
-            let store = there.store()?;
-            for (copy, _) in store.keys(key)? {
-                for v in store.history(copy)?.iter().filter(|v| v.text.is_none()) {
-                    if !gone.iter().any(|(home, id)| Arc::ptr_eq(home, there) && *id == v.id) {
-                        gone.push((there.clone(), v.id));
-                    }
-                }
-            }
-            Ok(())
+            let copies = there.store()?.keys(key)?;
+            copies.into_iter().try_for_each(|(copy, _)| add(&mut all, there, copy))
         };
         match &home.team {
             None => _ = own.each_team(|t, _| look(&t.shared, &format!("{COPY}{id}")))?,
             Some(team) => look(own, &team.accepted(id))?,
         }
     }
-    Ok(())
+    Ok(all)
 }
 
 const NOT_WHOLE: Error = Error::Invalid("this is not a whole invitation to a team; it begins with wax-team-");

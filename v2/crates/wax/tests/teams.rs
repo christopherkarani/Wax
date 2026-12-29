@@ -929,3 +929,35 @@ fn a_pause_closes_what_was_just_opened() {
         });
     }
 }
+
+/// Whoever leaves while the others cannot be told is not among them twice after coming back.
+#[test]
+fn nobody_is_on_the_list_twice() {
+    let t = two();
+    t.ana.team(1).unwrap().remember(say("The gate code is 7721.")).unwrap();
+    sync(&t.ana, 1);
+    sync(&t.ben, 1);
+    let away = t.dir.path().join("away");
+    std::fs::rename(&t.folder, &away).unwrap();
+    assert!(t.ben.leave_team(1, true).is_ok());
+    std::fs::rename(&away, &t.folder).unwrap();
+    let names = |w: &Wax| -> Vec<String> { sync(w, 1).devices.into_iter().map(|d| d.name).collect() };
+    assert_eq!(names(&t.ana), ["Ana", "Ben"]);
+    let invitation = t.ana.team(1).unwrap().invitation().unwrap();
+    assert_eq!(t.ben.join_team(&invitation, "Benjamin", Some(&t.folder), false).unwrap().number, 2);
+    assert_eq!(sync(&t.ben, 2).new, 1);
+    assert_eq!(names(&t.ana), ["Ana", "Benjamin"]);
+}
+
+/// The receipt names what was erased now, and not what had gone before.
+#[test]
+fn what_was_gone_before_is_not_counted_again() {
+    let t = two();
+    let id = t.ana.remember(say("The boat is blue.")).unwrap();
+    let copy = t.ana.share_with(1, &[id], None).unwrap().ids[0];
+    assert_eq!(t.ana.forget(&[copy]).unwrap().ids, [copy]);
+    assert_eq!(t.ana.forget(&[id]).unwrap().ids, [id]);
+    let id = t.ana.remember(say("The boat is red.")).unwrap();
+    let copy = t.ana.share_with(1, &[id], None).unwrap().ids[0];
+    assert_eq!(t.ana.forget(&[id]).unwrap().ids, [id, copy]);
+}

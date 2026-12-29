@@ -124,10 +124,13 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
         }
         Some(Together::Members { team }) => {
             let (_, store) = find(wax, &team)?;
-            if let Err(e) = store.sync(Duration::from_secs(20), true) {
+            let now = store.sync(Duration::from_secs(20), true);
+            // Without its folder nobody knows them.
+            let all = store.devices()?;
+            if let Err(e) = now {
                 writeln!(out, "{e}. This is how it was the last time:")?;
             }
-            sync::list(&store, &store.devices()?, out)?;
+            sync::list(&store, &all, out)?;
         }
         Some(Together::Sync { team }) => {
             let all = match team {

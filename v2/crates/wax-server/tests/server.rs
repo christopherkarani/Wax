@@ -198,7 +198,17 @@ async fn nobody_takes_all_the_room() {
 /// Says something to a real server, and returns what comes until the server hangs up.
 async fn say(to: std::net::SocketAddr, what: &[u8]) -> String {
     let mut c = tokio::net::TcpStream::connect(to).await.unwrap();
-    c.write_all(what).await.unwrap();
+    let mut left = what;
+    while !left.is_empty() {
+        match c.write(left).await {
+            Ok(n) => left = &left[n..],
+            // A small Mac runs out of buffers (ENOBUFS) if much is on its way at once, but soon has some again.
+            Err(e) if e.raw_os_error() == Some(55) && cfg!(target_vendor = "apple") => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
     let mut all = Vec::new();
     let _ = c.read_to_end(&mut all).await;
     String::from_utf8_lossy(&all).into_owned()

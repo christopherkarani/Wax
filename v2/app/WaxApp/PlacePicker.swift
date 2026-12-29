@@ -100,7 +100,8 @@ extension Device {
 
 extension Synced {
     var news: String {
-        "Sent \(sent.formatted()), got \(new.formatted())"
+        (sent + new + told + erased == 0
+            ? "There was nothing new to send or to get" : "Sent \(sent.formatted()), got \(new.formatted())")
             + (told > 0 ? ", told the others to forget \(told.formatted())" : "")
             + (erased > 0 ? ", erased \(erased.formatted())" : "")
             + (waiting > 0 ? ". \(waiting.formatted()) files are still on their way" : "")
