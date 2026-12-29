@@ -51,7 +51,7 @@ const INVITATION: &str = "wax-team-";
 /// How the key of something begins that the user shared with a team, and of a rule that came from one. Then follows
 /// the id of what it was made from, in the second case after the id of the team. Only Wax itself makes such keys.
 const COPY: &str = "shared:";
-const ACCEPTED: &str = "team:";
+pub(crate) const ACCEPTED: &str = "team:";
 
 /// Which team a store is of, and who the user is there.
 #[derive(Clone, Debug, PartialEq, Eq)]

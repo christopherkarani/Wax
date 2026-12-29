@@ -30,7 +30,7 @@ const SHORT: usize = 1 << 14;
 pub(crate) const MISTAKE: &str = "something is wrong in Wax itself; please report it";
 /// In a browser there is one thread and one program. What is done in the background elsewhere is done
 /// there by [`Wax::settle`], which is to be called whenever there is time.
-const ALONE: bool = cfg!(target_family = "wasm");
+pub(crate) const ALONE: bool = cfg!(target_family = "wasm");
 
 /// An open store of memories. Any number of threads may use it at once, and so may other programs.
 ///

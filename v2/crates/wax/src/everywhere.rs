@@ -2,7 +2,11 @@
 //! it were in one store. If something is wrong with that of a team, the answer does without it and says that it is not
 //! complete.
 
-use crate::{Ask, engine::Shared, teams::copied};
+use crate::{
+    Ask,
+    engine::{ALONE, Shared},
+    teams::{ACCEPTED, copied},
+};
 use std::{
     collections::HashSet,
     ops::Range,
@@ -162,13 +166,28 @@ impl Everywhere {
 
     /// What fits a question, from all of `parts`. The number of each entry says in which store it is.
     pub fn search(&self, parts: &[Part], asked: &Asked, ask: &Ask, limits: Limits) -> Result<Results> {
-        let mut all = Results { found: Vec::new(), more: false };
-        for one in &self.all {
+        let search = |one: &One, threads: usize| {
             let filter = Filter { shelves: one.shelves.as_deref(), since: ask.since, until: ask.until };
             // What is next to something else is in the same store.
             let own = &parts[one.parts.clone()];
-            let found = in_company(own, asked, &filter, limits, |shelf| one.store.talk(shelf));
+            in_company(own, asked, &filter, Limits { threads, ..limits }, |shelf| one.store.talk(shelf))
+        };
+        let mut all = Results { found: Vec::new(), more: false };
+        let Some((first, teams)) = self.all.split_first() else { return Ok(all) };
+        // Those of teams at the same time. Each is likely to be small, but takes a while all the same.
+        let at_once = teams.iter().take(if ALONE { 0 } else { limits.threads.saturating_sub(1) });
+        let mut done: Vec<Result<Results>> = std::thread::scope(|s| {
+            let threads = limits.threads.div_ceil(self.all.len());
+            let others: Vec<_> = at_once.map(|one| s.spawn(move || search(one, threads))).collect();
+            let mut done = vec![search(first, limits.threads)];
+            done.extend(others.into_iter().map(|o| o.join().expect("a search does not panic")));
+            done
+        });
+        done.extend(self.all[done.len()..].iter().map(|one| search(one, limits.threads)));
+        let mut most = 0;
+        for (one, found) in self.all.iter().zip(done) {
             let Some(found) = self.worked(one, found.map(Some))? else { continue };
+            most = most.max(found.found.len());
             all.more |= found.more;
             let first = one.shared.first();
             all.found.extend(found.found.into_iter().map(|mut f| {
@@ -179,6 +198,10 @@ impl Everywhere {
         }
         if self.all.len() > 1 {
             all.found.sort_by(|a, b| b.score.total_cmp(&a.score));
+            // No more than one store would give. The rest only takes time.
+            let most = most.max(limits.by_words + limits.by_meaning);
+            all.more |= all.found.len() > most;
+            all.found.truncate(most);
         }
         Ok(all)
     }
@@ -250,12 +273,17 @@ impl Everywhere {
         if self.all.len() < 2 {
             return Ok(found);
         }
+        let accepted: HashSet<String> = {
+            // Without what tells several from the same memory apart.
+            let bare = |key: String| key.split(':').take(3).collect::<Vec<_>>().join(":");
+            self.all[0].store.keys(ACCEPTED)?.into_iter().map(|k| bare(k.1)).collect()
+        };
         let mut kept: Vec<Found> = Vec::with_capacity(found.len().min(enough));
         for some in found.chunks(AT_ONCE) {
             let of_teams: Vec<u64> = some.iter().map(|f| f.entry).filter(|n| n / EACH > 0).collect();
             let mut copies = HashSet::new();
             for e in self.entries(&of_teams)? {
-                if self.is_copy(&e, ask)? {
+                if self.is_copy(&e, &accepted, ask)? {
                     copies.insert(e.seq);
                 }
             }
@@ -267,15 +295,23 @@ impl Everywhere {
         Ok(kept)
     }
 
-    fn is_copy(&self, e: &Entry, ask: &Ask) -> Result<bool> {
+    /// `accepted` are the keys of the rules that the user has from any team.
+    fn is_copy(&self, e: &Entry, accepted: &HashSet<String>, ask: &Ask) -> Result<bool> {
         let own = self.all.first().filter(|o| o.shared.team.is_none());
         let (Some(own), Some((one, _))) = (own, self.with(e.seq)) else { return Ok(false) };
         let Some(team) = &one.shared.team else { return Ok(false) };
+        let id = one.shared.masked(e.id);
         // An earlier version may be the one that was copied, and either may have been brought up to date since.
-        let versions = self.worked(one, one.store.history(one.shared.masked(e.id)))?;
+        let versions = match e.replaces {
+            Some(_) => self.worked(one, one.store.history(id))?,
+            None => vec![Entry { id, ..e.clone() }],
+        };
         let mut made = Vec::new();
         for v in &versions {
-            made.extend(own.store.with_key(&team.accepted(v.id))?);
+            let key = team.accepted(v.id);
+            if accepted.contains(&key) {
+                made.extend(own.store.with_key(&key)?);
+            }
             if let Some(of) = copied(v) {
                 made.extend(own.store.history(of)?);
             }
