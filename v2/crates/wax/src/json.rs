@@ -85,6 +85,9 @@ enum Request {
     },
     Recall {
         question: String,
+        /// The same question in other words.
+        #[serde(default)]
+        also: Vec<String>,
         #[serde(default)]
         spaces: Vec<String>,
         #[serde(default)]
@@ -104,6 +107,9 @@ enum Request {
     Brief {
         #[serde(default)]
         question: String,
+        /// The same question in other words.
+        #[serde(default)]
+        also: Vec<String>,
         #[serde(default)]
         spaces: Vec<String>,
         #[serde(default)]
@@ -272,6 +278,7 @@ impl Wax {
             }
             Request::Recall {
                 question,
+                also,
                 spaces,
                 who,
                 thread,
@@ -291,6 +298,7 @@ impl Wax {
                     limit: limit.unwrap_or(or.limit),
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     explain,
+                    also,
                     ..or
                 })?;
                 json!({
@@ -302,6 +310,7 @@ impl Wax {
             }
             Request::Brief {
                 question,
+                also,
                 spaces,
                 who,
                 thread,
@@ -322,6 +331,7 @@ impl Wax {
                     until,
                     rules,
                     patience: patience.map_or(or.patience, Duration::from_millis),
+                    also,
                     ..or
                 };
                 let b = self.brief(&ask, Room { tokens, ahead, lasting })?;

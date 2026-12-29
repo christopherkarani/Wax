@@ -54,6 +54,32 @@ fn finds_what_was_said_by_meaning_and_right_away() {
 }
 
 #[test]
+fn other_wordings_of_a_question_help_to_find_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let all = [
+        "Mira carries an EpiPen because of peanuts.",
+        "Grandpa's old boat is called Seabird and needs new paint.",
+        "The invoice for the roof is still unpaid.",
+    ];
+    wax.remember_all(&all.map(said)).unwrap();
+    let score = |also: &[&str]| {
+        let also = also.iter().map(|a| a.to_string()).collect();
+        let ask = Ask { also, patience: LONG, ..Ask::new("what was the thing about the vessel?") };
+        let a = wax.recall(&ask).unwrap();
+        assert_eq!(a.hits.len(), 3);
+        let brief = wax.brief(&ask, room(1000, Some(0))).unwrap();
+        assert!(brief.text.contains("Seabird"));
+        (texts(&a)[0].to_owned(), a.hits[0].score)
+    };
+    let (_, alone) = score(&[]);
+    let (first, together) = score(&["what is the name of the old boat?", "which boat needs paint?"]);
+    assert!(first == all[1] && together > alone, "{first} {together} {alone}");
+    // One that says nothing, or the same again, changes nothing.
+    assert_eq!(score(&["", " ", "what was the thing about the vessel?"]).1, alone);
+}
+
+#[test]
 fn looks_only_where_it_is_told_to() {
     let dir = tempfile::tempdir().unwrap();
     let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();

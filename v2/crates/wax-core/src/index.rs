@@ -3,7 +3,7 @@
 //! The answer depends only on what is saved, not on how it is cut into segments or on what was
 //! there before, so it does not change when segments are merged.
 
-pub use crate::company::in_company;
+pub use crate::company::{in_company, together};
 use crate::{
     code::{self, BITS, Code, Probe},
     segment::{BLOCK, Segment, count_ones},

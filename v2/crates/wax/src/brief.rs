@@ -1,6 +1,9 @@
 //! Packing what fits a question into a limited number of tokens, for a language model to read.
 
-use crate::{Ask, NOWHERE, Rule, Took, Wax, Who, recall::Laps};
+use crate::{
+    Ask, NOWHERE, Rule, Took, Wax, Who,
+    recall::{Laps, found_by},
+};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
@@ -8,7 +11,7 @@ use std::{
 };
 use wax_core::{
     brief::{BEGINNING, Item, choose, tokens},
-    index::{Asked, Filter, Found, Limits, in_company},
+    index::{Asked, Filter, Found, Limits},
     segment::Passage,
 };
 use wax_store::{Entry, Moment, Result};
@@ -242,7 +245,8 @@ impl Wax {
         let mut took = Took::default();
         let complete = s.catch_up(1 << 16, ask.patience)?;
         took.waiting = laps.lap();
-        let (_, question) = s.reader.question(&ask.question);
+        let mut questions = vec![s.reader.question(&ask.question).1];
+        questions.extend(ask.others(&s.reader));
         took.reading = laps.lap();
 
         let view = s.store()?.view()?;
@@ -251,13 +255,14 @@ impl Wax {
         let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
         let of = |f: &Found| parts[f.part as usize].segment.passage(f.passage as usize);
         let (mut found, mut same) = (Vec::new(), Vec::new());
-        if let Some(asked) = Asked::new(&parts, &question) {
+        let wordings: Vec<Asked> = questions.iter().filter_map(|q| Asked::new(&parts, q)).collect();
+        if !wordings.is_empty() {
             // Even the shortest memories take a few tokens.
             let enough = Limits::default().by_words.max(room / 16).min(MOST);
             let mut most = enough;
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
+                let results = found_by(&parts, &wordings, &filter, limits, |shelf| s.store()?.talk(shelf))?;
                 same = self.same(&results.found, &of)?;
                 found = results.found;
                 // Copies of one text may have taken the places of others. What is only next to them

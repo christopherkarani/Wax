@@ -1,18 +1,22 @@
 //! Asking the store something.
 
 use crate::Wax;
+use crate::reader::Reader;
 use std::{
     collections::HashSet,
     ops::Range,
     time::{Duration, Instant},
 };
-use wax_core::index::{Asked, Filter, Limits, in_company};
+use wax_core::index::{Asked, Filter, Limits, Part, Question, Results, in_company, together};
 use wax_store::{Entry, Result, Shelves};
 
 /// A question, and where to look for what it is about.
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub question: String,
+    /// The same question in other words, if whoever asks can think of some. People seldom remember the
+    /// words that were used, and what fits all wordings best comes first.
+    pub also: Vec<String>,
     pub shelves: Shelves,
     /// The earliest time, and the first time that is too late, in milliseconds since 1970.
     pub since: Option<i64>,
@@ -33,6 +37,7 @@ impl Ask {
     pub fn new(question: impl Into<String>) -> Self {
         Self {
             question: question.into(),
+            also: Vec::new(),
             shelves: Shelves::default(),
             since: None,
             until: None,
@@ -42,6 +47,30 @@ impl Ask {
             explain: false,
         }
     }
+}
+
+/// More wordings than this only take time.
+const WORDINGS: usize = 8;
+
+impl Ask {
+    /// The other wordings, as the model read them.
+    pub(crate) fn others(&self, reader: &Reader) -> Vec<Question> {
+        let others = self.also.iter().filter(|a| !a.trim().is_empty() && **a != self.question);
+        others.take(WORDINGS - 1).map(|a| reader.question(a).1).collect()
+    }
+}
+
+/// What fits all of these wordings of one question.
+pub(crate) fn found_by(
+    parts: &[Part],
+    wordings: &[Asked],
+    f: &Filter,
+    limits: Limits,
+    mut talk: impl FnMut(u32) -> Result<Option<u64>>,
+) -> Result<Results> {
+    let one = |q| in_company(parts, q, f, limits, &mut talk);
+    let mut all = wordings.iter().map(one).collect::<Result<Vec<_>>>()?;
+    Ok(if all.len() == 1 { all.remove(0) } else { together(all) })
 }
 
 /// One memory that fits.
@@ -122,6 +151,7 @@ impl Wax {
         let complete = s.catch_up(1 << 16, ask.patience)?;
         took.waiting = laps.lap();
         let (pieces, question) = s.reader.question(&ask.question);
+        let others = ask.others(&s.reader);
         took.reading = laps.lap();
 
         let view = s.store()?.view()?;
@@ -129,12 +159,14 @@ impl Wax {
         let shelves = s.store()?.shelves(&ask.shelves)?;
         let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
         let asked = Asked::new(&parts, &question);
+        let wordings: Vec<Asked> =
+            asked.iter().cloned().chain(others.iter().filter_map(|q| Asked::new(&parts, q))).collect();
         let mut found = Vec::new();
-        if let Some(asked) = &asked {
+        if !wordings.is_empty() {
             let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = in_company(&parts, asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
+                let results = found_by(&parts, &wordings, &filter, limits, |shelf| s.store()?.talk(shelf))?;
                 found = results.found;
                 let mut told = HashSet::new();
                 found.retain(|f| told.insert(f.entry));

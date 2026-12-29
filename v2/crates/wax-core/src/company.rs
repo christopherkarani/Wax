@@ -6,6 +6,7 @@ use crate::index::{
     Asked, Filter, Found, Limits, Part, Place, Results, best_first, bit, compare, place, ranked,
     worth_comparing,
 };
+use std::collections::HashMap;
 
 /// How many messages count on each side.
 const MESSAGES: usize = 6;
@@ -87,6 +88,28 @@ pub fn in_company<E>(
     }
     all.found.sort_unstable_by(best_first);
     Ok(all)
+}
+
+/// What several wordings of one question found, as one. A passage has the average of its scores. If a
+/// wording did not find it, it fits that one no better than the last that it did find.
+pub fn together(all: Vec<Results>) -> Results {
+    let n = all.len() as f32;
+    let last = |r: &Results| r.found.last().map_or(0.0, |f| f.score);
+    let least: f32 = all.iter().map(last).sum();
+    let more = all.iter().any(|r| r.more);
+    let mut one: HashMap<Place, Found> = HashMap::new();
+    for r in all {
+        let last = last(&r);
+        for f in r.found {
+            let sum = one.entry(at(&f)).or_insert(Found { score: least, by_itself: false, ..f });
+            sum.score += f.score - last;
+            sum.by_itself |= f.by_itself;
+        }
+    }
+    let mut found: Vec<Found> = one.into_values().collect();
+    found.iter_mut().for_each(|f| f.score /= n);
+    found.sort_unstable_by(best_first);
+    Results { found, more }
 }
 
 fn at(f: &Found) -> Place {
