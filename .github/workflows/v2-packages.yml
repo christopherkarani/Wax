@@ -8,6 +8,12 @@ on:
       - "v2/.cargo/**"
       - "v2/python/**"
       - "v2/node/**"
+      - "v2/kotlin/**"
+      - "v2/swift/**"
+      - "v2/crates/wax-ffi/**"
+      # How names are looked up where the program has no C library of the system, and which copies can stay.
+      - "v2/crates/wax/src/net.rs"
+      - "v2/crates/wax-cli/src/connect.rs"
       - "v2/Cargo.*"
       - ".github/workflows/v2-packages.yml"
   workflow_dispatch:

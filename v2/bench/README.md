@@ -48,6 +48,7 @@ does, which is another 490 requests for BEAM.
 A judge may like the answers of its own kind. With `--judge-with COMMAND`, Claude still answers, and any other command
 that reads what it is asked and prints its answer is the judge, such as `"ollama run qwen3"`. Both judge the same
 answers if you run it once with that and once without, because those that are there are not asked for again.
+What each judge says is in a `results` file of its own.
 
 The data is not part of this repository. LoCoMo and LongMemEval are downloaded, and for BEAM the command
 says what to clone.

@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use wax::{Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked, only_names_a_time};
+use wax::{Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked, only_names_a_time, subject};
 
 /// Tokens for what was said last, and for what fits the first question. An agent can ask for more.
 const LATELY: usize = 1000;
@@ -25,6 +25,9 @@ const LONGEST: usize = 9_500;
 /// Asked in the conversation they are about, 90 and 96 in 100 questions of two benchmarks do, and asked
 /// in another one, 13 and 47. How far the best stands out from the rest tells much less.
 const FITS: f32 = 0.36;
+/// The same for "What did I say about the car?", where only the car counts, and so everything scores more. Asked
+/// about something in a store, about 90 in 100 such questions do, and about something else, 0 to 15.
+const FITS_SUBJECT: f32 = 0.45;
 /// How long someone waits who only wants to go on, if another program is writing to the store. What
 /// is not saved because of it is saved with the answer, or by the next conversation.
 const SHORT: Duration = Duration::from_secs(1);
@@ -62,8 +65,9 @@ pub fn run(agent: Agent, folder: &Path, since: i64, out: &mut impl Write) -> Res
         return Ok(());
     }
     let now: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    // Cursor, by now called Grok Build, also runs the hooks of Claude Code. It says other things about the moment.
-    if now.get("cursor_version").is_some() {
+    // Cursor, by now called Grok Build, also runs the hooks of Claude Code. It says other things about the moment, and
+    // some of them by other names.
+    if now.get("cursor_version").is_some() || now.get("hook_event_name").is_none() {
         return Ok(());
     }
     let now: Moment = serde_json::from_value(now).map_err(|e| e.to_string())?;
@@ -229,7 +233,8 @@ fn fitting(
         let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
         // "What did we do yesterday?" has no words that anything could fit.
         let of_then = only_names_a_time(&now.prompt);
-        let fits = b.sources.iter().any(|s| s.score >= FITS || of_then && s.timely);
+        let enough = if subject(&now.prompt) > 0 { FITS_SUBJECT } else { FITS };
+        let fits = b.sources.iter().any(|s| if of_then { s.timely } else { s.score >= enough });
         Ok(if fits { b } else { Brief::default() })
     })
 }

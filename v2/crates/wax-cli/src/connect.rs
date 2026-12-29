@@ -161,7 +161,9 @@ impl Setup {
         };
         let mut wax = vec![word(&this_program()?)?];
         if let Some(store) = store {
-            let whole = std::path::absolute(store).map_err(|e| e.to_string())?;
+            // Without a separator at its end, which on Windows would say something about a quote after it.
+            let whole: PathBuf =
+                std::path::absolute(store).map_err(|e| e.to_string())?.components().collect();
             wax.extend(["--store".into(), word(&whole)?]);
         }
         Ok(Self { agent, hooks, servers, wax })
@@ -213,6 +215,11 @@ impl Setup {
 
     /// Sets up both. What else goes by the name of Wax is only replaced if `replace` says so.
     pub fn connect(&self, replace: bool) -> Result<(), String> {
+        if is_borrowed(Path::new(&self.wax[0])) {
+            return Err("this copy of Wax was only fetched to run once, and will be deleted. Install it first, with \
+                        \"npm install --global\" or \"uv tool install\" and the same package, and connect that one."
+                .into());
+        }
         let state = self.state()?;
         let name = self.agent.name();
         if let (Some(other), false) = (state.other(), replace) {
@@ -415,7 +422,7 @@ impl Setup {
     fn hook(&self, since: i64) -> String {
         let hook = self.agent.hook();
         if cfg!(windows) {
-            let words: Vec<String> = self.wax.iter().map(|w| quoted_on_windows(w)).collect();
+            let words = quoted_on_windows(&self.wax);
             return format!("{}{hook}{since}", words.join(" "));
         }
         let words: Vec<String> = self.wax.iter().map(|w| quoted(w)).collect();
@@ -755,24 +762,23 @@ fn program(agent: Agent) -> Option<PathBuf> {
 /// The path of this program, by a name that stays the same when it is updated if there is one.
 fn this_program() -> Result<PathBuf, String> {
     let this = std::env::current_exe().map_err(|e| e.to_string())?;
-    if is_borrowed(&this) {
-        return Err(
-            "this copy of Wax was only fetched to run once, and will be deleted. Install Wax first, for \
-                    example with: npm install --global waxmcp"
-                .into(),
-        );
-    }
     let same = |f: &PathBuf| f.is_absolute() && f.canonicalize().ok() == this.canonicalize().ok();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let known = std::env::split_paths(&path).filter_map(|f| Some(f.join(this.file_name()?))).find(same);
     Ok(known.unwrap_or(this))
 }
 
-/// Whether `npx`, `pnpm dlx`, `bunx` or `uvx` has put it in a folder that they clean up some day.
+/// Whether `npx`, `pnpm dlx`, `bunx`, `uvx` or `pipx run` has put it in a folder that they clean up some day.
 fn is_borrowed(program: &Path) -> bool {
-    program.iter().filter_map(|f| f.to_str()).any(|f| {
-        matches!(f, "_npx" | "dlx" | "archive-v0") || f.starts_with("dlx-") || f.starts_with("bunx-")
-    })
+    let folders: Vec<_> = program.iter().filter_map(|f| f.to_str()).collect();
+    let alone =
+        |f: &&str| matches!(*f, "_npx" | "archive-v0") || f.starts_with("dlx-") || f.starts_with("bunx-");
+    let in_another = |f: &[&str]| match f {
+        [pnpm, "dlx"] => pnpm.starts_with("pnpm"),
+        [".cache" | "Caches", "pipx"] | ["pipx", ".cache" | "Cache"] => true,
+        _ => false,
+    };
+    folders.iter().any(alone) || folders.windows(2).any(in_another)
 }
 
 /// Whether this is the path of a `wax` command of version 2, as far as its name tells.
@@ -796,16 +802,20 @@ pub fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The same for both PowerShell, in which Codex runs a hook, and cmd, in which older versions of it do. PowerShell runs no
-/// program whose name begins with a quote, so only the folders that need it have some: C:\Users\"Jane Doe"\wax.exe.
-fn quoted_on_windows(word: &str) -> String {
-    let plain = |w: &str| w.chars().all(|c| c.is_alphanumeric() || "/._-:+~".contains(c));
-    let quote = |w: &str| if plain(w) { w.to_owned() } else { format!("\"{w}\"") };
-    match word.split_once('\\') {
-        Some((first, _)) if plain(first) => word.split('\\').map(quote).collect::<Vec<_>>().join("\\"),
-        _ if word.is_empty() => "\"\"".into(),
-        _ => quote(word),
-    }
+/// A program and its arguments for both PowerShell, in which Codex runs a hook, and cmd, in which older versions of it do.
+fn quoted_on_windows(words: &[String]) -> Vec<String> {
+    let plain = |w: &str| w.chars().all(|c| c.is_alphanumeric() || r"\/._-:+~".contains(c));
+    let quote = |w: &str| if plain(w) && !w.is_empty() { w.to_owned() } else { format!("\"{w}\"") };
+    // PowerShell runs no program whose name begins with a quote, so only the folders that need it have some:
+    // C:\Users\"Jane Doe"\wax.exe. In an argument, a program would take \" for a quote that belongs to it.
+    let program = |w: &str| match w.split_once('\\') {
+        Some((first, _)) if plain(first) => {
+            let parts = w.split('\\').map(|f| if f.is_empty() { String::new() } else { quote(f) });
+            parts.collect::<Vec<_>>().join("\\")
+        }
+        _ => quote(w),
+    };
+    words.iter().enumerate().map(|(i, w)| if i == 0 { program(w) } else { quote(w) }).collect()
 }
 
 #[cfg(test)]
@@ -965,12 +975,17 @@ mod tests {
 
     #[test]
     fn words_for_windows() {
-        let is = |w: &str, quoted: &str| assert_eq!(quoted_on_windows(w), quoted);
-        is(r"C:\Users\jane\wax.exe", r"C:\Users\jane\wax.exe");
-        is(r"C:\Program Files (x86)\wax.exe", r#"C:\"Program Files (x86)"\wax.exe"#);
-        is(r"C:\Jane Doe\", r#"C:\"Jane Doe"\"#);
-        is("--store", "--store");
-        is("a b", r#""a b""#);
+        let is = |w: &[&str], quoted: &str| {
+            let w: Vec<_> = w.iter().map(|w| w.to_string()).collect();
+            assert_eq!(quoted_on_windows(&w).join(" "), quoted);
+        };
+        is(
+            &[r"C:\Users\jane\wax.exe", "--store", r"D:\a\b.wax"],
+            r"C:\Users\jane\wax.exe --store D:\a\b.wax",
+        );
+        is(&[r"C:\Program Files (x86)\wax.exe", "a b", ""], r#"C:\"Program Files (x86)"\wax.exe "a b" """#);
+        is(&[r"\\server\my files\wax.exe"], r#"\\server\"my files"\wax.exe"#);
+        is(&["wax", r"C:\Jane Doe\a.wax"], r#"wax "C:\Jane Doe\a.wax""#);
     }
 
     #[cfg(windows)]
@@ -986,7 +1001,7 @@ mod tests {
         let file = folder.join("some text.txt");
         fs::write(&file, "the boat is red\r\nthe key is blue\r\n").unwrap();
         let words = [word(&program).unwrap(), "/c:key".into(), word(&file).unwrap()];
-        let command = words.each_ref().map(|w| quoted_on_windows(w)).join(" ");
+        let command = quoted_on_windows(&words).join(" ");
         assert_eq!(super::words(&json!({"command": command})).unwrap(), words);
         let mut cmd = Command::new("cmd.exe");
         std::os::windows::process::CommandExt::raw_arg(cmd.arg("/C"), &command);
@@ -1001,16 +1016,22 @@ mod tests {
 
     #[test]
     fn copies_to_run_once_are_told_from_others() {
-        for kept in
-            ["/usr/lib/node_modules/waxmcp-linux-x64/bin/wax", "/home/dlxa/.local/share/uv/tools/wax/bin/wax"]
-        {
+        for kept in [
+            "/usr/lib/node_modules/waxmcp-linux-x64/bin/wax",
+            "/home/dlx/.local/share/uv/tools/wax/bin/wax",
+            "/home/pipx/.local/pipx/venvs/wax/bin/wax",
+        ] {
             assert!(!is_borrowed(Path::new(kept)), "{kept}");
         }
         let fetched = "node_modules/waxmcp-linux-x64/bin/wax";
         for folder in ["/home/a/.npm/_npx/0b52", "/home/a/.cache/pnpm/dlx/d5", "/tmp/bunx-0-waxmcp@latest"] {
             assert!(is_borrowed(&Path::new(folder).join(fetched)), "{folder}");
         }
-        assert!(is_borrowed(Path::new("/home/a/.cache/uv/archive-v0/Xq3/bin/wax")));
+        for folder in
+            ["/home/a/.cache/uv/archive-v0/Xq3", "/home/a/.cache/pipx/5e1", "/home/a/.local/pipx/.cache/5e1"]
+        {
+            assert!(is_borrowed(&Path::new(folder).join("bin/wax")), "{folder}");
+        }
     }
 
     #[test]

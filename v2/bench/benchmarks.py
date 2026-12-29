@@ -97,7 +97,9 @@ Just return the label CORRECT or WRONG in a json format with the key as "label".
                 turns = re.findall(r"D\d+:\d+", " ".join(q["evidence"]))
                 evidence = [k for k in (f"conv{c}|{t}" for t in turns) if k in known]
                 gold = {"answer": str(q["answer"])}
-                yield Question(f"conv{c}_q{i}", f"conv{c}", q["question"], self.KINDS[q["category"]], evidence, gold, now)
+                yield Question(
+                    f"conv{c}_q{i}", f"conv{c}", q["question"], self.KINDS[q["category"]], evidence, gold, now
+                )
 
     def memories(self, space):
         talk = self.talks[int(space.removeprefix("conv"))]["conversation"]
@@ -228,7 +230,7 @@ class LongMemEval:
         yield Prompt("", judge.format(q.text, q.gold["answer"], answer))
 
     def score(self, q, answer, said):
-        return float("yes" in said[""].lower())
+        return float(is_yes(said[""]))
 
     def total(self, scores):
         return mean([s for all in scores.values() for s in all])
@@ -319,7 +321,7 @@ class Beam:
         # Each line stands for the first event that it is about and that no other line stands for.
         found = []
         for l, line in enumerate(answer.split("\n")):
-            same = (i for i, item in enumerate(rubric) if item not in found and "yes" in said[f"{l}|{i}"].lower())
+            same = (i for i, item in enumerate(rubric) if item not in found and is_yes(said[f"{l}|{i}"]))
             i = next(same, None)
             found.append(line if i is None else rubric[i])
         all = list(dict.fromkeys(rubric + found))
@@ -345,6 +347,12 @@ def numbers(value):
     if isinstance(value, list):
         return [n for v in value for n in numbers(v)]
     return [int(value)] if isinstance(value, int) or isinstance(value, str) and value.isdigit() else []
+
+
+def is_yes(said):
+    """Whether a judge says yes. What it begins with counts, and otherwise its last word on it."""
+    all = re.findall(r"\b(?:yes|no)\b", said.lower())
+    return bool(all) and all[0 if re.match(r"\W*(yes|no)\b", said.lower()) else -1] == "yes"
 
 
 def points(said):

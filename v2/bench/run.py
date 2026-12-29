@@ -231,17 +231,16 @@ class Model:
             file.write(json.dumps({"id": prompt.id, "asked": asked, "answer": answer}) + "\n")
             self.known[asked] = answer
 
-    def run(self, command, text, check):
-        done = subprocess.run(
-            command, input=text, capture_output=True, encoding="utf-8", timeout=600, cwd=self.file.parent, check=check
-        )
-        return done.stdout
+    def run(self, command, text, folder=None):
+        return subprocess.run(command, input=text, capture_output=True, encoding="utf-8", timeout=600, cwd=folder)
 
     def answer(self, prompt):
         """Any command that reads what is asked and prints the answer."""
-        said = self.run(shlex.split(self.name), f"{prompt.system}\n\n{prompt.text}", True)
-        # Some print first what they think.
-        if said := re.sub(r"<think>.*?</think>|Thinking\.\.\..*?\.\.\.done thinking\.", "", said, flags=re.S).strip():
+        done = self.run(shlex.split(self.name), f"{prompt.system}\n\n{prompt.text}")
+        if done.returncode:
+            raise ValueError(f"it ended with {done.returncode}: {done.stderr.strip()[-500:]}")
+        # Some print first what they think, and not all of them where that begins.
+        if said := re.split(r"</think>|\.\.\.done thinking\.", done.stdout)[-1].strip():
             return said
         raise ValueError("it printed nothing")
 
@@ -254,7 +253,8 @@ class Claude(Model):
         command = ["claude", "-p", "--model", self.name, "--system-prompt", prompt.system, "--tools", ""]
         command += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
         command += ["--no-session-persistence", "--output-format", "json"]
-        reply = json.loads(self.run(command, prompt.text, False))
+        # Not in the folder of a project.
+        reply = json.loads(self.run(command, prompt.text, self.file.parent).stdout)
         if reply["is_error"]:
             raise ValueError(reply.get("result"))
         # Another one would make the numbers mean something else.
@@ -266,6 +266,13 @@ class Claude(Model):
 def answers(benchmark, questions, found, model, judge, workers, folder):
     """Has Claude answer from the briefs alone, and Claude or another judge say which answers are right."""
     folder.mkdir(parents=True, exist_ok=True)
+    if judge:
+        # Each judge has a file of its own.
+        judge = Model(judge, folder / f"judged-{file_name(judge)}.jsonl")
+        try:
+            judge.answer(Prompt("", "Is water wet? Answer with yes or no."))
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            raise SystemExit(f"{judge.name} does not work as a judge: {e}") from None
     asked = [benchmark.ask(q, b["text"]) for q, b in zip(questions, found)]
     given = Claude(model, folder / "answers.jsonl").ask(asked, workers)
     judged = []
@@ -273,12 +280,8 @@ def answers(benchmark, questions, found, model, judge, workers, folder):
         for p in benchmark.judge(q, given[q.id]):
             p.id = f"{q.id}#{p.id}"
             judged.append(p)
-    if judge:
-        # Each judge has a file of its own.
-        name = re.sub(r"\W+", "-", judge)[:40] + f"-{zlib.crc32(judge.encode()):08x}"
-        said = Model(judge, folder / f"judged-{name}.jsonl").ask(judged, workers)
-    else:
-        said = Claude(model, folder / "judged.jsonl").ask(judged, workers)
+    judge = judge or Claude(model, folder / "judged.jsonl")
+    said = judge.ask(judged, workers)
     of = defaultdict(dict)
     for id, answer in said.items():
         q, _, part = id.rpartition("#")
@@ -286,7 +289,12 @@ def answers(benchmark, questions, found, model, judge, workers, folder):
     scores = defaultdict(list)
     for q in questions:
         scores[q.kind].append(benchmark.score(q, given[q.id], of[q.id]))
-    return {"score": benchmark.total(scores), "kinds": {kind: mean(s) for kind, s in sorted(scores.items())}}
+    kinds = {kind: mean(s) for kind, s in sorted(scores.items())}
+    return {"score": benchmark.total(scores), "kinds": kinds, "answers_by": model, "judged_by": judge.name}
+
+
+def file_name(command):
+    return re.sub(r"\W+", "-", command)[:40] + f"-{zlib.crc32(command.encode()):08x}"
 
 
 def number_of_calls(benchmark, questions):
@@ -360,7 +368,9 @@ def main():
             if args.sample == 1 and not args.notes and before and r["evidence"] < before - 0.01:
                 worse.append(f"{name} with {tokens} tokens finds {r['evidence']:.1%}, and it was {before:.1%}")
         results[name] = size
-    (args.work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    # What another judge says does not take the place of this.
+    of = f"-judged-{file_name(args.judge_with)}" if args.judge_with else ""
+    (args.work / f"results{of}.json").write_text(json.dumps(results, indent=2) + "\n")
     if worse:
         raise SystemExit("Worse than before:\n  " + "\n  ".join(worse))
 

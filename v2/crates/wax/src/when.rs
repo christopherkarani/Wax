@@ -1,6 +1,8 @@
 //! The time that a question names, such as "What did I do on 4 December?" or "yesterday". The texts of memories seldom
 //! say when they were said, so the words alone find nothing.
 
+use crate::subject::only_asks;
+
 /// A day, counted from the first one of 1970.
 pub(crate) type Day = i64;
 
@@ -276,113 +278,14 @@ struct Named {
     end: usize,
 }
 
-/// Words that say nothing about what somebody wants to know, only that it is about what was said or done.
-const PLAIN: [&str; 105] = [
-    "a",
-    "about",
-    "again",
-    "all",
-    "an",
-    "and",
-    "any",
-    "anything",
-    "are",
-    "ask",
-    "asked",
-    "at",
-    "been",
-    "build",
-    "built",
-    "can",
-    "change",
-    "changed",
-    "continue",
-    "could",
-    "decide",
-    "decided",
-    "did",
-    "discuss",
-    "discussed",
-    "do",
-    "does",
-    "doing",
-    "done",
-    "everything",
-    "finish",
-    "finished",
-    "fix",
-    "fixed",
-    "for",
-    "from",
-    "get",
-    "give",
-    "go",
-    "going",
-    "had",
-    "happen",
-    "happened",
-    "has",
-    "have",
-    "hello",
-    "hey",
-    "hi",
-    "how",
-    "i",
-    "in",
-    "is",
-    "it",
-    "know",
-    "learn",
-    "learned",
-    "leave",
-    "left",
-    "let",
-    "list",
-    "made",
-    "make",
-    "me",
-    "my",
-    "now",
-    "of",
-    "off",
-    "ok",
-    "on",
-    "our",
-    "please",
-    "recap",
-    "remember",
-    "remind",
-    "s",
-    "said",
-    "say",
-    "show",
-    "so",
-    "start",
-    "started",
-    "stop",
-    "stopped",
-    "summary",
-    "talk",
-    "talked",
-    "tell",
-    "that",
-    "the",
-    "there",
-    "to",
-    "told",
-    "up",
-    "us",
-    "was",
-    "we",
-    "went",
-    "were",
-    "what",
-    "where",
-    "which",
-    "with",
-    "work",
-    "worked",
-    "working",
+/// Words that say nothing about what somebody wants to know, only that it is about what was done. Besides these there are
+/// those that only ask.
+#[rustfmt::skip]
+const PLAIN: &[&str] = &[
+    "an", "at", "build", "built", "change", "changed", "continue", "doing", "done", "finish", "finished", "fix",
+    "fixed", "from", "get", "give", "go", "going", "happen", "happened", "in", "learn", "learned", "leave", "left",
+    "let", "list", "made", "make", "my", "now", "off", "our", "recap", "show", "start", "started", "stop",
+    "stopped", "summary", "up", "went", "work", "worked", "working",
 ];
 
 /// Whether a question asks for nothing but what was at some time, such as "What did we do yesterday?".
@@ -395,7 +298,7 @@ pub fn only_names_a_time(question: &str) -> bool {
         let times = in_sentence(&w, 20_000);
         any |= !times.is_empty();
         let of_time = |i: usize| times.iter().any(|t| (t.first..t.end).contains(&i));
-        (0..w.all.len()).all(|i| PLAIN.contains(&w.at(i)) || of_time(i))
+        (0..w.all.len()).all(|i| PLAIN.contains(&w.at(i)) || only_asks(w.at(i)) || of_time(i))
     });
     any && is_plain
 }
@@ -990,6 +893,8 @@ mod tests {
             "Please continue with what we did yesterday.",
             "What did we change in the last ten days?",
             "Hi! What happened on 4 December?",
+            "What did we speak about yesterday?",
+            "Do you recall what we agreed on Monday?",
         ] {
             assert!(only_names_a_time(question), "{question}");
         }

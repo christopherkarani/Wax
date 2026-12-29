@@ -640,14 +640,18 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     assert_eq!(run(&["list"]).unwrap().lines().count(), 5);
     std::fs::remove_file(program.file()).unwrap();
 
-    // Cursor runs these hooks as well, and says less.
-    let mut cursor = Command::new(env!("CARGO_BIN_EXE_wax"));
-    cursor.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).stdin(Stdio::piped());
-    let mut cursor = cursor.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let moment = json!({"hook_event_name": "beforeSubmitPrompt", "prompt": "Is the hull dark blue by now?", "cursor_version": "3.9"});
-    write!(cursor.stdin.take().unwrap(), "{moment}").unwrap();
-    let done = cursor.wait_with_output().unwrap();
-    assert!(done.status.success() && done.stdout.is_empty() && done.stderr.is_empty(), "{done:?}");
+    // Cursor runs these hooks as well, and says other things.
+    for moment in [
+        json!({"hook_event_name": "beforeSubmitPrompt", "prompt": "Is the hull dark blue by now?", "cursor_version": "3.9"}),
+        json!({"hookEventName": "UserPromptSubmit", "sessionId": "c", "prompt": "Is the hull dark blue by now?"}),
+    ] {
+        let mut cursor = Command::new(env!("CARGO_BIN_EXE_wax"));
+        cursor.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).stdin(Stdio::piped());
+        let mut cursor = cursor.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        write!(cursor.stdin.take().unwrap(), "{moment}").unwrap();
+        let done = cursor.wait_with_output().unwrap();
+        assert!(done.status.success() && done.stdout.is_empty() && done.stderr.is_empty(), "{done:?}");
+    }
 
     // The next one begins with how these ended.
     let b = talk("b", &boat);
@@ -690,6 +694,14 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     let told = talk("g", &boat).happens("UserPromptSubmit", "What did we do on 28 December 2026?");
     assert!(told.contains("The hull is dark blue now") && told.contains("The mast has to be"), "{told}");
     assert_eq!(talk("h", &boat).happens("UserPromptSubmit", "What did we do in March 2025?"), "");
+
+    // Asked in the words that people ask a memory in, and about something that is not there.
+    let told = talk("i", &boat).happens("UserPromptSubmit", "Hey, what did I tell you about the mast?");
+    assert!(told.contains("The mast has to be"), "{told}");
+    for other in ["the wifi password", "the coat rack"] {
+        let question = format!("Hey, what did I tell you about {other}?");
+        assert_eq!(talk("j", &boat).happens("UserPromptSubmit", &question), "", "{question}");
+    }
 
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));

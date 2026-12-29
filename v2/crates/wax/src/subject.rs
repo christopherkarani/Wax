@@ -1,35 +1,82 @@
 //! What a question to a memory is about. "What did I say about the car?" is about the car, but in a store with little
 //! in it, "I said" sets some memory apart just as well, whatever that is about.
 
-/// Words that only ask, as long as nothing else comes before them.
+/// Words that only ask, or that say who said something to whom.
 #[rustfmt::skip]
 const ASK: &[&str] = &[
-    "a", "about", "again", "all", "already", "also", "and", "any", "anything", "are", "been", "before", "can", "could",
-    "did", "do", "does", "ever", "everything", "for", "had", "has", "have", "hey", "how", "i", "is", "it", "just", "me",
-    "no", "of", "ok", "okay", "on", "once", "please", "regarding", "so", "something", "still", "that", "there", "they",
-    "think", "to", "us", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would",
-    "you",
+    "a", "again", "all", "already", "also", "am", "and", "any", "anything", "are", "aren", "ask", "asked", "asking", "been",
+    "before", "can", "could", "couldn", "d", "did", "didn", "do", "does", "doesn", "don", "else", "ever", "everything",
+    "for", "had", "has", "hasn", "have", "haven", "hello", "hey", "hi", "how", "i", "is", "isn", "it", "just", "ll", "m",
+    "me", "no", "of", "ok", "okay", "on", "once", "please", "re", "s", "saying", "so", "something", "speak", "speaking",
+    "spoke", "spoken", "still", "stuff", "t", "talk", "talked", "talking", "telling", "that", "the", "there", "they",
+    "thing", "things", "think", "thinking", "this", "thought", "to", "us", "ve", "was", "wasn", "we", "were", "what",
+    "when", "where", "which", "who", "why", "will", "with", "would", "write", "written", "wrote", "you",
 ];
-/// Those that say something to somebody, or keep it in mind. A question with none of these is about what it says.
+/// Those of them that also ask without "about", as in "Did I mention that Ana is back?"
 #[rustfmt::skip]
 const TELL: &[&str] = &[
     "agree", "agreed", "decide", "decided", "discuss", "discussed", "know", "mention", "mentioned", "recall", "remember",
-    "remind", "said", "say", "speak", "spoke", "spoken", "talk", "talked", "tell", "told",
+    "remind", "said", "say", "tell", "told",
 ];
+/// What may come between those and what they are about.
+const TO: &[&str] = &["if", "me", "of", "on", "that", "to", "us", "you"];
+/// "The talk about yoga" is something that somebody may look for.
+const NAMES: &[&str] = &["a", "an", "the"];
 
-/// Where that begins, in bytes. 0 if no words only ask, or if all of them do.
+/// Whether a word says nothing about what somebody wants to know.
+pub(crate) fn only_asks(word: &str) -> bool {
+    word == "about" || ASK.contains(&word) || TELL.contains(&word)
+}
+
+/// Where that begins, in bytes. 0 if a question does not begin with words that only ask, or has nothing else.
 pub fn subject(question: &str) -> usize {
-    let (mut tells, mut at) = (false, 0);
-    for word in question.split(|c: char| !c.is_alphanumeric()) {
+    let (mut told, mut about) = (None, None);
+    let mut before = "";
+    let mut to = false;
+    for (at, word, is_new) in words(question) {
         let lower = word.to_lowercase();
-        if TELL.contains(&&*lower) || lower == "about" {
-            tells = true;
-        } else if !word.is_empty() && !ASK.contains(&&*lower) {
-            return if tells { at } else { 0 };
+        let is = |some: &[&str]| some.contains(&&*lower);
+        // Will, IT and US are not the words that they look like.
+        let is_name = !is_new && word != "I" && word.starts_with(char::is_uppercase);
+        let verb = is(TELL) || ["speak", "talk", "ask", "write"].contains(&&*lower);
+        if is_name || verb && NAMES.contains(&before) || !only_asks(&lower) {
+            // The first word that is more than a question.
+            return about.or(told).unwrap_or(0);
         }
-        at += word.len() + question[at + word.len()..].chars().next().map_or(0, char::len_utf8);
+        if about.is_none() {
+            let end = at + word.len();
+            if lower == "about" {
+                about = Some(next(question, end));
+            } else if is(TELL) && !before.is_empty() {
+                told = Some(next(question, end));
+                to = true;
+            } else if to && is(TO) {
+                told = Some(next(question, end));
+            } else {
+                to = false;
+            }
+        }
+        before = word;
     }
     0
+}
+
+/// Each word, where it is, and whether it begins a sentence.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str, bool)> {
+    // "On-call" and "A/B" are words of their own.
+    let within = |c: char| c.is_alphanumeric() || "-/&_".contains(c);
+    let mut last = 0;
+    text.split(move |c: char| !within(c)).filter(|w| !w.is_empty()).map(move |word| {
+        let at = word.as_ptr() as usize - text.as_ptr() as usize;
+        let is_new = last == 0 || text[last..at].contains(['.', '!', '?', '\n', ':']);
+        last = at + word.len();
+        (at, word, is_new)
+    })
+}
+
+/// Where the next word begins.
+fn next(text: &str, from: usize) -> usize {
+    text[from..].find(char::is_alphanumeric).map_or(text.len(), |n| from + n)
 }
 
 #[cfg(test)]
@@ -41,19 +88,40 @@ mod tests {
         for (question, about) in [
             ("What did I say about the car?", "the car?"),
             ("do you remember what I told you about my passport", "my passport"),
-            ("Ok, so what did we decide about the Café?", "the Café?"),
-            ("Tell me about Émile", "Émile"),
+            ("What's that thing I told you about the car?", "the car?"),
+            ("Didn't I tell you about \"Émile\"?", "Émile\"?"),
+            ("Hi! What was I saying about the Café?", "the Café?"),
             ("what about yoga", "yoga"),
             ("Did I ever mention that Priya is allergic?", "Priya is allergic?"),
+            ("can you tell me the wifi password", "the wifi password"),
             ("have we talked about the dog before?", "the dog before?"),
-            // They say what they want to know from the first word on, or have nothing else.
-            ("What did Ana say about the car?", "What did Ana say about the car?"),
-            ("When do I have to pay the rent?", "When do I have to pay the rent?"),
-            ("What did I say?", "What did I say?"),
-            ("the talk about yoga", "the talk about yoga"),
-            ("", ""),
+            // From there on each word may matter.
+            ("what did we decide about who can deploy", "who can deploy"),
+            ("what did they say about me at the interview", "me at the interview"),
+            ("what do you know about US taxes", "US taxes"),
+            ("do you know why we have no dog", "why we have no dog"),
+            ("do you remember on-call duty", "on-call duty"),
         ] {
             assert_eq!(&question[subject(question)..], about);
+        }
+        for whole in [
+            // They say what they want to know from the first word on.
+            "What did Ana say about the car?",
+            "what did Will say about the car",
+            "When do I have to pay the rent?",
+            "the talk about yoga",
+            "recall notice for the car",
+            "remember me checkbox on the login page",
+            "tell the team about the release",
+            "know-how about welding",
+            // Or have nothing else.
+            "What did I say?",
+            "did we agree on it",
+            "what was that about?",
+            "what about",
+            "",
+        ] {
+            assert_eq!(subject(whole), 0, "{whole}");
         }
     }
 }

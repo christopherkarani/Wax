@@ -44,6 +44,7 @@ pub use notes::Wanted;
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
 pub use secrets::has_secrets;
+pub use subject::subject;
 pub use teams::{Team, Through, teams_in};
 pub use wax_1::{Moved, wax_1_stores};
 pub use wax_store::{
