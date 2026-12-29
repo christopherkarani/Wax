@@ -5,6 +5,8 @@
     python3 bench/run.py locomo --sample 10       every tenth question
     python3 bench/run.py beam --tokens 8000 --answers claude-sonnet-5-6
                                                   also has Claude answer from the briefs and judge it
+    python3 bench/run.py beam --notes claude-sonnet-5-6
+                                                  has Claude first write notes, as `wax notes` does
 
 What is missing in the folder for the data is downloaded, or it says how to get it. Stores, answers and
 results stay in the folder for the work, so that a run that was stopped goes on where it was. The first
@@ -26,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from benchmarks import ALL, mean
+from benchmarks import ALL, Prompt, mean
 
 HERE = Path(__file__).resolve().parent
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "wax-bench"
@@ -90,6 +92,45 @@ def fill(benchmark, questions, program, store):
     if new:
         print(f"  read {new:,} messages in {(time.monotonic() - begun) / 60:.1f} minutes")
     return {"memories": stats["current"], "bytes": stats["log_bytes"] + stats["index_bytes"]}
+
+
+def write_notes(program, store, model, workers, folder, sure):
+    """Has Claude write notes about the conversations, as long as some are wanted."""
+    folder.mkdir(parents=True, exist_ok=True)
+    claude, lock = Claude(model, folder / "notes.jsonl"), threading.Lock()
+    with Wax(program, store) as wax:
+
+        def call(*args, **more):
+            with lock:
+                return wax(*args, **more)
+
+        wanted = call("notes_wanted")["wanted"]
+        if wanted and not sure and input(f"  {wanted:,} notes are wanted. Ask Claude? [y/N] ").strip().lower() != "y":
+            raise SystemExit("stopped")
+
+        def write(_):
+            # One at a time for each, because what was asked for is not wanted again for a while.
+            while note := call("next_note")["note"]:
+                ticket, answer = note["ticket"], None
+                # Only this differs when the same is asked again.
+                text = note["prompt"].replace(f"=== {ticket[-12:]}", "=== 5d0c8a71f3be")
+                prompt = Prompt(ticket, text, "You write notes about conversations.")
+                try:
+                    if claude.asked(prompt) not in claude.known:
+                        claude.one(prompt)
+                    answer = claude.known[claude.asked(prompt)]
+                    call("save_note", ticket=ticket, answer=answer)
+                    answer = ticket = None
+                finally:
+                    # Without an answer that is a note, it goes back, and Wax gives it up after the second time.
+                    if ticket:
+                        call("save_note", ticket=ticket, answer=None)
+
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(write, range(workers)))
+        while not call("settle", patience=20_000)["settled"]:
+            pass
+        print(f"  wrote {wanted - call('notes_wanted')['wanted']:,} notes")
 
 
 def briefs(questions, tokens, program, store):
@@ -239,6 +280,7 @@ def main():
     p.add_argument("--tokens", type=int, nargs="+", default=[2000, 4000, 8000], help="sizes of the briefs")
     p.add_argument("--sample", type=int, default=1, metavar="N", help="only every Nth question")
     p.add_argument("--answers", metavar="MODEL", help="have this model of Claude answer and judge")
+    p.add_argument("--notes", metavar="MODEL", help="have this model of Claude write notes first")
     p.add_argument("--workers", type=int, default=8, help="how many to ask at the same time")
     p.add_argument("--yes", action="store_true", help="do not ask before using Claude")
     p.add_argument("--data", type=Path, default=CACHE / "data", help="[default: %(default)s]")
@@ -264,8 +306,11 @@ def main():
             calls = number_of_calls(benchmark, questions) * len(args.tokens)
             if input(f"  This asks Claude about {calls:,} times. Go on? [y/N] ").strip().lower() != "y":
                 raise SystemExit("stopped")
-        store = args.work / f"{name}.wax"
+        store = args.work / (f"{name}-notes-{args.notes}.wax" if args.notes else f"{name}.wax")
         size = fill(benchmark, questions, args.wax, store)
+        if args.notes:
+            folder = args.work / f"{name}-notes-{args.notes}"
+            write_notes(args.wax, store, args.notes, args.workers, folder, args.yes)
         print(f"  {size['memories']:,} messages, {size['bytes'] / 1e6:,.0f} MB")
         print("  tokens  evidence found  all of it  its text  p50 ms  p95 ms" + "  answers" * bool(args.answers))
         for tokens in args.tokens:
@@ -280,7 +325,8 @@ def main():
             print(line, flush=True)
             results[f"{name} {tokens}"] = r
             before = expected.get(f"{name} {tokens}")
-            if args.sample == 1 and before and r["evidence"] < before - 0.01:
+            # Notes take the place of messages, so with them only the answers count.
+            if args.sample == 1 and not args.notes and before and r["evidence"] < before - 0.01:
                 worse.append(f"{name} with {tokens} tokens finds {r['evidence']:.1%}, and it was {before:.1%}")
         results[name] = size
     (args.work / "results.json").write_text(json.dumps(results, indent=2) + "\n")

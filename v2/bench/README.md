@@ -34,7 +34,8 @@ they do not count here.
 With `--answers MODEL`, Claude also answers each question from the brief alone and then judges the
 answers, with the prompts of each benchmark. This uses the `claude` command and your account, for about
 3,100 requests with LoCoMo, 1,000 with LongMemEval and 2,500 with BEAM for each size of brief. It says
-so and asks first.
+so and asks first. With `--notes MODEL`, it first has Claude write notes about the conversations, as `wax notes`
+does, which is another 490 requests for BEAM.
 
 The data is not part of this repository. LoCoMo and LongMemEval are downloaded, and for BEAM the command
 says what to clone.
