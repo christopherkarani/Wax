@@ -32,7 +32,9 @@ function pack(name, content, copy) {
 const optionalDependencies = Object.fromEntries(computers.map((c) => [`${own.name}-${c}`, own.version]));
 pack(own.name, { ...all, optionalDependencies }, (folder) => {
   for (const file of [...own.files, "README.md"]) cpSync(join(here, file), join(folder, file), { recursive: true });
-  copyFileSync(join(here, "../../LICENSE"), join(folder, "LICENSE"));
+  // Git may have given it the line ends of this system.
+  const text = readFileSync(join(here, "../../LICENSE"), "utf8").replaceAll("\r\n", "\n");
+  writeFileSync(join(folder, "LICENSE"), text);
 });
 
 const { version, license, repository, engines } = own;

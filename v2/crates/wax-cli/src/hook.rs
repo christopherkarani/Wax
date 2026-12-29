@@ -13,7 +13,9 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use wax::{Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked, only_names_a_time, subject};
+use wax::{
+    Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked, only_asking, only_names_a_time,
+};
 
 /// Tokens for what was said last, and for what fits the first question. An agent can ask for more.
 const LATELY: usize = 1000;
@@ -233,7 +235,7 @@ fn fitting(
         let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
         // "What did we do yesterday?" has no words that anything could fit.
         let of_then = only_names_a_time(&now.prompt);
-        let enough = if subject(&now.prompt) > 0 { FITS_SUBJECT } else { FITS };
+        let enough = if only_asking(&now.prompt).is_empty() { FITS } else { FITS_SUBJECT };
         let fits = b.sources.iter().any(|s| if of_then { s.timely } else { s.score >= enough });
         Ok(if fits { b } else { Brief::default() })
     })

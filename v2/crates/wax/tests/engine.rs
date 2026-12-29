@@ -70,6 +70,9 @@ fn the_words_that_only_ask_do_not_count() {
         ("What did we decide about the mortgage?", 4),
         ("do you remember what I told you about the car", 3),
         ("What did I say today about the mortgage?", 4),
+        // Not the one with "during the day".
+        ("what did I say today about the car?", 3),
+        ("What did I tell you about the car last week?", 3),
     ] {
         let a = wax.recall(&Ask { patience: LONG, ..Ask::new(question) }).unwrap();
         assert_eq!(texts(&a)[0], all[want], "{question}");

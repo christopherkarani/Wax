@@ -1,6 +1,6 @@
 //! Text in, codes out: the only place where the model meets the index.
 
-use crate::subject::subject;
+use crate::subject::only_asking;
 use std::{
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -167,9 +167,9 @@ impl Reader {
         // The model needs to see where a sentence ends, but nobody looks for that. For a question mark
         // this matters, because people hardly ever write one and so it would count for a lot.
         // Nor for the words that only ask.
-        let about = subject(text);
+        let only = only_asking(text);
         let asks = |p: &Piece| {
-            (p.start as usize) < about
+            only.iter().any(|o| o.contains(&(p.start as usize)))
                 || matches!(&text[p.start as usize..p.end as usize], "?" | "!" | "." | ",")
         };
         let mut words = m.words;

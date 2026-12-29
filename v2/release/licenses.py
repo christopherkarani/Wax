@@ -154,7 +154,7 @@ def main(target, file):
             "\n".join(bare)
             + "\n\nThese come without the text of the Apache License 2.0, which is the one in the file LICENSE."
         )
-    Path(file).write_text(LINE.join([*out, rust]) + "\n", "utf-8")
+    Path(file).write_text(LINE.join([*out, rust]) + "\n", "utf-8", newline="\n")
 
 
 if __name__ == "__main__":

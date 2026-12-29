@@ -1,6 +1,10 @@
 //! What a question to a memory is about. "What did I say about the car?" is about the car, but in a store with little
 //! in it, "I said" sets some memory apart just as well, whatever that is about.
 
+use std::ops::Range;
+
+use crate::when::times;
+
 /// Words that only ask, or that say who said something to whom.
 #[rustfmt::skip]
 const ASK: &[&str] = &[
@@ -28,20 +32,25 @@ pub(crate) fn only_asks(word: &str) -> bool {
     word == "about" || ASK.contains(&word) || TELL.contains(&word)
 }
 
-/// Where that begins, in bytes. 0 if a question does not begin with words that only ask, or has nothing else.
-pub fn subject(question: &str) -> usize {
+/// The parts of a question that only ask, in bytes: up to what it is about, and when that was said, for a memory seldom
+/// tells its own time. None if it does not begin with such words, or has nothing else.
+pub fn only_asking(question: &str) -> Vec<Range<usize>> {
+    let times = times(question);
+    let of_time = |at: usize| times.iter().any(|t| t.contains(&at));
     let (mut told, mut about) = (None, None);
     let mut before = "";
     let mut to = false;
-    for (at, word, is_new) in words(question) {
+    for (at, word, is_new) in words(question).filter(|w| !of_time(w.0)) {
         let lower = word.to_lowercase();
         let is = |some: &[&str]| some.contains(&&*lower);
         // Will, IT and US are not the words that they look like.
         let is_name = !is_new && word != "I" && word.starts_with(char::is_uppercase);
-        let verb = is(TELL) || ["speak", "talk", "ask", "write"].contains(&&*lower);
-        if is_name || verb && NAMES.contains(&before) || !only_asks(&lower) {
+        let is_noun = NAMES.contains(&before) && (is(TELL) || is(&["ask", "speak", "talk", "write"]));
+        if is_name || is_noun || !only_asks(&lower) {
             // The first word that is more than a question.
-            return about.or(told).unwrap_or(0);
+            let Some(subject) = about.or(told) else { return Vec::new() };
+            let later = times.into_iter().filter(|t| t.start >= subject);
+            return [0..subject].into_iter().chain(later).collect();
         }
         if about.is_none() {
             let end = at + word.len();
@@ -58,7 +67,7 @@ pub fn subject(question: &str) -> usize {
         }
         before = word;
     }
-    0
+    Vec::new()
 }
 
 /// Each word, where it is, and whether it begins a sentence.
@@ -83,6 +92,12 @@ fn next(text: &str, from: usize) -> usize {
 mod tests {
     use super::*;
 
+    fn left(question: &str) -> String {
+        let out = only_asking(question);
+        let kept = question.char_indices().filter(|(i, _)| !out.iter().any(|o| o.contains(i)));
+        kept.map(|(_, c)| c).collect()
+    }
+
     #[test]
     fn finds_what_a_question_is_about() {
         for (question, about) in [
@@ -95,6 +110,10 @@ mod tests {
             ("Did I ever mention that Priya is allergic?", "Priya is allergic?"),
             ("can you tell me the wifi password", "the wifi password"),
             ("have we talked about the dog before?", "the dog before?"),
+            // When it was said is nothing that a memory says.
+            ("what did I say today about the car?", "the car?"),
+            ("What did we decide last Monday about the car?", "the car?"),
+            ("What did I tell you about the car last week?", "the car ?"),
             // From there on each word may matter.
             ("what did we decide about who can deploy", "who can deploy"),
             ("what did they say about me at the interview", "me at the interview"),
@@ -102,7 +121,7 @@ mod tests {
             ("do you know why we have no dog", "why we have no dog"),
             ("do you remember on-call duty", "on-call duty"),
         ] {
-            assert_eq!(&question[subject(question)..], about);
+            assert_eq!(left(question), about);
         }
         for whole in [
             // They say what they want to know from the first word on.
@@ -116,12 +135,14 @@ mod tests {
             "know-how about welding",
             // Or have nothing else.
             "What did I say?",
+            "What did I say yesterday?",
+            "What did we talk about on Monday?",
             "did we agree on it",
             "what was that about?",
             "what about",
             "",
         ] {
-            assert_eq!(subject(whole), 0, "{whole}");
+            assert_eq!(left(whole), whole);
         }
     }
 }

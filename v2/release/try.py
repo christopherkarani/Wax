@@ -231,7 +231,9 @@ def node(packages, folder):
             "command.js",
             "bin/wax.js",
         } < set(inside)
-        assert not any(b"\r" in text for text in inside.values())
+        # A shell takes a line end of Windows for part of the last word.
+        ends = [name for name, text in inside.items() if b"\r" in text]
+        assert not ends, ends
     registry = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
     threading.Thread(target=registry.serve_forever, daemon=True).start()
     (folder / "package.json").write_text('{"type": "module"}')

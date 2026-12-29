@@ -325,6 +325,20 @@ pub(crate) fn named(question: &str, today: Day) -> Vec<Days> {
     all
 }
 
+/// The words of a question that name a time, as bytes.
+pub(crate) fn times(question: &str) -> Vec<std::ops::Range<usize>> {
+    let lower = question.to_ascii_lowercase();
+    let mut all = Vec::new();
+    for sentence in sentences(question, &lower) {
+        let w = Words::new(&question[sentence.clone()], &lower[sentence]);
+        // Whatever day it is, the same words say so.
+        let place = |i: usize| w.all[i].as_ptr() as usize - lower.as_ptr() as usize;
+        let named = in_sentence(&w, 20_000).into_iter().filter(|n| n.first < n.end);
+        all.extend(named.map(|n| place(n.first)..place(n.end - 1) + w.all[n.end - 1].len()));
+    }
+    if all.len() > MOST { Vec::new() } else { all }
+}
+
 /// Where each sentence is, for "Fix this. May I ask why?" says nothing about a month.
 fn sentences(text: &str, lower: &str) -> Vec<std::ops::Range<usize>> {
     let mut all = Vec::new();

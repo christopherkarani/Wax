@@ -137,7 +137,7 @@ def main(folder):
     for system, node_system, cpu, target, built, wheels in kinds:
         with tempfile.TemporaryDirectory() as folder:
             texts = [Path(folder, "LICENSE"), Path(folder, "LICENSE-THIRD-PARTY.txt")]
-            shutil.copy(HERE.parent / "LICENSE", texts[0])
+            texts[0].write_text((HERE.parent / "LICENSE").read_text("utf-8"), "utf-8", newline="\n")
             licenses.main(target, texts[1])
             command = built / f"wax{exe}"
             archive(out, f"wax-{v}-{system}-{NODE_CPU[cpu]}", [command, built / f"wax-server{exe}", *texts])
