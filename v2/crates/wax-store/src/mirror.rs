@@ -7,7 +7,7 @@
 //! so nothing goes wrong if it stops in the middle.
 //!
 //! Nor does anything if the server does: it cannot read or change a file without that being noticed, and if it
-//! loses files, the devices put them there again.
+//! loses files, the devices put there again what was in them, also for a device that does not come back.
 //!
 //! A file is only deleted on the server if this device [meant to](Store::will_go) delete it, and once the files have
 //! arrived that have what was in it. So nothing is lost there if the folder is lost here, or if a file does not get
@@ -36,7 +36,8 @@ pub type Listing = BTreeMap<String, String>;
 pub enum Errand {
     /// Get the file from the server, and [take it in](Store::take_in).
     Get { name: String, mark: String },
-    /// It is gone from the server, so [drop](Store::drop_here) it here.
+    /// It is gone from the server, so [drop](Store::drop_here) it here. But not if a file did not come just before:
+    /// that one may have what was in this.
     Drop { name: String, mark: String },
     /// [Read](Store::file_to_send) the file, send it to the server, and say that it [is there](Store::is_there).
     /// `was` is the mark of the one that it takes the place of. If the server has another one by now, it should
@@ -192,7 +193,9 @@ fn note(t: &Transaction, name: &str, mark: &str) -> Result<()> {
 /// Notes that a server has to be told, if this was shared through one.
 pub(crate) fn leave(t: &Transaction, before: &Sharing, files: &[String]) -> Result<()> {
     let Some(address) = &before.server else { return Ok(()) };
-    let s = Server::new(address, &before.code)?;
+    remember(t, &Left { server: Server::new(address, &before.code)?, files: files.to_vec() })
+}
+fn remember(t: &Transaction, Left { server: s, files }: &Left) -> Result<()> {
     let files = serde_json::to_string(files).expect("it is plain text");
     t.execute(
         "INSERT OR REPLACE INTO server_left VALUES (?, ?, ?, ?, ?, ?)",
@@ -201,15 +204,20 @@ pub(crate) fn leave(t: &Transaction, before: &Sharing, files: &[String]) -> Resu
     Ok(())
 }
 
-/// Which of the files that are `sent` now have what was in one that is to be deleted. Those that have it may be gone
-/// themselves by now, and others have it instead. What the server had once is still there, because other devices keep
-/// to the same rules.
-fn needs(name: &str, known: &BTreeMap<String, Known>, sent: &BTreeSet<&String>) -> Vec<String> {
+/// Which of the files that are `sent` now have what was in one that is to be deleted, beside those that are `there`.
+/// Those that have it may be gone themselves by now, and others have it instead. `None` if nobody knows which: the
+/// server may have lost them, or another device wrote them again.
+fn needs(
+    name: &str,
+    known: &BTreeMap<String, Known>,
+    there: &Listing,
+    sent: &BTreeSet<&String>,
+) -> Option<Vec<String>> {
     let (mut all, mut seen) = (BTreeSet::new(), BTreeSet::new());
     let mut left = vec![name];
     while let Some(name) = left.pop() {
-        for next in known.get(name).and_then(|k| k.gone.as_ref()).into_iter().flatten() {
-            if !seen.insert(next) {
+        for next in known.get(name)?.gone.as_ref()? {
+            if !seen.insert(next) || there.contains_key(next) {
                 continue;
             }
             if sent.contains(next) {
@@ -219,7 +227,7 @@ fn needs(name: &str, known: &BTreeMap<String, Known>, sent: &BTreeSet<&String>) 
             }
         }
     }
-    all.into_iter().collect()
+    Some(all.into_iter().collect())
 }
 
 impl Store {
@@ -327,6 +335,25 @@ impl Store {
             )?;
             Ok(())
         })
+    }
+
+    /// This device is about to share through this server again, so nobody may tell it any more that it does not. That
+    /// could delete everything there. `None` if somebody is at it. Otherwise what it had yet to hear, if anything,
+    /// in case that this device does not get there.
+    pub fn comes_back(&self, server: &Server) -> Result<Option<Option<Left>>> {
+        let all = self.errands_lock()?;
+        if !all.0.try_take()? {
+            return Ok(None);
+        }
+        let left = self.servers_left()?.into_iter().find(|l| l.server.place == server.place);
+        if let Some(left) = &left {
+            self.has_heard(left)?;
+        }
+        Ok(Some(left))
+    }
+    /// It did not get there, so the server still has to hear it.
+    pub fn still_leaves(&self, left: &Left) -> Result<()> {
+        self.change(|t| remember(t, left))
     }
 
     pub(crate) fn errands_lock(&self) -> Result<Errands> {
@@ -468,8 +495,17 @@ impl Store {
         // What a device says of itself goes last, because it is about the files.
         let (devices, log): (Vec<_>, Vec<_>) = put.into_iter().partition(|(n, _)| n.starts_with("devices/"));
         let sent: BTreeSet<&String> = log.iter().map(|(n, _)| n).collect();
-        let mut delete: Vec<(Vec<String>, String, String)> =
-            delete.into_iter().map(|(name, mark)| (needs(&name, &known, &sent), name, mark)).collect();
+        let mut delete: Vec<(Vec<String>, String, String)> = delete
+            .into_iter()
+            .filter_map(|(name, mark)| match needs(&name, &known, there, &sent) {
+                Some(after) => Some((after, name, mark)),
+                // Whoever has read it again can say better whether it may go.
+                None => {
+                    get.push(Errand::Get { name, mark });
+                    None
+                }
+            })
+            .collect();
         let replaced: BTreeSet<String> = delete.iter().flat_map(|(after, ..)| after).cloned().collect();
         let mut send = Vec::new();
         // Each as soon as it can be, to make room for what comes after that.

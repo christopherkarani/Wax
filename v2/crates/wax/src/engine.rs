@@ -2,7 +2,7 @@
 
 use crate::{
     Reader, server,
-    sharing::{FIRST, OFTEN, QUIET, SOON},
+    sharing::{FIRST, OFTEN, QUIET, SILENT, SOON},
 };
 use std::{
     collections::HashSet,
@@ -67,6 +67,7 @@ struct State {
     closing: bool,
     /// Text that one thread reads in a second, in bytes, as far as known.
     speed: f64,
+    is_measured: bool,
     /// How many passages the model could not read.
     failed: usize,
     /// What went wrong the last time the background thread did something, if it did.
@@ -80,8 +81,11 @@ struct State {
     unfinished: bool,
     /// When something was last shared or saved.
     stirred: Instant,
-    /// The thread that shares now, and does not keep the background thread from reading what is new.
+    /// Whether a thread shares now. It does not keep the background thread from reading what is new.
+    is_sharing: bool,
     sharer: Option<JoinHandle<()>>,
+    /// When to tell servers again that this store is not shared through them any more, if some have not heard it.
+    goodbye: Instant,
 }
 
 impl Wax {
@@ -105,6 +109,7 @@ impl Wax {
             news: true,
             closing: false,
             speed: 10e3,
+            is_measured: false,
             failed: 0,
             trouble: None,
             sharing_trouble: None,
@@ -112,7 +117,9 @@ impl Wax {
             share: Instant::now() + FIRST,
             unfinished: false,
             stirred: Instant::now(),
+            is_sharing: false,
             sharer: None,
+            goodbye: Instant::now(),
         });
         let shared = Arc::new(Shared {
             place: store.place(),
@@ -362,7 +369,7 @@ impl Shared {
     /// Shares by itself, if it is time and the store is shared. That goes on beside this.
     fn share_some(self: &Arc<Self>) -> Result<()> {
         let mut s = self.state();
-        if self.stops() || s.share > Instant::now() || s.sharer.as_ref().is_some_and(|t| !t.is_finished()) {
+        if self.stops() || s.share > Instant::now() || s.is_sharing {
             return Ok(());
         }
         s.share = Instant::now() + SOON;
@@ -377,14 +384,19 @@ impl Shared {
             let shared = self.clone();
             let share = move || {
                 let done = catch_unwind(AssertUnwindSafe(|| crate::net::now(shared.share_and_note())));
+                let mut s = shared.state();
                 if done.is_err() {
-                    shared.state().sharing_trouble = Some(MISTAKE.into());
+                    s.sharing_trouble = Some(MISTAKE.into());
                 }
-                // The other thread may have to wait for less long now.
+                s.is_sharing = false;
+                drop(s);
+                // The other thread waits for this before it looks when to share again.
                 shared.changed.notify_all();
             };
-            let sharer = std::thread::Builder::new().name("wax sharing".into()).spawn(share)?;
-            self.state().sharer = Some(sharer);
+            let sharer = std::thread::Builder::new().name("wax sharing".into());
+            let mut s = self.state();
+            s.sharer = Some(sharer.spawn(share)?);
+            s.is_sharing = true;
         }
         Ok(())
     }
@@ -449,20 +461,38 @@ impl Shared {
             return Ok(true);
         }
         let Some(_errands) = store.begin_errands()? else { return Ok(false) };
+        let mut done = Ok(true);
         for left in store.servers_left()? {
-            let client = server::Client { server: left.server.clone(), go: &|| self.may_go_on(end) };
-            client.say_goodbye(&left.files).await?;
-            store.has_heard(&left)?;
+            // One that is gone does not keep the others from hearing it.
+            let most = Instant::now() + SILENT;
+            let end = end.map_or(most, |e| e.min(most));
+            let client = server::Client { server: left.server.clone(), go: &|| self.may_go_on(Some(end)) };
+            match client.say_goodbye(&left.files).await {
+                Ok(()) => store.has_heard(&left)?,
+                Err(Error::Paused) if self.stops() => return Err(Error::Paused),
+                Err(Error::Paused) => done = done.and(Ok(false)),
+                Err(e) => done = done.and(Err(e)),
+            }
         }
-        Ok(true)
+        done
     }
 
     /// Returns whether there was anything.
     async fn share_what_is_new(&self) -> Result<bool> {
-        let told = self.tell_servers(None).await;
-        if self.store()?.sharing()?.is_none() {
-            return told.map(|_| false);
+        let done = if self.store()?.sharing()?.is_some() { self.share_both_ways().await } else { Ok(false) };
+        // After that, because one that is out of reach takes a while. Nor does it have to be asked every time.
+        if self.state().goodbye <= Instant::now() {
+            let told = self.tell_servers(None).await;
+            if !matches!(told, Ok(true) | Err(Error::Paused)) {
+                self.state().goodbye = Instant::now() + QUIET;
+            }
+            if self.store()?.sharing()?.is_none() {
+                told?;
+            }
         }
+        done
+    }
+    async fn share_both_ways(&self) -> Result<bool> {
         let done = self.run_errands(None).await;
         // Even if that did not work: a server may be full until it hears what was forgotten.
         if self.store()?.has_news()? {
@@ -503,8 +533,11 @@ impl Shared {
                 let mut s = self.state();
                 while !s.closing && (!s.news || self.is_paused()) {
                     // Look now and then anyway, for what other programs left to do, or other devices.
-                    let paused = self.is_paused();
-                    let wait = if paused { OFTEN } else { s.share.saturating_duration_since(Instant::now()) };
+                    let wait = if self.is_paused() || s.is_sharing {
+                        OFTEN
+                    } else {
+                        s.share.saturating_duration_since(Instant::now())
+                    };
                     let (now, late) = self.changed.wait_timeout(s, wait).unwrap_or_else(|e| e.into_inner());
                     s = now;
                     if late.timed_out() && !self.is_paused() {
@@ -595,8 +628,7 @@ impl Shared {
         })?;
         let Some(mine) = mine else { return Ok(false) };
         let start = Instant::now();
-        // Nobody else can go on with something else meanwhile if there is only one thread.
-        let late = || ALONE && end.is_some_and(|e| Instant::now() > e);
+        let late = || end.is_some_and(|e| Instant::now() > e);
         let read = self.reader.read(&mine.todo, threads, || self.stops() || late());
         let passages = read.iter().flat_map(|r| &r.read.passages);
         let size: usize = passages.map(|p| (p.end - p.start) as usize).sum();
@@ -604,8 +636,11 @@ impl Shared {
             let mut s = self.state();
             s.failed += read.iter().map(|r| r.failed).sum::<usize>();
             if size > 1000 {
+                let threads = threads.min(read.iter().map(|r| r.read.passages.len()).sum());
                 let speed = size as f64 / start.elapsed().as_secs_f64().max(1e-6) / threads as f64;
-                s.speed += (speed - s.speed) / 4.0;
+                // A computer that is busy now is so at once, and somebody may be waiting.
+                s.speed = if speed < s.speed { speed } else { s.speed + (speed - s.speed) / 4.0 };
+                s.is_measured = true;
             }
         }
         let read: Vec<_> = read.into_iter().map(|r| r.read).collect();
@@ -684,7 +719,9 @@ impl Shared {
             let finished = self.state().finished;
             // A few at a time, to look at the clock in between, and nothing that takes too long.
             let able = self.possible(end.saturating_duration_since(Instant::now()));
-            let (few, longest_now) = ((able / 4).clamp(1, SHORT), able.min(longest).min(1 << 16));
+            // And very few before anybody knows how fast this is.
+            let most = if self.state().is_measured { SHORT } else { SHORT / 8 };
+            let (few, longest_now) = ((able / 4).clamp(1, most), able.min(longest).min(1 << 16));
             if able > 0
                 && self.read_some(range.clone(), few, true, self.threads, Some(end), |l| l <= longest_now)?
             {

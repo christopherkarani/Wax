@@ -265,6 +265,29 @@ fn nothing_stays_on_a_server_that_nobody_shares_through() {
 }
 
 /// Something that never fits does not keep what is forgotten on the server.
+/// One that is gone for good does not keep another from hearing it.
+#[test]
+fn a_dead_server_is_in_nobodys_way() {
+    let (alive, dir) = (Server::new(None, 100_000_000), tempfile::tempdir().unwrap());
+    // Which of them is asked first depends on the code.
+    std::thread::scope(|s| {
+        for i in 0..6 {
+            let (alive, dir) = (&alive, dir.path());
+            s.spawn(move || {
+                let wax = open(dir, &format!("{i}"));
+                let dead = Server::new(None, 100_000_000);
+                wax.share_on(&dead.address, "a").unwrap();
+                drop(dead);
+                assert!(!wax.stop_sharing().unwrap());
+                let code = wax.share_on(&alive.address, "a").unwrap().code.to_string();
+                sync(&wax);
+                // Each has files there until it says goodbye.
+                assert!(!wax.stop_sharing().unwrap() && !has(alive, &code));
+            });
+        }
+    });
+}
+
 #[test]
 fn a_full_server_still_forgets() {
     let server = Server::new(None, 200_000);

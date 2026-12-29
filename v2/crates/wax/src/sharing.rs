@@ -19,6 +19,8 @@ pub(crate) const SOON: Duration = Duration::from_secs(10);
 pub(crate) const OFTEN: Duration = Duration::from_secs(60);
 /// A server is asked only that often once nothing has happened for this long.
 pub(crate) const QUIET: Duration = Duration::from_secs(600);
+/// How long one server may take to hear that this store is not shared through it any more.
+pub(crate) const SILENT: Duration = Duration::from_secs(20);
 /// Not before a program has run for this long. Most of those that are done sooner have nothing to share,
 /// and somebody waits for them.
 pub(crate) const FIRST: Duration = Duration::from_secs(3);
@@ -144,15 +146,29 @@ impl Wax {
         let store = self.shared.store()?;
         // Not if only its name or address changes.
         if store.server()?.is_none_or(|s| s.place != client.server.place) {
-            let (file, what) = store.introduce(code, name)?;
-            let was = files.and_then(|f| f.get(&file));
-            match client.put(&file, was.map(String::as_str), false, what).await? {
-                Put::Done => {}
-                Put::Full(why) => return Err(why),
-                Put::Other => {
-                    let why = "another program has just begun to share this store through it";
-                    return Err(Error::Server(client.server.address.clone(), why.into()));
+            let trouble = |why: &str| Error::Server(client.server.address.clone(), why.into());
+            // Somebody may be telling it right now that this device does not share any more.
+            let left = loop {
+                match store.comes_back(&client.server)? {
+                    Some(left) => break left,
+                    None if !(client.go)() => return Err(trouble("too much is going on there")),
+                    None => std::thread::sleep(Duration::from_millis(50)),
                 }
+            };
+            let introduce = async || {
+                let (file, what) = store.introduce(code, name)?;
+                let was = files.and_then(|f| f.get(&file));
+                match client.put(&file, was.map(String::as_str), false, what).await? {
+                    Put::Done => Ok(()),
+                    Put::Full(why) => Err(why),
+                    Put::Other => {
+                        Err(trouble("another program has just begun to share this store through it"))
+                    }
+                }
+            };
+            if let Err(e) = introduce().await {
+                left.iter().try_for_each(|l| store.still_leaves(l))?;
+                return Err(e);
             }
         }
         let sharing = store.share_on(address, code.clone(), name)?;

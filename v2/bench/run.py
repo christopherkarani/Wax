@@ -190,6 +190,9 @@ class Claude:
                 )
                 reply = json.loads(done.stdout)
                 if not reply["is_error"]:
+                    # Another one would make the numbers mean something else.
+                    if not any(used.startswith(self.model) for used in reply.get("modelUsage", [self.model])):
+                        raise SystemExit(f"{', '.join(reply['modelUsage'])} answered instead of {self.model}")
                     break
                 trouble = reply.get("result")
             except (ValueError, KeyError, subprocess.TimeoutExpired) as e:

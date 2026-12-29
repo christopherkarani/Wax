@@ -55,7 +55,7 @@ const REPLACES: HeaderName = HeaderName::from_static("wax-replaces");
 const ROOM: HeaderName = HeaderName::from_static("wax-room");
 
 struct Server {
-    shelf: Shelf,
+    shelf: Arc<Shelf>,
     loads: Loads,
     key: Option<String>,
 }
@@ -97,13 +97,16 @@ pub async fn serve(
 
 pub fn router(settings: Settings) -> Result<Router, Box<dyn std::error::Error>> {
     // Anything else could not be in a request.
-    if settings.key.as_ref().is_some_and(|k| k.is_empty() || !k.bytes().all(|b| b.is_ascii_graphic())) {
-        return Err("the key may have only letters from a to z, digits and signs, and no spaces".into());
+    let is_wrong = |k: &String| k.is_empty() || !k.bytes().all(|b| b.is_ascii_graphic() && b != b'%');
+    if settings.key.as_ref().is_some_and(is_wrong) {
+        return Err(
+            "the key may have only letters from a to z, digits and signs other than %, and no spaces".into(),
+        );
     }
     let shelf = Shelf::open(&settings.database, settings.most_each, settings.most)?;
     let folder = settings.database.parent().filter(|f| !f.as_os_str().is_empty()).unwrap_or(".".as_ref());
     let loads = Loads::new(folder.into(), (settings.most / 8).max(2 * LARGEST));
-    let server = Arc::new(Server { shelf, loads, key: settings.key });
+    let server = Arc::new(Server { shelf: Arc::new(shelf), loads, key: settings.key });
     // Web pages may ask as well. They need the token like everybody else.
     let cors = cors::CorsLayer::new()
         .allow_origin(cors::Any)
@@ -220,18 +223,10 @@ async fn list(
 const BUSY: &str = "too much is going on at this server; it will do in a moment";
 
 async fn fetch(State(server): State<Arc<Server>>, asked: Asked) -> Result<Response, Response> {
-    let Asked { place, name, token } = asked.clone();
-    let size = ask(server.clone(), move |s| s.shelf.size(&place, &token, &name)).await?;
-    let taken = server.loads.take(size).await;
-    let taken = taken.ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, BUSY))?;
-    let get = move |s: &Server| {
-        let mut file = s.loads.file()?;
-        let size = s.shelf.get(&asked.place, &asked.token, &asked.name, &mut file)?;
-        Ok((file, size))
-    };
-    let (file, size) = ask(server, get).await?;
+    let shelf = server.shelf.clone();
+    let (file, size) = ask(server, move |s| s.shelf.find(&asked.place, &asked.token, &asked.name)).await?;
     let about = [(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")];
-    Ok((about, Body::new(Leaving::new(file, size, taken))).into_response())
+    Ok((about, Body::new(Leaving::new(shelf, file, size))).into_response())
 }
 
 async fn put(
@@ -273,12 +268,13 @@ async fn keep(
         ));
     }
     let received = server.loads.receive(std::mem::take(file), size).await;
-    let (mut file, _taken) = received.map_err(|lost| match lost {
+    let mut arrived = received.map_err(|lost| match lost {
         Lost::Late => refuse(StatusCode::REQUEST_TIMEOUT, "the file did not arrive"),
         Lost::Busy => refuse(StatusCode::SERVICE_UNAVAILABLE, BUSY),
         Lost::Broken(e) => broken(&e),
     })?;
-    ask(server, move |s| s.shelf.put(&place, &token, &new, &mut file)).await
+    // It keeps its room until it is done, also if whoever sent it has gone by then.
+    ask(server, move |s| s.shelf.put(&place, &token, &new, &mut arrived.file)).await
 }
 
 async fn delete(

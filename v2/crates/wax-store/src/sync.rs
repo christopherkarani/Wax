@@ -15,7 +15,8 @@
 //! - **A file is only deleted once all of its lines are in files with greater names.** Then the last file
 //!   that a line is in stays, even if two devices tidy up at the same moment.
 //! - Whoever finds the text of something forgotten in a file writes the file again without it.
-//! - Every copy puts its own lines there again if they are gone.
+//! - Every copy puts its own lines there again if they are gone. Those of others may still be on their way, but not
+//!   if the folder is the same as one on a [server](crate::mirror). Then whoever has them does it.
 //!
 //! A service may also keep only the names of files here, and bring what is in them once somebody reads
 //! them. That can take long, so it happens on the side, and nobody who holds a lock waits for it.
@@ -930,8 +931,15 @@ impl Sync<'_> {
     /// that are not on the list any more. Not those that may be in a file that is still on its way.
     fn publish(&mut self, devices: &BTreeMap<Id, About>) -> Result<()> {
         let own = self.store.own_origins()?;
-        let others: BTreeSet<Id> =
-            devices.values().flat_map(|d| &d.origins).filter(|o| !own.contains(o)).copied().collect();
+        // A server had them once, or they would not be here. If it lost them, the device they come from may be lost too.
+        let is_whole = self.store.server()?.is_some();
+        let others: BTreeSet<Id> = devices
+            .values()
+            .filter(|_| !is_whole)
+            .flat_map(|d| &d.origins)
+            .filter(|o| !own.contains(o))
+            .copied()
+            .collect();
         let mut all = Ranges::default();
         all.add(1..=self.store.last()?);
         let mut part = Vec::new();

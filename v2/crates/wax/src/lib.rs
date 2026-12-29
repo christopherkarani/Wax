@@ -25,6 +25,8 @@ pub mod reader;
 mod recall;
 mod secrets;
 mod server;
+#[cfg(test)]
+mod server_tests;
 mod sharing;
 mod wax_1;
 

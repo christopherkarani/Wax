@@ -52,8 +52,9 @@ docker run -d -p 127.0.0.1:8787:8787 -v wax:/data -e WAX_SERVER_KEY=something-lo
   database. A backup of yours may still have it, sealed.
 - If the last device stops sharing, everything of the store is deleted. If all devices of a store are lost, its files
   stay, because nobody can tell.
-- It takes little memory, also with large files. While they come and go they wait on the disk, beside the database, and
-  take up to an eighth of what all stores may take.
+- It takes little memory, also with large files. Those that arrive wait on the disk until they are whole, beside the
+  database, and take up to a quarter of what all stores may take, or 512 MB if that is more. Who sends or reads less
+  than 17 KB in a second has to try again.
 - It answers at most 1,000 connections at the same moment, and ends those on which nothing happens for two minutes. It
   does not count how often somebody asks. If everybody on the Internet can reach it, set a key, and let the server in
   front of it do that.

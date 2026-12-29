@@ -196,18 +196,17 @@ async fn run(client: &Client<'_>, store: &Store, errand: Errand, room: &mut Room
             true
         }
         Errand::Put { name, was, makes_room } => {
-            // It may be gone from here meanwhile. The next time sees to that.
-            if let Some((mark, file)) = store.file_to_send(&name)? {
-                let size = file.len() as u64;
-                if was.is_none() && size > if makes_room { room.replacing } else { room.any } {
-                    return Ok(Put::Full(client.trouble("there may not be more on this server")));
-                }
-                match client.put(&name, was.as_deref(), makes_room, file).await? {
-                    Put::Done => store.is_there(&name, &mark)?,
-                    other => return Ok(other),
-                }
-                room.take(size);
+            // It may be gone from here meanwhile, and another one has what was in it. The next time sees to that.
+            let Some((mark, file)) = store.file_to_send(&name)? else { return Ok(Put::Other) };
+            let size = file.len() as u64;
+            if was.is_none() && size > if makes_room { room.replacing } else { room.any } {
+                return Ok(Put::Full(client.trouble("there may not be more on this server")));
             }
+            match client.put(&name, was.as_deref(), makes_room, file).await? {
+                Put::Done => store.is_there(&name, &mark)?,
+                other => return Ok(other),
+            }
+            room.take(size);
             true
         }
         Errand::Delete { name, mark, .. } => {
@@ -265,12 +264,16 @@ async fn do_errands(store: &Store, client: &Client<'_>, seen: &Mutex<Option<Seen
         let errands = store.errands(now.as_ref().map(|s| &s.files))?;
         *seen() = now;
         let (mut is_done, mut is_freed, mut full) = (true, false, None);
-        // Files that did not get there.
+        // Files that did not get there, and whether some did not come.
         let mut missing: HashSet<String> = HashSet::new();
+        let mut is_missing = false;
         for errand in errands {
-            if matches!(&errand, Errand::Delete { after, .. } if after.iter().any(|n| missing.contains(n))) {
-                continue;
+            match &errand {
+                Errand::Delete { after, .. } if after.iter().any(|n| missing.contains(n)) => continue,
+                Errand::Drop { .. } if is_missing => continue,
+                _ => {}
             }
+            let is_get = matches!(errand, Errand::Get { .. });
             let put = if let Errand::Put { name, .. } = &errand { Some(name.clone()) } else { None };
             let is_delete = matches!(errand, Errand::Delete { .. });
             match run(client, store, errand, &mut room).await? {
@@ -280,6 +283,7 @@ async fn do_errands(store: &Store, client: &Client<'_>, seen: &Mutex<Option<Seen
                 }
                 other => {
                     is_done = false;
+                    is_missing |= is_get;
                     missing.extend(put);
                     if let Put::Full(e) = other {
                         full = Some(e);
