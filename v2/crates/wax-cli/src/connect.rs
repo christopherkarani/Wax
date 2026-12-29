@@ -415,10 +415,8 @@ impl Setup {
     fn hook(&self, since: i64) -> String {
         let hook = self.agent.hook();
         if cfg!(windows) {
-            // Every shell there takes a word as it is, or else in these.
-            let plain = |w: &String| !w.contains(|c: char| c.is_whitespace() || "&()'`,;$%^@=".contains(c));
-            let quote = |w: &String| if plain(w) { w.clone() } else { format!("\"{w}\"") };
-            return format!("{}{hook}{since}", self.wax.iter().map(quote).collect::<Vec<_>>().join(" "));
+            let words: Vec<String> = self.wax.iter().map(|w| quoted_on_windows(w)).collect();
+            return format!("{}{hook}{since}", words.join(" "));
         }
         let words: Vec<String> = self.wax.iter().map(|w| quoted(w)).collect();
         format!("{}{hook}{since} || true", words.join(" "))
@@ -784,6 +782,18 @@ pub fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
+/// The same for both PowerShell, in which Codex runs a hook, and cmd, in which older versions of it do. PowerShell runs no
+/// program whose name begins with a quote, so only the folders that need it have some: C:\Users\"Jane Doe"\wax.exe.
+fn quoted_on_windows(word: &str) -> String {
+    let plain = |w: &str| w.chars().all(|c| c.is_alphanumeric() || "/._-:+~".contains(c));
+    let quote = |w: &str| if plain(w) { w.to_owned() } else { format!("\"{w}\"") };
+    match word.split_once('\\') {
+        Some((first, _)) if plain(first) => word.split('\\').map(quote).collect::<Vec<_>>().join("\\"),
+        _ if word.is_empty() => "\"\"".into(),
+        _ => quote(word),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,6 +946,42 @@ mod tests {
             if cfg!(not(windows)) {
                 assert_eq!(words(&json!({"command": quoted(w)})).unwrap(), [w]);
             }
+        }
+    }
+
+    #[test]
+    fn words_for_windows() {
+        let is = |w: &str, quoted: &str| assert_eq!(quoted_on_windows(w), quoted);
+        is(r"C:\Users\jane\wax.exe", r"C:\Users\jane\wax.exe");
+        is(r"C:\Program Files (x86)\wax.exe", r#"C:\"Program Files (x86)"\wax.exe"#);
+        is(r"C:\Jane Doe\", r#"C:\"Jane Doe"\"#);
+        is("--store", "--store");
+        is("a b", r#""a b""#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_shells_of_windows_run_it() {
+        // A folder such as this one, and a program that is on every computer and says what it is asked.
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Jane Doe's (new) & old, a=b;c");
+        fs::create_dir(&folder).unwrap();
+        let program = folder.join("find it.exe");
+        fs::copy(Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/findstr.exe"), &program)
+            .unwrap();
+        let file = folder.join("some text.txt");
+        fs::write(&file, "the boat is red\r\nthe key is blue\r\n").unwrap();
+        let words = [word(&program).unwrap(), "/c:key".into(), word(&file).unwrap()];
+        let command = words.each_ref().map(|w| quoted_on_windows(w)).join(" ");
+        assert_eq!(super::words(&json!({"command": command})).unwrap(), words);
+        let mut cmd = Command::new("cmd.exe");
+        std::os::windows::process::CommandExt::raw_arg(cmd.arg("/C"), &command);
+        let mut powershell = Command::new("powershell.exe");
+        powershell.args(["-NoProfile", "-Command", &command]);
+        for mut shell in [cmd, powershell] {
+            let out = shell.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            assert_eq!(said, "the key is blue", "{command}: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
 
