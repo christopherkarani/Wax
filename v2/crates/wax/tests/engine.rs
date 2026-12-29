@@ -54,6 +54,32 @@ fn finds_what_was_said_by_meaning_and_right_away() {
 }
 
 #[test]
+fn the_words_that_only_ask_do_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let all = [
+        "The dentist said I grind my teeth at night and should wear a guard.",
+        "We decided against a dog because nobody is home during the day.",
+        "Remember to tell Leo what we talked about on Monday.",
+        "The car needs new brake pads before the winter.",
+        "The mortgage rate is fixed until 2031.",
+    ];
+    wax.remember_all(&all.map(said)).unwrap();
+    for (question, want) in [
+        ("what did I say about the car?", 3),
+        ("What did we decide about the mortgage?", 4),
+        ("do you remember what I told you about the car", 3),
+        ("What did I say today about the mortgage?", 4),
+    ] {
+        let a = wax.recall(&Ask { patience: LONG, ..Ask::new(question) }).unwrap();
+        assert_eq!(texts(&a)[0], all[want], "{question}");
+    }
+    // One that has nothing else in it is taken as it is.
+    let a = wax.recall(&Ask { patience: LONG, ..Ask::new("what did I say?") }).unwrap();
+    assert!(!a.hits.is_empty());
+}
+
+#[test]
 fn looks_only_where_it_is_told_to() {
     let dir = tempfile::tempdir().unwrap();
     let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();

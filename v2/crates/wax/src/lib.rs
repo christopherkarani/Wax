@@ -31,6 +31,7 @@ mod server;
 #[cfg(test)]
 mod server_tests;
 mod sharing;
+mod subject;
 mod teams;
 mod wax_1;
 mod when;

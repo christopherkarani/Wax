@@ -1,5 +1,6 @@
 //! Text in, codes out: the only place where the model meets the index.
 
+use crate::subject::subject;
 use std::{
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -165,12 +166,17 @@ impl Reader {
         self.model.read(Role::Question, &pieces, &mut m);
         // The model needs to see where a sentence ends, but nobody looks for that. For a question mark
         // this matters, because people hardly ever write one and so it would count for a lot.
-        let is_end = |p: &Piece| matches!(&text[p.start as usize..p.end as usize], "?" | "!" | "." | ",");
+        // Nor for the words that only ask.
+        let about = subject(text);
+        let asks = |p: &Piece| {
+            (p.start as usize) < about
+                || matches!(&text[p.start as usize..p.end as usize], "?" | "!" | "." | ",")
+        };
         let mut words = m.words;
-        if !pieces.iter().all(is_end) {
-            let kept = words.chunks_exact(DIM).zip(&pieces).filter(|(_, p)| !is_end(p));
+        if !pieces.iter().all(asks) {
+            let kept = words.chunks_exact(DIM).zip(&pieces).filter(|(_, p)| !asks(p));
             words = kept.flat_map(|(w, _)| w.iter().copied()).collect();
-            pieces.retain(|p| !is_end(p));
+            pieces.retain(|p| !asks(p));
         }
         let ids = pieces.iter().map(|p| p.id).collect();
         (pieces, Question { pieces: ids, words, whole: m.whole })
