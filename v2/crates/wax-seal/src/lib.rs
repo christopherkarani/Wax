@@ -109,6 +109,12 @@ impl fmt::Debug for Code {
     }
 }
 
+/// What something comes to if it is put through SHA-256 together with an id. Nobody can choose either so that a certain
+/// result comes out.
+pub fn digest(what: &str, id: &[u8; 16]) -> [u8; 32] {
+    Sha256::new().chain_update("wax id").chain_update(id).chain_update(what).finalize().into()
+}
+
 /// Seals and opens the files of one folder.
 pub struct Seal {
     cipher: XChaCha20Poly1305,

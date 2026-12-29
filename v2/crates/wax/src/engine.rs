@@ -50,6 +50,8 @@ pub(crate) struct Shared {
     pub patience: Option<Duration>,
     /// Nobody may begin to use it. Those of the teams have the same one.
     paused: Arc<AtomicBool>,
+    /// The user's own store, which is this one unless it is that of a team.
+    pub above: Weak<Shared>,
     /// The team whose store this is, unless it is the user's own, which knows those of all teams.
     pub team: Option<Membership>,
     pub teams: Mutex<Vec<Arc<Wax>>>,
@@ -106,7 +108,7 @@ impl Wax {
     pub fn open(folder: &Path, reader: Arc<Reader>) -> Result<Self> {
         teams::is_own(folder)?;
         teams::clear(folder);
-        Self::with(Store::open(folder, reader.codes())?, reader, None, Arc::default(), None)
+        Self::with(Store::open(folder, reader.codes())?, reader, None, Arc::default(), None, None)
     }
 
     /// The same, for someone who would rather go without than wait long: whatever is done with the
@@ -114,7 +116,7 @@ impl Wax {
     pub fn open_for(folder: &Path, reader: Arc<Reader>, patience: Duration) -> Result<Self> {
         teams::is_own(folder)?;
         let store = Store::open_for(folder, reader.codes(), patience)?;
-        Self::with(store, reader, Some(patience), Arc::default(), None)
+        Self::with(store, reader, Some(patience), Arc::default(), None, None)
     }
 
     /// Opens the store of a team, or makes one.
@@ -124,7 +126,8 @@ impl Wax {
             Some(patience) => Store::open_for(folder, codes, patience)?,
             None => Store::open(folder, codes)?,
         };
-        Self::with(store, own.reader.clone(), own.patience, own.paused.clone(), Some(team))
+        let above = Some(own.above.clone());
+        Self::with(store, own.reader.clone(), own.patience, own.paused.clone(), Some(team), above)
     }
 
     fn with(
@@ -133,6 +136,7 @@ impl Wax {
         patience: Option<Duration>,
         paused: Arc<AtomicBool>,
         team: Option<Membership>,
+        above: Option<Weak<Shared>>,
     ) -> Result<Self> {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let state = Mutex::new(State {
@@ -155,12 +159,13 @@ impl Wax {
             sharer: None,
             goodbye: Instant::now(),
         });
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|this| Shared {
             place: store.place(),
             folder: store.folder().into(),
             patience,
             store: Mutex::new(Some(Arc::new(store))),
             paused,
+            above: above.unwrap_or_else(|| this.clone()),
             team,
             teams: Mutex::default(),
             entering: Mutex::default(),
@@ -186,6 +191,12 @@ impl Wax {
     }
     /// Saves many at once, all or none. Much quicker than one by one.
     pub fn remember_all(&self, all: &[New]) -> Result<Saved> {
+        if all.iter().any(|n| n.key.as_deref().is_some_and(teams::is_ours)) {
+            return Err(Error::Invalid("only Wax itself makes keys that begin with shared: or team:"));
+        }
+        self.save(all)
+    }
+    pub(crate) fn save(&self, all: &[New]) -> Result<Saved> {
         let s = &self.shared;
         let saved = if s.team.is_some() {
             let noted = |n: &New| Ok(New { meta: s.notes(n.meta.as_deref())?, ..n.clone() });

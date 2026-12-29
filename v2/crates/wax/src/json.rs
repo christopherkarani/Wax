@@ -229,11 +229,15 @@ enum Request {
         folder: Option<std::path::PathBuf>,
         server: Option<String>,
     },
-    /// Replies with the `team`. Only a team that shares through a folder needs one here.
+    /// Replies with the `team`. Only a team that shares through a folder needs one here. If this is an invitation to a
+    /// team that the user is in already, but in another place, this is an error of the kind `moves`, unless the user is
+    /// to go there `anyway`: somebody who was kept out of the team can make such an invitation too.
     JoinTeam {
         invitation: String,
         me: String,
         folder: Option<std::path::PathBuf>,
+        #[serde(default)]
+        anyway: bool,
     },
     /// Erases what the team has on this device. Replies whether a server was `told`. If something that the user did in
     /// it has not reached the others, this is an error of the kind `unsent`, unless it is to be left `anyway`.
@@ -564,8 +568,8 @@ impl Wax {
                 let t = self.new_team(&name, &me, &through(folder, server)?).await?;
                 json!({"team": team(&t), "invitation": self.team(t.number)?.invitation()?})
             }
-            Request::JoinTeam { invitation, me, folder } => {
-                json!({"team": team(&self.enter_team(&invitation, &me, folder.as_deref()).await?)})
+            Request::JoinTeam { invitation, me, folder, anyway } => {
+                json!({"team": team(&self.enter_team(&invitation, &me, folder.as_deref(), anyway).await?)})
             }
             Request::LeaveTeam { team, anyway } => json!({"told": self.quit_team(team, anyway).await?}),
             Request::Invitation {} => json!({"invitation": self.invitation()?}),
@@ -735,6 +739,7 @@ pub fn failure(e: &Error) -> Value {
         Error::Server(..) => "server",
         Error::NotFound(_) => "not_found",
         Error::Unsent(_) => "unsent",
+        Error::Moves(_) => "moves",
         Error::Invalid(_) => "invalid",
     };
     error(kind, &e.to_string())

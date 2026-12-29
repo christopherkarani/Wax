@@ -162,9 +162,9 @@ export class Calls extends Memories {
     return this.#team((await this[CALL]("begin_team", { name, me, ...this.#through(where) })).team);
   }
 
-  async joinTeam(invitation, me, folder) {
+  async joinTeam(invitation, me, folder, { anyway = false } = {}) {
     const at = folder === undefined || folder === null ? undefined : this.#folder(folder);
-    return this.#team((await this[CALL]("join_team", { invitation, me, folder: at })).team);
+    return this.#team((await this[CALL]("join_team", { invitation, me, folder: at, anyway })).team);
   }
 
   async leaveTeam(team, { anyway = false } = {}) {

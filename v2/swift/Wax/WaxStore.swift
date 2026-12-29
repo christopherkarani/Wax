@@ -271,9 +271,15 @@ public final class WaxStore: Sendable {
     }
 
     /// Only a team that shares through a folder needs one here: where that folder is on this device.
-    public func joinTeam(_ invitation: String, as me: String, folder: URL? = nil) async throws -> Team {
+    ///
+    /// If the user is in this team already and the invitation takes it to another place, this fails with an error of
+    /// the kind ``WaxError/Kind/moves``, unless the user wants that `anyway`: somebody who was kept out of the team can
+    /// make such an invitation too.
+    public func joinTeam(
+        _ invitation: String, as me: String, folder: URL? = nil, anyway: Bool = false
+    ) async throws -> Team {
         let folder = folder?.path(percentEncoded: false)
-        let reply: InATeam = try await call(JoinTeam(invitation: invitation, me: me, folder: folder))
+        let reply: InATeam = try await call(JoinTeam(invitation: invitation, me: me, folder: folder, anyway: anyway))
         return Team(reply.team, in: self)
     }
 

@@ -184,6 +184,7 @@ struct JoinTeam: Encodable {
     let invitation: String
     let me: String
     let folder: String?
+    let anyway: Bool
 }
 
 struct LeaveTeam: Encodable {

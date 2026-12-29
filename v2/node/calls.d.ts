@@ -323,8 +323,14 @@ export class Calls extends Memories {
    * team.
    */
   beginTeam(name: string, me: string, where: string): Promise<Team>;
-  /** Only a team that shares through a folder needs one here: where that folder is on this computer. */
-  joinTeam(invitation: string, me: string, folder?: string | null): Promise<Team>;
+  /**
+   * Only a team that shares through a folder needs one here: where that folder is on this computer.
+   *
+   * If the user is in this team already and the invitation takes it to another place, this fails with an error of the
+   * kind "moves", unless the user wants that `anyway`: somebody who was kept out of the team can make such an
+   * invitation too.
+   */
+  joinTeam(invitation: string, me: string, folder?: string | null, options?: { anyway?: boolean }): Promise<Team>;
   /**
    * Erases what the team has on this device. The others keep it. If something that the user did in it has not reached
    * them, this fails with an error of the kind "unsent", and the user stays in it, unless it is to be left `anyway`.

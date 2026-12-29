@@ -136,14 +136,37 @@ final class Model {
         }
     }
 
-    /// Leaves a team. Says why not if the others do not have everything yet that the user did there.
+    /// Joins a team. Says why not if that would take one that the user is in already to another place.
+    func join(_ invitation: String, as me: String, folder: URL?, anyway: Bool) async -> (joined: Bool, moves: String?) {
+        do {
+            let team = try await wax?.joinTeam(invitation, as: me, folder: folder, anyway: anyway)
+            await look()
+            changes += 1
+            let devices = (try? await team?.sharing())?.devices ?? []
+            if let team, devices.contains(where: { !$0.isHere && $0.name == team.me }) {
+                problem = """
+                    You are in \(team.name) now. Somebody else in it is called \(team.me) too, unless that is another \
+                    device of yours. Then Wax cannot tell what they say from what you say, so it is better to leave and \
+                    to join again under another name.
+                    """
+            }
+            return (true, nil)
+        } catch let error as WaxError where error.kind == .moves {
+            return (false, error.localizedDescription)
+        } catch {
+            problem = error.localizedDescription
+            return (false, nil)
+        }
+    }
+
+    /// Leaves a team. Says why not if the others do not have everything yet that the user did there, or if its store
+    /// is damaged.
     func leave(_ team: Team, anyway: Bool) async -> String? {
         do {
             try await wax?.leave(team, anyway: anyway)
             await look()
-        } catch let error as WaxError where error.kind == .unsent {
-            return error.localizedDescription
         } catch {
+            if !anyway { return error.localizedDescription }
             problem = error.localizedDescription
         }
         return nil

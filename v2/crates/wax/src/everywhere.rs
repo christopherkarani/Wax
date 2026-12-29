@@ -2,11 +2,7 @@
 //! it were in one store. If something is wrong with that of a team, the answer does without it and says that it is not
 //! complete.
 
-use crate::{
-    Ask,
-    engine::Shared,
-    teams::{accepted, copied},
-};
+use crate::{Ask, engine::Shared, teams::copied};
 use std::{
     collections::HashSet,
     ops::Range,
@@ -274,8 +270,16 @@ impl Everywhere {
     fn is_copy(&self, e: &Entry, ask: &Ask) -> Result<bool> {
         let own = self.all.first().filter(|o| o.shared.team.is_none());
         let (Some(own), Some((one, _))) = (own, self.with(e.seq)) else { return Ok(false) };
-        let mut made = own.store.with_key(&accepted(one.shared.masked(e.id)))?;
-        made.extend(copied(e).map(|of| own.store.entry(of)).transpose()?.flatten());
+        let Some(team) = &one.shared.team else { return Ok(false) };
+        // An earlier version may be the one that was copied, and either may have been brought up to date since.
+        let versions = self.worked(one, one.store.history(one.shared.masked(e.id)))?;
+        let mut made = Vec::new();
+        for v in &versions {
+            made.extend(own.store.with_key(&team.accepted(v.id))?);
+            if let Some(of) = copied(v) {
+                made.extend(own.store.history(of)?);
+            }
+        }
         // Not if the question does not look where that one is.
         let is_found = |o: &Entry| {
             o.current

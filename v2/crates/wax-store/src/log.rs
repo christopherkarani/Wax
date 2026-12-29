@@ -211,6 +211,15 @@ impl Id {
     pub(crate) fn time(&self) -> i64 {
         self.0[..6].iter().fold(0, |t, &b| t << 8 | b as i64)
     }
+    /// Another id for something that has to do with this one, always the same. It is of the same time and kind, but
+    /// whoever may choose this one, and `what`, still cannot have a certain id come out.
+    pub fn mixed_with(&self, what: &str) -> Self {
+        let (mut id, new) = (*self, wax_seal::digest(what, &self.0));
+        (id.0[6], id.0[8]) = (id.0[6] & 0xF0 | new[6] & 0x0F, id.0[8] & 0xC0 | new[8] & 0x3F);
+        id.0[7] = new[7];
+        id.0[9..].copy_from_slice(&new[9..16]);
+        id
+    }
     /// Whether it is from before the year 6000 or so. Then there is room for later ones.
     pub(crate) fn is_sound(&self) -> bool {
         self.0[0] < 0x80

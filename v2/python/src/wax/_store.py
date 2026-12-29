@@ -320,10 +320,17 @@ class Wax(_Memories):
         the :meth:`Team.invitation`."""
         return Team(self, self._call("begin_team", name=name, me=me, **_through(where))["team"])
 
-    def join_team(self, invitation: str, me: str, folder: str | os.PathLike[str] | None = None) -> Team:
-        """Only a team that shares through a folder needs one here: where that folder is on this computer."""
+    def join_team(
+        self, invitation: str, me: str, folder: str | os.PathLike[str] | None = None, anyway: bool = False
+    ) -> Team:
+        """Only a team that shares through a folder needs one here: where that folder is on this computer.
+
+        If the user is in this team already and the invitation takes it to another place, this fails with an error of
+        the kind "moves", unless the user wants that `anyway`: somebody who was kept out of the team can make such an
+        invitation too."""
         folder = None if folder is None else _path(folder)
-        return Team(self, self._call("join_team", invitation=invitation, me=me, folder=folder)["team"])
+        joined = self._call("join_team", invitation=invitation, me=me, folder=folder, anyway=anyway)
+        return Team(self, joined["team"])
 
     def leave_team(self, team: Team, anyway: bool = False) -> bool:
         """Erases what the team has on this computer. The others keep it. If something that the user did in it has

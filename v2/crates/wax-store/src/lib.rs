@@ -70,6 +70,8 @@ pub enum Error {
     Server(String, String),
     /// So many things that the user saved, corrected or forgot have not reached the others who share this yet.
     Unsent(u64),
+    /// This invitation is to the team with this name, which the user is in already, but in another place.
+    Moves(String),
     /// What was asked for makes no sense, and why.
     Invalid(&'static str),
 }
@@ -90,6 +92,11 @@ impl fmt::Display for Error {
             Self::Server(address, why) => write!(f, "the server {address} cannot be used: {why}"),
             Self::Unsent(1) => write!(f, "one change of yours has not reached the others yet"),
             Self::Unsent(n) => write!(f, "{n} changes of yours have not reached the others yet"),
+            Self::Moves(team) => write!(
+                f,
+                "this invitation takes the team {team}, which you are in already, to another place. Somebody who was \
+                 kept out of it can make one like that too, and would get all that is in it, so ask the others first"
+            ),
             Self::Invalid(why) => write!(f, "{why}"),
         }
     }

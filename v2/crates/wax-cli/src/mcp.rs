@@ -342,7 +342,7 @@ impl Server {
                     ..New::default()
                 };
                 let name = name::of(wax, store.remember(new)?)?;
-                Ok(format!("Saved as {name}. Everybody in {} will get it.", line(&team.name, 40)))
+                Ok(format!("Saved as {name}. Everybody in {} will get it.", wax::quoted(&team.name)))
             }
             Tool::Correct(c) => {
                 let old = name::current(wax, &c.memory)?;
@@ -379,7 +379,7 @@ impl Server {
                 }
                 let copies = wax.shared_with(old.id)?;
                 let versions = all.iter().filter(|e| e.text.is_some()).count();
-                wax.forget(&[old.id])?;
+                let done = wax.forget(&[old.id])?;
                 let older = match versions {
                     0 | 1 => String::new(),
                     n => format!(" and what it said before ({} older)", n - 1),
@@ -388,7 +388,7 @@ impl Server {
                 let others =
                     if shared { " The user's other devices erase it when they next share." } else { "" };
                 let teams: Vec<_> =
-                    copies.iter().filter_map(|c| Some(line(c.team.as_deref()?, 40))).collect();
+                    copies.iter().filter_map(|c| Some(wax::quoted(c.team.as_deref()?))).collect();
                 let teams = match teams.is_empty() {
                     true => String::new(),
                     false => format!(
@@ -396,7 +396,14 @@ impl Server {
                         teams.join(" and ")
                     ),
                 };
-                Ok(format!("Erased {}{older}.{others}{teams}", name::Name(old.seq)))
+                let rest = match (done.complete, wax.trouble()) {
+                    (true, _) => String::new(),
+                    (false, why) => format!(
+                        " Not every copy is gone yet: {}. Wax erases the rest later. Tell the user.",
+                        why.unwrap_or("another program still uses an old index file".into())
+                    ),
+                };
+                Ok(format!("Erased {}{older}.{others}{teams}{rest}", name::Name(old.seq)))
             }
         }
     }
@@ -473,7 +480,7 @@ fn not_a_teams(e: &Entry) -> Result<(), String> {
         Some(team) => Err(format!(
             "Nothing was changed. {} belongs to the team {}, so only the user can change it, in the Wax app or in a terminal.",
             name::Name(e.seq),
-            line(team, 40)
+            wax::quoted(team)
         )),
     }
 }

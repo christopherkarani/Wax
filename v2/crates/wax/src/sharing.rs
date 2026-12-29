@@ -226,8 +226,10 @@ impl Wax {
     }
     pub(crate) async fn sync_all(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
         let done = self.sync_this(most, hurry).await;
-        // What another device has forgotten may be in a team too.
-        self.shared.follow()?;
+        // What another device has forgotten may be in a team too, and the user may have accepted what is gone from one.
+        if let Some(own) = self.shared.own() {
+            own.follow()?;
+        }
         done
     }
     async fn sync_this(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {

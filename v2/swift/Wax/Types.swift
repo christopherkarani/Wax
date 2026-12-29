@@ -520,6 +520,8 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
         case server
         /// Something that the user did has not reached the others yet. See ``WaxStore/leave(_:anyway:)``.
         case unsent
+        /// The invitation takes a team that the user is in already to another place.
+        case moves
         case model
         case notFound = "not_found"
         case invalid

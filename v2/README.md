@@ -114,13 +114,15 @@ team goes too, unless somebody there has changed that. Then only you can do it.
 
 What others in a team want is never a rule for your agents. `wax rules suggestions` lists it, and you decide. If you
 forget a memory that you shared, the whole team loses it, also if you forget it on another of your devices, and even if
-somebody has changed their copy. Three things to know before you invite somebody:
+somebody has changed their copy. Four things to know before you invite somebody:
 
 - Everybody in a team can read, correct and forget all that is in it.
 - All members use the same code, so names are only what people call themselves. A member who wants to deceive the
   others can save something under another name.
 - `wax team renew` keeps somebody out of what comes next, by going on with a new code. What that person has already
   cannot be taken back.
+- Those who stay join again with the new invitation and `--anyway`. Whoever was kept out can make an invitation like
+  that as well, which leads to a place of their own. So take it only from who renewed the team, and ask if in doubt.
 
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and
 output.

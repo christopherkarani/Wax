@@ -176,10 +176,19 @@ class Wax private constructor(val folder: File, private val store: Store) : Memo
     fun beginTeam(name: String, me: String, folder: File): Team =
         team(call("begin_team", "name" to name, "me" to me, "folder" to folder.absolutePath).map("team"))
 
-    /** Only a team that shares through a [folder] needs one here: where that is on this device. */
+    /**
+     * Only a team that shares through a [folder] needs one here: where that is on this device.
+     *
+     * If the user is in this team already and the invitation takes it to another place, this fails with an error of
+     * the kind "moves", unless the user wants that [anyway]: somebody who was kept out of the team can make such an
+     * invitation too.
+     */
     @JvmOverloads
-    fun joinTeam(invitation: String, me: String, folder: File? = null): Team =
-        team(call("join_team", "invitation" to invitation, "me" to me, "folder" to folder?.absolutePath).map("team"))
+    fun joinTeam(invitation: String, me: String, folder: File? = null, anyway: Boolean = false): Team {
+        val at = folder?.absolutePath
+        val joined = call("join_team", "invitation" to invitation, "me" to me, "folder" to at, "anyway" to anyway)
+        return team(joined.map("team"))
+    }
 
     /**
      * Erases what the team has on this device. The others keep it. If something that the user did in it has not reached

@@ -12,14 +12,17 @@
 //! - The user's copy of a suggestion that became a rule goes when the team forgets it, unless the user changed it.
 //! - Nobody in a team can have the user change something in the user's own store. Everybody in it may give a memory
 //!   any id, and learns that of whatever the user shared. So a memory of a team goes by [another id](Shared::masked)
-//!   outside of its store, which only this device knows.
+//!   outside of its store, which only this device knows, and what the user decides about it is kept under a third
+//!   one, which nobody can choose.
+//! - Whoever was kept out of a team still has its id and an old code. So nothing but the user's word takes a team to
+//!   another place.
 //! - Whatever is wrong with the store of a team, the user's own memories can be used.
 //!
 //! `teams/1.json` says which team it is and `teams/1` is its store. The number is never used again.
 
 use crate::{
     Entry, Error, Forgotten, Id, New, Result, Rule, Saved, Shelves, Wax, Who,
-    brief::shown,
+    brief::{self, shown},
     engine::Shared,
     everywhere::{EACH, is_same_project},
 };
@@ -46,7 +49,7 @@ const GOODBYE: Duration = Duration::from_secs(20);
 /// How an invitation begins, so that people can tell what it is.
 const INVITATION: &str = "wax-team-";
 /// How the key of something begins that the user shared with a team, and of a rule that came from one. Then follows
-/// the id of what it was made from.
+/// the id of what it was made from, in the second case after the id of the team. Only Wax itself makes such keys.
 const COPY: &str = "shared:";
 const ACCEPTED: &str = "team:";
 
@@ -65,6 +68,18 @@ pub(crate) struct Membership {
 impl Membership {
     fn team(self) -> Team {
         Team { number: self.number, name: self.name, me: self.me }
+    }
+    /// Whether something was saved by the user, according to what it says about that.
+    pub fn is_me(&self, by: Option<&str>) -> bool {
+        by == Some(&*shown(&self.me, LONGEST_NAME))
+    }
+    /// The key of the rule that was made from something in the team, given the id that it has there.
+    pub fn accepted(&self, id: Id) -> String {
+        format!("{ACCEPTED}{}:{id}", self.id)
+    }
+    /// Under which id the user's word about something in the team is kept.
+    fn decided(&self, id: Id) -> Id {
+        id.mixed_with(&self.id)
     }
 }
 
@@ -105,6 +120,9 @@ impl About {
             // It could be taken for the number of a team.
             return Err(Error::Invalid("the name of a team needs a letter"));
         }
+        if id.parse::<Id>().is_err() {
+            return Err(NOT_WHOLE);
+        }
         Ok(Self { id, name: team, me: name(me)?, mask: random().to_string(), left: false })
     }
     fn is_of(t: Membership, left: bool) -> Self {
@@ -135,8 +153,7 @@ impl Invitation {
     fn read(text: &str) -> Result<Self> {
         let bare: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let json = bare.strip_prefix(INVITATION).and_then(|b| URL_SAFE_NO_PAD.decode(b).ok());
-        json.and_then(|j| serde_json::from_slice(&j).ok())
-            .ok_or(Error::Invalid("this is not a whole invitation to a team; it begins with wax-team-"))
+        json.and_then(|j| serde_json::from_slice(&j).ok()).ok_or(NOT_WHOLE)
     }
 }
 impl std::fmt::Display for Invitation {
@@ -153,16 +170,20 @@ pub(crate) fn copied(e: &Entry) -> Option<Id> {
 fn id_in(key: &str, begins: &str) -> Option<Id> {
     key.strip_prefix(begins)?.split(':').next()?.parse().ok()
 }
-/// The key of the rule that was made from something in a team.
-pub(crate) fn accepted(id: Id) -> String {
-    format!("{ACCEPTED}{id}")
+/// Whether only Wax itself may give something this key. Otherwise an agent could have its words taken for a rule.
+pub(crate) fn is_ours(key: &str) -> bool {
+    key.starts_with(COPY) || key.starts_with(ACCEPTED)
 }
 
 fn name(given: &str) -> Result<String> {
     let name = given.split_whitespace().collect::<Vec<_>>().join(" ");
     match name.chars().count() {
         0 => Err(Error::Invalid("a team and everybody in it needs a name")),
-        1..=LONGEST_NAME if !name.chars().any(crate::unseen) => Ok(name),
+        // The way that everybody will see it.
+        1..=LONGEST_NAME if !name.chars().any(crate::unseen) => match shown(&name, LONGEST_NAME) {
+            name if name.is_empty() => Err(Error::Invalid("nobody can see this name")),
+            name => Ok(name),
+        },
         1..=LONGEST_NAME => Err(Error::Invalid("there are characters in this name that nobody can see")),
         _ => Err(Error::Invalid("a name can have at most 40 characters")),
     }
@@ -243,9 +264,14 @@ impl Shared {
         }
         let mut known = self.teams.lock().unwrap_or_else(|e| e.into_inner());
         // Not before, as somebody may just have added one.
-        let there = self.memberships();
+        let (there, damaged) = look(&self.teams_folder());
         known.retain(|t| t.shared.team.as_ref().is_some_and(|t| there.contains(t)));
-        let mut trouble = None;
+        let mut trouble = damaged.map(|file| {
+            format!(
+                "the memories of a team cannot be used: {} is damaged, which says which team it is",
+                file.display()
+            )
+        });
         for t in there {
             if self.is_paused() || known.iter().any(|k| k.shared.team.as_ref() == Some(&t)) {
                 continue;
@@ -259,6 +285,27 @@ impl Shared {
         self.note_trouble(trouble);
         known.sort_by_key(|t| t.shared.first());
         known.clone()
+    }
+
+    /// The same for one of them, which [`teams`](Self::teams) could not open or did not know yet.
+    fn open_known(&self, t: Membership) -> Result<Arc<Wax>> {
+        let mut known = self.teams.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_paused() {
+            // Whoever pauses it waits for this lock after saying so.
+            return Err(Error::Paused);
+        }
+        if let Some(team) = known.iter().find(|k| k.shared.team.as_ref() == Some(&t)) {
+            return Ok(team.clone());
+        }
+        let team = self.open_team(t)?;
+        known.push(team.clone());
+        known.sort_by_key(|t| t.shared.first());
+        Ok(team)
+    }
+
+    /// The user's own store, also if this is that of a team.
+    pub fn own(&self) -> Option<Arc<Self>> {
+        self.above.upgrade()
     }
 
     fn open_team(&self, t: Membership) -> Result<Arc<Wax>> {
@@ -324,8 +371,9 @@ impl Shared {
                 return Ok(());
             }
             let mut gone = Vec::new();
-            for (rule, key) in own.keys(ACCEPTED)? {
-                let of = id_in(&key, ACCEPTED);
+            let begins = format!("{ACCEPTED}{}:", team.id);
+            for (rule, key) in own.keys(&begins)? {
+                let of = id_in(&key, &begins);
                 if let Some(of) = of
                     && store.is_forgotten(of)?
                     && own.entry(rule)?.is_some_and(|r| r.current)
@@ -387,19 +435,33 @@ pub(crate) fn is_own(folder: &Path) -> Result<()> {
     }
 }
 
-/// What the files in `teams` say.
+/// What the files in `teams` say, as far as they can be read.
 fn memberships(folder: &Path) -> Vec<Membership> {
+    look(folder).0
+}
+/// The same, and one of the files that cannot be read.
+fn look(folder: &Path) -> (Vec<Membership>, Option<PathBuf>) {
+    let (mut all, mut damaged) = (Vec::new(), None);
     // There is none if the user is in no team.
-    let Ok(files) = fs::read_dir(folder) else { return Vec::new() };
+    let Ok(files) = fs::read_dir(folder) else { return (all, None) };
     let numbers =
         files.filter_map(|f| f.ok()?.file_name().to_str()?.strip_suffix(".json")?.parse::<u64>().ok());
-    let about = |number| {
-        let (t, left) = About::read(number, &fs::read(about(folder, number)).ok()?)?;
-        (!left).then_some(t)
-    };
-    let mut all: Vec<Membership> = numbers.filter_map(about).collect();
+    for number in numbers {
+        let file = about(folder, number);
+        let what = match fs::read(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            // Somebody is joining now.
+            Ok(what) if what.is_empty() => continue,
+            what => what.ok(),
+        };
+        match what.and_then(|w| About::read(number, &w)) {
+            Some((t, false)) => all.push(t),
+            Some((_, true)) => {}
+            None => damaged = Some(file),
+        }
+    }
     all.sort_by_key(|t| t.number);
-    all
+    (all, damaged)
 }
 
 fn about(folder: &Path, number: u64) -> PathBuf {
@@ -474,7 +536,7 @@ impl Wax {
         }
         match self.shared.memberships().into_iter().find(|t| t.number == number) {
             // This says why it is not among them.
-            Some(t) => self.shared.open_team(t),
+            Some(t) => self.shared.open_known(t),
             None => Err(Error::Invalid("there is no team with this number")),
         }
     }
@@ -516,11 +578,21 @@ impl Wax {
 
     /// Joins the team that an invitation is to. If its members reach each other through a folder, this has to be given
     /// here, because it may be in another place on every computer.
+    ///
+    /// After a [`renew`](Self::renew), all who stay join again. Then this fails with [`Error::Moves`] unless it is to
+    /// be done `anyway`, because somebody who was kept out can make an invitation as well that has the team go on in a
+    /// place of their own.
     #[cfg(not(target_family = "wasm"))]
-    pub fn join_team(&self, invitation: &str, me: &str, folder: Option<&Path>) -> Result<Team> {
-        crate::net::now(self.enter_team(invitation, me, folder))
+    pub fn join_team(&self, invitation: &str, me: &str, folder: Option<&Path>, anyway: bool) -> Result<Team> {
+        crate::net::now(self.enter_team(invitation, me, folder, anyway))
     }
-    pub(crate) async fn enter_team(&self, invitation: &str, me: &str, folder: Option<&Path>) -> Result<Team> {
+    pub(crate) async fn enter_team(
+        &self,
+        invitation: &str,
+        me: &str,
+        folder: Option<&Path>,
+        anyway: bool,
+    ) -> Result<Team> {
         let i = Invitation::read(invitation)?;
         let a = About::new(i.id, &i.name, me)?;
         let through = match (i.server, folder) {
@@ -546,6 +618,14 @@ impl Wax {
         let code = team.sharing()?.map(|s| s.code.to_string());
         if code.is_some() && code == Code::parse(&i.code).map(|c| c.to_string()) {
             return Err(ALREADY);
+        }
+        if known.name != a.name {
+            return Err(Error::Invalid(
+                "this invitation gives another name to a team that you are in already, so it is not from Wax",
+            ));
+        }
+        if !anyway {
+            return Err(Error::Moves(brief::quoted(&known.name)));
         }
         // It has another code now, which somebody who is not in it any more does not have.
         join(&team, &known.me).await?;
@@ -669,7 +749,8 @@ impl Wax {
 
     /// Has the team go on with another code and in another place, so that somebody who is not to be in it any more gets
     /// nothing new. That person keeps what is there now. All others need the new [invitation](Self::invitation). If this
-    /// fails, everything is as before.
+    /// fails, everything is as before. They should take it from this user only, since whoever is kept out could send them
+    /// another one.
     #[cfg(not(target_family = "wasm"))]
     pub fn renew(&self, through: &Through) -> Result<()> {
         crate::net::now(self.begin_again(through))
@@ -719,7 +800,7 @@ impl Wax {
                         n => format!("{COPY}{}:{n}", e.id),
                     };
                     let space = space.unwrap_or(if e.space == crate::NOWHERE { "" } else { &e.space });
-                    team.remember(New {
+                    let new = New {
                         text: text.into(),
                         who: e.who,
                         space: space.into(),
@@ -727,17 +808,22 @@ impl Wax {
                         key: Some(key),
                         until: e.until,
                         ..New::default()
-                    })?
+                    };
+                    team.save(&[new])?.ids[0]
                 }
             });
         }
         Ok(saved)
     }
 
-    /// The teams that have a copy of one of the user's own memories, and that copy.
+    /// The teams that have a copy of one of the user's own memories, and that copy. Not those that cannot be used now.
     pub fn shared_with(&self, id: Id) -> Result<Vec<Entry>> {
+        Ok(self.copies_of(id)?.0)
+    }
+    /// The same, and whether that is all.
+    fn copies_of(&self, id: Id) -> Result<(Vec<Entry>, bool)> {
         let (mut all, versions) = (Vec::new(), self.shared.store()?.history(id)?);
-        self.shared.each_team(|t, _| {
+        let whole = self.shared.each_team(|t, _| {
             let store = t.shared.store()?;
             for v in &versions {
                 for (copy, _) in store.keys(&format!("{COPY}{}", v.id))? {
@@ -747,19 +833,21 @@ impl Wax {
             }
             Ok(())
         })?;
-        Ok(all)
+        Ok((all, whole))
     }
 
     /// Whether somebody else in a team has changed what the user shared with it. Forgetting the user's own memory erases
-    /// that too.
+    /// that too. This fails if a team cannot be asked now.
     pub fn is_changed_by_others(&self, id: Id) -> Result<bool> {
-        for copy in self.shared_with(id)? {
-            let me = self.team_of(&copy)?.and_then(|t| Some(t.shared.team.as_ref()?.me.clone()));
-            if copy.by != me {
+        let (copies, whole) = self.copies_of(id)?;
+        for copy in copies {
+            let team = self.team_of(&copy)?;
+            let team = team.as_ref().and_then(|t| t.shared.team.as_ref());
+            if !team.is_some_and(|t| t.is_me(copy.by.as_deref())) {
                 return Ok(true);
             }
         }
-        Ok(false)
+        if whole { Ok(false) } else { Err(NOT_KNOWN) }
     }
 
     /// The store that has a memory, this one or that of a team, and the id that it has there.
@@ -802,42 +890,18 @@ impl Wax {
             complete &= one.complete;
             home.wake();
         }
+        // This may be the store of a team, of which the user has accepted something.
+        let own = self.shared.own().unwrap_or_else(|| self.shared.clone());
         // What was accepted from one team may have been shared with another.
         loop {
-            let copies = self.shared.follow()?;
+            let copies = own.follow()?;
             complete &= copies.complete;
             if copies.ids.is_empty() {
                 break;
             }
         }
-        self.add_what_went_with(&mut gone)?;
+        add_what_went_with(&own, &mut gone)?;
         Ok(Forgotten { ids: gone.iter().map(|(home, id)| home.masked(*id)).collect(), complete })
-    }
-
-    /// Adds the copies of forgotten memories. Another thread or program may have been the one that forgot them, so
-    /// what [`follow`](Shared::follow) says is not enough.
-    fn add_what_went_with(&self, gone: &mut Vec<(Arc<Shared>, Id)>) -> Result<()> {
-        let mut next = 0;
-        while let Some((home, id)) = gone.get(next).cloned() {
-            next += 1;
-            let mut look = |there: &Arc<Shared>, key: &str| -> Result<()> {
-                let store = there.store()?;
-                for (copy, _) in store.keys(key)? {
-                    for v in store.history(copy)?.iter().filter(|v| v.text.is_none()) {
-                        if !gone.iter().any(|(home, id)| Arc::ptr_eq(home, there) && *id == v.id) {
-                            gone.push((there.clone(), v.id));
-                        }
-                    }
-                }
-                Ok(())
-            };
-            if Arc::ptr_eq(&home, &self.shared) {
-                self.shared.each_team(|t, _| look(&t.shared, &format!("{COPY}{id}")))?;
-            } else {
-                look(&self.shared, &accepted(id))?;
-            }
-        }
-        Ok(())
     }
 
     /// What others in the teams said that sounds like a rule, or what they or an agent want to be one, unless the user
@@ -850,13 +914,17 @@ impl Wax {
             let said = store.rules(&Shelves::default(), i64::MIN..i64::MAX, usize::MAX)?;
             let mut some: Vec<Entry> = said.into_iter().map(|r: Rule| r.entry).collect();
             // The user's own words are a rule already, where they said them.
-            some.retain(|e| t.shared.dressed(e.clone()).by.as_ref() != Some(&team.me));
+            some.retain(|e| !team.is_me(t.shared.dressed(e.clone()).by.as_deref()));
             some.extend(store.suggestions(&Shelves::default(), usize::MAX)?);
             for e in some {
                 let is_short = e.text.as_ref().is_some_and(|t| t.len() <= LONGEST_SUGGESTION);
                 let fits = look.spaces.is_empty()
                     || look.spaces.iter().any(|s| *s == e.space || is_same_project(s, &e.space));
-                if is_short && fits && own.keys(&accepted(e.id))?.is_empty() && !own.is_turned_down(e.id)? {
+                if is_short
+                    && fits
+                    && own.keys(&team.accepted(e.id))?.is_empty()
+                    && !own.is_turned_down(team.decided(e.id))?
+                {
                     all.push(t.shared.dressed(e));
                 }
             }
@@ -869,15 +937,15 @@ impl Wax {
     /// The user says of something in a team, given the id that it has there, whether it is a rule for them. If it is,
     /// they get a copy of it.
     pub(crate) fn set_team_rule(&self, home: &Shared, id: Id, rule: bool) -> Result<Id> {
-        let outside = home.masked(id);
+        let (outside, team) = (home.masked(id), home.team.as_ref().ok_or(NOT_A_TEAM)?);
         let e = home.store()?.entry(id)?.filter(|e| e.current).ok_or(Error::NotFound(outside))?;
-        let (own, key) = (self.shared.store()?, accepted(id));
+        let (own, key) = (self.shared.store()?, team.accepted(id));
         let before = own.with_key(&key)?;
         if let Some(old) = before.iter().find(|b| b.current) {
             return own.set_rule(old.id, rule);
         }
         if !rule {
-            own.turn_down(id)?;
+            own.turn_down(team.decided(id))?;
             return Ok(outside);
         }
         let new = New {
@@ -887,7 +955,7 @@ impl Wax {
             rule: true,
             ..New::default()
         };
-        self.remember(new)
+        Ok(self.save(&[new])?.ids[0])
     }
 
     /// The project of the user that is the one which a team calls so.
@@ -906,5 +974,34 @@ impl Wax {
     }
 }
 
+/// Adds the copies of forgotten memories. Another thread or program may have been the one that forgot them, so what
+/// [`follow`](Shared::follow) says is not enough.
+fn add_what_went_with(own: &Arc<Shared>, gone: &mut Vec<(Arc<Shared>, Id)>) -> Result<()> {
+    let mut next = 0;
+    while let Some((home, id)) = gone.get(next).cloned() {
+        next += 1;
+        let mut look = |there: &Arc<Shared>, key: &str| -> Result<()> {
+            let store = there.store()?;
+            for (copy, _) in store.keys(key)? {
+                for v in store.history(copy)?.iter().filter(|v| v.text.is_none()) {
+                    if !gone.iter().any(|(home, id)| Arc::ptr_eq(home, there) && *id == v.id) {
+                        gone.push((there.clone(), v.id));
+                    }
+                }
+            }
+            Ok(())
+        };
+        match &home.team {
+            None => _ = own.each_team(|t, _| look(&t.shared, &format!("{COPY}{id}")))?,
+            Some(team) => look(own, &team.accepted(id))?,
+        }
+    }
+    Ok(())
+}
+
+const NOT_WHOLE: Error = Error::Invalid("this is not a whole invitation to a team; it begins with wax-team-");
+const NOT_KNOWN: Error = Error::Invalid(
+    "the memories of a team cannot be used now, so nobody knows whether somebody in it has changed this",
+);
 const NOT_A_TEAM: Error = Error::Invalid("this is not the store of a team");
 const ALREADY: Error = Error::Invalid("you are in this team already");

@@ -257,6 +257,9 @@ enum Together {
         /// What the others should call you [default: your name on this computer]
         #[arg(long)]
         me: Option<String>,
+        /// Go with a team that you are in already to another place
+        #[arg(long)]
+        anyway: bool,
     },
     /// Print the invitation again
     Invitation { team: String },

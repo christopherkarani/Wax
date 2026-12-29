@@ -55,17 +55,28 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
             let name = sync::quoted(&line(&t.name, 40));
             writeln!(out, "\nNothing of yours is in it. `wax team share {name} m12` puts something there.")?;
         }
-        Some(Together::Join { folder, me }) => {
+        Some(Together::Join { folder, me, anyway }) => {
             if io::stdin().is_terminal() {
                 tell("The invitation, which begins with wax-team-: ");
             }
             let mut invitation = String::new();
             io::stdin().lock().read_line(&mut invitation)?;
             let me = me.or_else(sync::this_user).ok_or(NO_NAME.to_owned())?;
-            let t = wax.join_team(&invitation, &me, folder.as_deref())?;
+            let t = wax.join_team(&invitation, &me, folder.as_deref(), anyway).map_err(|e| match e {
+                wax::Error::Moves(_) => format!("{e}. If it is right, add --anyway"),
+                e => e.to_string(),
+            })?;
             writeln!(out, "You are in the team {}. The others see you as {}.", called(&t), line(&t.me, 40))?;
             let store = wax.team(t.number)?;
             sync::now(&store, out)?;
+            if store.devices()?.iter().any(|d| !d.here && d.name == t.me) {
+                writeln!(
+                    out,
+                    "Somebody else in it is called {} too, unless that is another device of yours. Then Wax cannot tell \
+                     what they say from what you say: `wax team leave`, and join again with another name after --me.",
+                    line(&t.me, 40)
+                )?;
+            }
             read_all(&store)?;
         }
         Some(Together::Invitation { team }) => writeln!(out, "{}", find(wax, &team)?.1.invitation()?)?,
@@ -155,6 +166,10 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
             store.renew(&through)?;
             writeln!(out, "This is the new invitation. Give it to all who are to stay in the team:\n")?;
             writeln!(out, "  {}\n", store.invitation()?)?;
+            writeln!(
+                out,
+                "They join with it once more, with --anyway. Tell them yourself that it is from you."
+            )?;
             writeln!(out, "Whoever does not get it keeps what is in the team now, but gets nothing new.")?;
         }
         Some(Together::Leave { team, yes, anyway }) => {
@@ -175,6 +190,12 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
                     "you are still in {}, because {e}. Try again later, or leave it as it is with --anyway",
                     called(&t)
                 ),
+                e if !anyway => {
+                    format!(
+                        "you are still in {}, because {e}. With --anyway you leave it all the same",
+                        called(&t)
+                    )
+                }
                 e => e.to_string(),
             })?;
             writeln!(out, "You are not in {} any more.", called(&t))?;

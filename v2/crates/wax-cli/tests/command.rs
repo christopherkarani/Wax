@@ -1185,7 +1185,7 @@ fn a_team_remembers_together() {
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["recall", "remember", "correct", "forget", "tell_team"]);
     let (said, worked) = a.call("tell_team", json!({"team": "garden", "text": "The tap needs a new seal."}));
-    assert!(worked && said.contains("m1000000004"), "{said}");
+    assert!(worked && said.contains("m1000000004") && said.contains("in \"Garden\" will"), "{said}");
     for (tool, more) in [("forget", json!({})), ("correct", json!({"text": "The hose is fine."}))] {
         let mut arguments = json!({"memory": "m1000000003", "words": "hose leaks at the tap"});
         arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -1208,6 +1208,35 @@ fn a_team_remembers_together() {
     assert!(told.contains("Erased 2 memories.") && told.contains("Not yet erased on Ben."), "{told}");
     assert!(on(&ben, &["team", "sync"]).unwrap().contains("Erased 1 memory"));
     assert!(!on(&ben, &["recall", "where is the key of the shed?"]).unwrap().contains("blue pot"));
+
+    // Whoever is in a team already is asked before it goes to another place.
+    let away = dir.path().join("away");
+    let (renewed, told, _) = typed(&ana, &["team", "renew", "Garden", away.to_str().unwrap()], "y\n");
+    assert!(renewed && told.contains("--anyway"), "{told}");
+    let new = on(&ana, &["team", "invitation", "Garden"]).unwrap();
+    let join = ["team", "join", away.to_str().unwrap(), "--me", "Ben"];
+    let (joined, _, why) = typed(&ben, &join, &new);
+    assert!(!joined && why.contains("the team \"Garden\", which you are in already"), "{why}");
+    let (joined, _, why) = typed(&ben, &[&join[..], &["--anyway"]].concat(), &new);
+    assert!(joined, "{why}");
+
+    // An agent is not told that all is gone while a team cannot be asked.
+    let m = on(&ana, &["remember", "The gate code is on the fridge."]).unwrap();
+    on(&ana, &["team", "share", "Garden", m.trim(), "--yes"]).unwrap();
+    let file = ana.join("teams/1.json");
+    let was = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let mut a = Agent::new(&ana, dir.path());
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+    a.ask("initialize", hello);
+    let gone = json!({"memory": m.trim(), "words": "gate code is on the fridge"});
+    let (said, worked) = a.call("forget", gone);
+    assert!(!worked && said.contains("the memories of a team cannot be used now"), "{said}");
+    drop(a.server.stdin.take());
+    assert!(a.server.wait().unwrap().success());
+    std::fs::write(&file, was).unwrap();
+    on(&ana, &["team", "sync"]).unwrap();
+    on(&ben, &["team", "sync"]).unwrap();
 
     // Leaving takes the team's memories away, but not what is Ben's own.
     let (left, told, _) = typed(&ben, &["team", "leave", "Garden"], "y\n");

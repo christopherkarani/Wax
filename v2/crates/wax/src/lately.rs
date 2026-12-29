@@ -44,7 +44,9 @@ impl Wax {
         let (s, room) = (&self.shared, how.tokens);
         let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
         let all = s.store()?.latest(&ask.shelves, time.clone(), MOST)?;
-        let all: Vec<Vec<Entry>> = all.into_iter().map(|c| s.all_dressed(c)).collect();
+        // One has nothing left if that was forgotten just now.
+        let all: Vec<Vec<Entry>> =
+            all.into_iter().filter(|c| !c.is_empty()).map(|c| s.all_dressed(c)).collect();
         let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
         let (mut news, complete) = self.news_of_teams(ask, time)?;
         news.retain(|e| !rules.all.iter().any(|(r, _)| r.entry.text == e.text));
@@ -125,7 +127,7 @@ impl Wax {
             let store = t.shared.store()?;
             let Some(look) = in_team(&ask.shelves, &own, &store)? else { return Ok(()) };
             let all = store.latest(&look, time.clone(), (MOST.0, NEWS))?.into_iter().flatten();
-            news.extend(all.map(|e| t.shared.dressed(e)).filter(|e| e.by.as_ref() != Some(&team.me)));
+            news.extend(all.map(|e| t.shared.dressed(e)).filter(|e| !team.is_me(e.by.as_deref())));
             Ok(())
         })?;
         Ok((news, whole))

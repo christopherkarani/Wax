@@ -228,6 +228,7 @@ private struct JoinTeamView: View {
     @State private var me = NSFullUserName()
     @State private var folder: URL?
     @State private var isBusy = false
+    @State private var moves: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -239,19 +240,28 @@ private struct JoinTeamView: View {
                 FolderPicker(folder: $folder, prompt: "Choose the folder that the others share with you.")
                 Text("Only if the team shares through a folder").font(.caption).foregroundStyle(.secondary)
             }
-            Button("Join") {
-                isBusy = true
-                Task {
-                    let folder = folder
-                    if await model.attempt({ try await $0.joinTeam(invitation, as: me, folder: folder) }) != nil {
-                        (invitation, self.folder) = ("", nil)
-                    }
-                    isBusy = false
-                }
-            }
-            .disabled(isBusy || isBlank(invitation) || isBlank(me))
+            Button("Join") { join() }
+                .disabled(isBusy || isBlank(invitation) || isBlank(me))
         }
         .textFieldStyle(.roundedBorder)
+        .confirmationDialog(
+            "Go to another place with this team?",
+            isPresented: Binding { moves != nil } set: { if !$0 { moves = nil } }, presenting: moves
+        ) { _ in
+            Button("Go There", role: .destructive) { join(anyway: true) }
+        } message: { why in
+            Text(why.prefix(1).uppercased() + why.dropFirst() + ".")
+        }
+    }
+
+    private func join(anyway: Bool = false) {
+        isBusy = true
+        Task {
+            let done = await model.join(invitation, as: me, folder: folder, anyway: anyway)
+            if done.joined { (invitation, folder) = ("", nil) }
+            moves = done.moves
+            isBusy = false
+        }
     }
 }
 
