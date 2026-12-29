@@ -101,9 +101,11 @@ fn sounds_wide(question: &str) -> bool {
 pub struct Hit {
     pub entry: Entry,
     /// 1 would be every word of the question found with exactly its meaning. Those that are only
-    /// found around it, in what was said just before or after, count in part. A time that the question
-    /// names, such as "last week", counts like one more word.
+    /// found around it, in what was said just before or after, count in part.
     pub score: f32,
+    /// It was said at a time that the question names, such as "last week", or soon after. That counts like one
+    /// more word, so it may come before what has a higher score.
+    pub timely: bool,
     /// The part of the text that fits best, in bytes. The whole text, unless it is long.
     pub passage: Range<usize>,
     /// Empty unless the question asked to explain.
@@ -237,7 +239,7 @@ impl Wax {
                 }
                 _ => Vec::new(),
             };
-            hits.push(Hit { entry, score: f.score, passage, why });
+            hits.push(Hit { entry, score: f.score, timely: f.timely > 0.0, passage, why });
         }
         took.fetching = laps.lap();
         let complete = complete && every.is_whole();

@@ -100,7 +100,7 @@ internal fun Reply.answer(question: String): Answer {
         val why = hit.maps("why").map {
             Match(it.part("asked", asked), it.part("found", text), it.amount("similarity"), it.amount("share"))
         }
-        Hit(memory, hit.amount("score"), hit.part("passage", text), why)
+        Hit(memory, hit.amount("score"), hit.flag("timely"), hit.part("passage", text), why)
     }
     return Answer(hits, flag("complete"), number("passages"), took())
 }

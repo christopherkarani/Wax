@@ -196,6 +196,9 @@ class Hit:
     memory: Memory
     score: float
     """1 would be every word of the question found with exactly its meaning."""
+    timely: bool
+    """It was said at a time that the question names, such as "last week", or soon after. So it may come before what
+    has a higher score."""
     text: str
     """The part of the text that fits best. All of it, unless it is long."""
     why: list[Match] = field(default_factory=list)
@@ -220,7 +223,7 @@ class Answer:
                 Match(_part(question, w["asked"]), _part(memory.text, w["found"]), w["similarity"], w["share"])
                 for w in h.get("why", [])
             ]
-            return Hit(memory, h["score"], _part(memory.text, h["passage"]), why)
+            return Hit(memory, h["score"], h["timely"], _part(memory.text, h["passage"]), why)
 
         return Answer([hit(h) for h in a["hits"]], a["complete"], a["passages"], Took._from(a["took"]))
 

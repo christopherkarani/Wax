@@ -31,6 +31,11 @@ class Prompt:
     system: str = "You are a helpful assistant."
 
 
+def the_day_after(memories):
+    """When questions are asked that do not say when: the day after the last of what was said."""
+    return max(m["at"] for m in memories) + 86_400_000
+
+
 def milliseconds(time):
     return int(time.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
@@ -84,14 +89,15 @@ Just return the label CORRECT or WRONG in a json format with the key as "label".
 
     def questions(self):
         for c, talk in enumerate(self.talks):
-            known = {m["key"] for m in self.memories(f"conv{c}")}
+            memories = list(self.memories(f"conv{c}"))
+            known, now = {m["key"] for m in memories}, the_day_after(memories)
             for i, q in enumerate(talk["qa"]):
                 if q["category"] == 5:
                     continue
                 turns = re.findall(r"D\d+:\d+", " ".join(q["evidence"]))
                 evidence = [k for k in (f"conv{c}|{t}" for t in turns) if k in known]
                 gold = {"answer": str(q["answer"])}
-                yield Question(f"conv{c}_q{i}", f"conv{c}", q["question"], self.KINDS[q["category"]], evidence, gold)
+                yield Question(f"conv{c}_q{i}", f"conv{c}", q["question"], self.KINDS[q["category"]], evidence, gold, now)
 
     def memories(self, space):
         talk = self.talks[int(space.removeprefix("conv"))]["conversation"]
@@ -258,7 +264,8 @@ class Beam:
 
     def questions(self):
         for space, folder in sorted(self.talks.items(), key=lambda t: int(t[0])):
-            known = {m["key"] for m in self.memories(space)}
+            memories = list(self.memories(space))
+            known, now = {m["key"] for m in memories}, the_day_after(memories)
             all = json.loads((folder / "probing_questions/probing_questions.json").read_text())
             for kind, some in all.items():
                 for i, q in enumerate(some):
@@ -266,7 +273,7 @@ class Beam:
                     # Where one is not there, the numbers are of another version of the conversation.
                     evidence = evidence if set(evidence) <= known else []
                     gold = {"rubric": q["rubric"]}
-                    yield Question(f"100K-{space}-{kind}-{i}", space, q["question"], kind, evidence, gold)
+                    yield Question(f"100K-{space}-{kind}-{i}", space, q["question"], kind, evidence, gold, now)
 
     def memories(self, space):
         # Only the day of the first message of each part is known. A minute for each keeps the others in order.

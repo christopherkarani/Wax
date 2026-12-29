@@ -3,8 +3,8 @@
   "locomo 4000": 0.931,
   "locomo 8000": 0.965,
   "beam 2000": 0.753,
-  "beam 4000": 0.825,
-  "beam 8000": 0.908,
+  "beam 4000": 0.823,
+  "beam 8000": 0.907,
   "longmemeval 2000": 0.952,
   "longmemeval 4000": 0.979,
   "longmemeval 8000": 0.993

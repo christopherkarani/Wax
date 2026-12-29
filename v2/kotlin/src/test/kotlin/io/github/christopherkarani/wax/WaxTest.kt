@@ -293,7 +293,7 @@ class WaxTest {
             files.forEach { confirmed += lines(it) }
         }
         assertTrue(confirmed.size >= 50)
-        assertTrue(wax.settle())
+        assertTrue("${wax.stats()}", wax.settle(Duration.ofMinutes(5)))
         val texts = wax.memories(limit = 100_000).map { it.text }
         assertEquals(emptyList<String>(), confirmed - texts.toSet())
         assertEquals(texts.size, texts.toSet().size)
@@ -368,6 +368,8 @@ object Writer {
             wax.remember(text)
             println(text)
             System.out.flush()
+            // So that a quick computer does not save far more than a slow one can read.
+            Thread.sleep(5)
         }
     }
 }

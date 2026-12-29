@@ -674,6 +674,10 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     let told = talk("e", &car).happens("SessionStart", "");
     assert!(!told.is_empty() && !told.contains("Seabird") && !told.contains("At the top"), "{told}");
 
+    // Something about today is not told only because it was said today.
+    let other = "Did the unit tests of the parser pass today?";
+    assert_eq!(talk("f", &boat).happens("UserPromptSubmit", other), "");
+
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
     let mut c = c.args(["hook", "claude-code", "--since", "0"]).envs(home(&user));

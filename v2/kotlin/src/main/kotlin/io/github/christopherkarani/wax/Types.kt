@@ -145,6 +145,11 @@ data class Hit(
     val memory: Memory,
     /** 1 would be every word of the question found with exactly its meaning. */
     val score: Double,
+    /**
+     * It was said at a time that the question names, such as "last week", or soon after. So it may come before what has
+     * a higher score.
+     */
+    val timely: Boolean,
     /** The part of the text that fits best. All of it, unless it is long. */
     val text: String,
     /** Empty unless you asked to explain. */

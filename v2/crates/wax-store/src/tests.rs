@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     ops::Range,
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use wax_core::{
     checksum,
@@ -214,6 +214,32 @@ fn forgotten_text_is_nowhere_on_disk() {
 
 /// Two handles on one store, as two programs would have, do everything there is to do in a random
 /// order. A search must always find exactly what one over the bare log would.
+#[test]
+fn waits_for_other_upkeep_to_forget_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    for (busy, is_gone) in [(200, true), (1800, false)] {
+        // As after something was forgotten.
+        s.change(|t| Ok(t.execute("INSERT INTO purge (seq) VALUES (-9)", [])?)).unwrap();
+        std::thread::scope(|scope| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let s = &s;
+            scope.spawn(move || {
+                let hold = |_: &mut _| {
+                    tell.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(busy));
+                    Ok(())
+                };
+                s.keep(true, hold).unwrap().unwrap();
+            });
+            told.recv().unwrap();
+            assert_eq!(s.purge_now(&|| true).unwrap(), is_gone);
+        });
+        assert!(s.purge_now(&|| true).unwrap());
+        assert!(s.purge_now(&|| panic!("there is nothing left to do")).unwrap());
+    }
+}
+
 #[test]
 fn the_index_always_agrees_with_the_log() {
     for seed in 0..12 {

@@ -274,8 +274,17 @@ pub struct Found {
     /// 1 would be every word of the question found with exactly its meaning. Below about 0.2 there
     /// is nothing in common.
     pub score: f32,
+    /// How much it counts besides that it was said at a time that the question names, or soon after. No search knows
+    /// of times, so this is for whoever does.
+    pub timely: f32,
     /// Whether it fits by itself, and is not only there because something next to it does.
     pub by_itself: bool,
+}
+impl Found {
+    /// What goes first has more of this.
+    pub fn rank(&self) -> f32 {
+        self.score + self.timely
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,7 +326,7 @@ pub(crate) fn ranked(parts: &[Part], q: &Asked, places: &[Place], near: &[u16]) 
         let (part, passage) = ((at >> 32) as u32, at as u32);
         let score = q.score(near.iter().map(|&d| d as u32));
         let entry = parts[part as usize].segment.entries()[passage as usize];
-        Found { entry, part, passage, score, by_itself: true }
+        Found { entry, part, passage, score, timely: 0.0, by_itself: true }
     };
     let mut found: Vec<Found> = places.iter().zip(near.chunks_exact(q.probes.len())).map(one).collect();
     found.sort_unstable_by(best_first);

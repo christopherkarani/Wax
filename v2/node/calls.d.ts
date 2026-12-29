@@ -97,6 +97,11 @@ export interface Hit {
   memory: Memory;
   /** 1 would be every word of the question found with exactly its meaning. */
   score: number;
+  /**
+   * It was said at a time that the question names, such as "last week", or soon after. So it may come before what has a
+   * higher score.
+   */
+  timely: boolean;
   /** The part of the text that fits best. All of it, unless it is long. */
   text: string;
   /** How each piece of a word of the question was matched. Empty unless you asked to explain. */

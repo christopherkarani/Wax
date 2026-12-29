@@ -207,6 +207,9 @@ public struct Hit: Decodable, Identifiable, Sendable {
     public let memory: Memory
     /// 1 would be every word of the question found with exactly its meaning.
     public let score: Double
+    /// It was said at a time that the question names, such as "last week", or soon after. So it may come before what
+    /// has a higher score.
+    public let timely: Bool
     /// The part of the text that fits best. All of it, unless it is long.
     public let passage: Range<String.Index>
     /// How each word piece of the question was matched. Empty unless the question asked to explain.
@@ -232,13 +235,14 @@ public struct Hit: Decodable, Identifiable, Sendable {
         let similarity, share: Double
     }
     enum CodingKeys: CodingKey {
-        case entry, score, passage, why
+        case entry, score, timely, passage, why
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         memory = try c.decode(Memory.self, forKey: .entry)
         score = try c.decode(Double.self, forKey: .score)
+        timely = try c.decode(Bool.self, forKey: .timely)
         let text = memory.text ?? ""
         passage = text.range(try c.decode([Int].self, forKey: .passage))
         why = try (c.decodeIfPresent([RawMatch].self, forKey: .why) ?? []).map {

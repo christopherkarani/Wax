@@ -39,11 +39,12 @@ class Memories {
   async recall(question, { limit, explain, ...where } = {}) {
     const reply = await this[CALL]("recall", { question, limit, explain, ...looking(where) });
     const bytes = encoder.encode(question);
-    const hits = reply.hits.map(({ entry, score, passage, why = [] }) => {
+    const hits = reply.hits.map(({ entry, score, timely, passage, why = [] }) => {
       const text = encoder.encode(entry.text ?? "");
       return {
         memory: memory(entry),
         score,
+        timely,
         text: part(text, passage),
         why: why.map((w) => ({ ...w, asked: part(bytes, w.asked), found: part(text, w.found) })),
       };

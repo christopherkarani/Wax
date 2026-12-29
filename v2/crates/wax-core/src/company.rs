@@ -48,7 +48,7 @@ pub fn in_company<E>(
         if compared.add(other) {
             let (part, passage) = ((other >> 32) as u32, other as u32);
             let entry = near.entry(other);
-            all.found.push(Found { entry, part, passage, score: 0.0, by_itself: false });
+            all.found.push(Found { entry, part, passage, score: 0.0, timely: 0.0, by_itself: false });
             others.push(other);
         }
     }

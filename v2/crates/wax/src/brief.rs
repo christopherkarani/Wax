@@ -420,7 +420,7 @@ impl Wax {
             let number = numbers[&(o.place(), &*o.thread)];
             let time = !o.thread.is_empty() && on_day[&day(&p)].is_none();
             Item {
-                score: f.score,
+                score: f.rank(),
                 tokens: LABEL + tokens(p.pieces.len(), (p.end - p.start) as usize),
                 same,
                 entry: f.entry,

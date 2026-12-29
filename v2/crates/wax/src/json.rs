@@ -757,7 +757,12 @@ fn range(r: &std::ops::Range<usize>) -> Value {
 }
 
 fn hit(h: &Hit) -> Value {
-    let mut v = json!({"entry": entry(&h.entry), "score": h.score, "passage": range(&h.passage)});
+    let mut v = json!({
+        "entry": entry(&h.entry),
+        "score": h.score,
+        "timely": h.timely,
+        "passage": range(&h.passage),
+    });
     if !h.why.is_empty() {
         let why = h.why.iter().map(|w| {
             json!({

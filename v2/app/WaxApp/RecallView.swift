@@ -158,6 +158,9 @@ struct HitView: View {
                 Text("Fits \(hit.score.formatted(.percent.precision(.fractionLength(0))))")
                     .monospacedDigit()
                     .help("100% would be every word of the question found with exactly its meaning. What answers a question often has a third of that.")
+                if hit.timely {
+                    Text("Said then").help("You named a time, and this was said then or soon after. So it comes earlier than others that fit as well.")
+                }
                 MemoryDetails(memory: hit.memory)
                 if isPart {
                     Button(showsAll ? "Show the part that fits" : "Show all") { showsAll.toggle() }.buttonStyle(.link)

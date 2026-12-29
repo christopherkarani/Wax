@@ -306,7 +306,9 @@ def main():
             calls = number_of_calls(benchmark, questions) * len(args.tokens)
             if input(f"  This asks Claude about {calls:,} times. Go on? [y/N] ").strip().lower() != "y":
                 raise SystemExit("stopped")
-        store = args.work / (f"{name}-notes-{args.notes}.wax" if args.notes else f"{name}.wax")
+        # Those that were filled before the messages of BEAM had their real days are of no use any more.
+        made = f"{name}-dated" if name == "beam" else name
+        store = args.work / (f"{made}-notes-{args.notes}.wax" if args.notes else f"{made}.wax")
         size = fill(benchmark, questions, args.wax, store)
         if args.notes:
             folder = args.work / f"{name}-notes-{args.notes}"

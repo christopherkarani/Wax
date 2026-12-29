@@ -61,6 +61,8 @@ struct Span {
     end: i64,
     /// People tell of what they did some time after.
     late: i64,
+    /// How much of `THEN` it counts.
+    share: f32,
 }
 /// A time that a question names counts like one more of its words, and so much as one that few texts have. On LoCoMo and
 /// LongMemEval 4 to 6 found the most: on LoCoMo, 94% of what questions with a date ask for in 2,000 tokens, instead of
@@ -68,19 +70,22 @@ struct Span {
 const THEN: f32 = 5.0;
 /// So much of that just after that time, and less and less until it is too late.
 const AFTER: f32 = 0.8;
+/// And so much of it if the question only says "recently", for that may have been longer ago than one would think. Where
+/// LoCoMo asks for what was not that recent, a half already hid it.
+const VAGUE: f32 = 0.25;
 /// How many days after is too late: as many as the time has, but at least and at most so many.
 const LATE: (i64, i64) = (7, 31);
 /// If a day has no year, how many years to go back until something was said then.
-const YEARS: usize = 10;
+const YEARS: i64 = 10;
 impl Span {
     /// How much it counts that something was said then.
     fn worth(&self, at: i64) -> f32 {
         if at < self.start || at >= self.late {
             0.0
         } else if at < self.end {
-            THEN
+            THEN * self.share
         } else {
-            THEN * AFTER * (self.late - at) as f32 / (self.late - self.end) as f32
+            THEN * self.share * AFTER * (self.late - at) as f32 / (self.late - self.end) as f32
         }
     }
 }
@@ -106,11 +111,11 @@ impl Shared {
             start: start(d.first),
             end: start(d.end),
             late: start(d.end + (d.end - d.first).clamp(LATE.0, LATE.1)),
+            share: if d.vague { VAGUE } else { 1.0 },
         };
         let years = |d: Days| {
             let more = if d.any_year { YEARS } else { 0 };
-            let all = std::iter::successors(Some(d), |d| Some(d.a_year_before()));
-            Time(all.take(1 + more).map(span).collect())
+            Time((0..=more).filter_map(|n| d.years_before(n)).map(span).collect())
         };
         Ok(named(&ask.question, today).into_iter().map(years).collect())
     }
@@ -227,7 +232,7 @@ impl Everywhere {
     }
 
     /// What fits a question, from all of `parts`. The number of each entry says in which store it is. What was said
-    /// at one of the `times` fits better.
+    /// at one of the `times` comes before what fits as well.
     pub fn search(
         &self,
         parts: &[Part],
@@ -236,38 +241,13 @@ impl Everywhere {
         times: &[Time],
         limits: Limits,
     ) -> Result<Results> {
-        let search = |one: &One, threads: usize| {
+        let look = |one: &One, since, until, threads| {
             // What is next to something else is in the same store.
+            let filter = Filter { shelves: one.shelves.as_deref(), since, until };
             let own = &parts[one.parts.clone()];
-            let look = |since, until| -> Result<Results> {
-                let filter = Filter { shelves: one.shelves.as_deref(), since, until };
-                in_company(own, asked, &filter, Limits { threads, ..limits }, |shelf| one.store.talk(shelf))
-            };
-            let mut all: Results = look(ask.since, ask.until)?;
-            let mut at_a_time = Vec::new();
-            for time in times {
-                for span in &time.0 {
-                    let since = ask.since.map_or(span.start, |t| t.max(span.start));
-                    let until = ask.until.map_or(span.late, |t| t.min(span.late));
-                    let found = look(Some(since), Some(until))?.found;
-                    if !found.is_empty() {
-                        at_a_time.push((span, found));
-                        break;
-                    }
-                }
-            }
-            if !at_a_time.is_empty() {
-                let mut there: HashSet<(u32, u32)> = all.found.iter().map(|f| (f.part, f.passage)).collect();
-                let (spans, found): (Vec<&Span>, Vec<Vec<Found>>) = at_a_time.into_iter().unzip();
-                all.found.extend(found.into_iter().flatten().filter(|f| there.insert((f.part, f.passage))));
-                for f in &mut all.found {
-                    let at = own[f.part as usize].segment.times()[f.passage as usize];
-                    f.score += spans.iter().map(|s| s.worth(at)).fold(0.0, f32::max) / asked.weight();
-                }
-                all.found.sort_by(|a, b| b.score.total_cmp(&a.score));
-            }
-            Ok(all)
+            in_company(own, asked, &filter, Limits { threads, ..limits }, |shelf| one.store.talk(shelf))
         };
+        let search = |one: &One, threads: usize| look(one, ask.since, ask.until, threads);
         let mut all = Results { found: Vec::new(), more: false };
         let Some((first, teams)) = self.all.split_first() else { return Ok(all) };
         // Those of teams at the same time. Each is likely to be small, but takes a while all the same.
@@ -281,8 +261,9 @@ impl Everywhere {
         });
         done.extend(self.all[done.len()..].iter().map(|one| search(one, limits.threads)));
         let mut most = 0;
-        for (one, found) in self.all.iter().zip(done) {
-            let Some(found) = self.worked(one, found.map(Some))? else { continue };
+        let mut add = |one: &One, found: Result<Results>| -> Result<bool> {
+            let Some(found) = self.worked(one, found.map(Some))? else { return Ok(false) };
+            let any = !found.found.is_empty();
             most = most.max(found.found.len());
             all.more |= found.more;
             let first = one.shared.first();
@@ -291,9 +272,40 @@ impl Everywhere {
                 f.entry += first;
                 f
             }));
+            Ok(any)
+        };
+        for (one, found) in self.all.iter().zip(done) {
+            add(one, found)?;
+        }
+        // What was said at each time, which may fit too little by its words alone.
+        let mut spans = Vec::new();
+        for time in times {
+            for span in &time.0 {
+                let since = ask.since.map_or(span.start, |t| t.max(span.start));
+                let until = ask.until.map_or(span.late, |t| t.min(span.late));
+                let mut any = false;
+                for one in &self.all {
+                    let found = look(one, Some(since), Some(until), limits.threads);
+                    any |= add(one, found.map(|f| Results { more: false, ..f }))?;
+                }
+                if any {
+                    spans.push(span);
+                    break;
+                }
+            }
+        }
+        if !spans.is_empty() {
+            let mut there = HashSet::new();
+            all.found.retain(|f| there.insert((f.part, f.passage)));
+            for f in &mut all.found {
+                let at = parts[f.part as usize].segment.times()[f.passage as usize];
+                f.timely = spans.iter().map(|s| s.worth(at)).fold(0.0, f32::max) / asked.weight();
+            }
+        }
+        if self.all.len() > 1 || !spans.is_empty() {
+            all.found.sort_by(|a, b| b.rank().total_cmp(&a.rank()));
         }
         if self.all.len() > 1 {
-            all.found.sort_by(|a, b| b.score.total_cmp(&a.score));
             // No more than one store would give. The rest only takes time.
             let most = most.max(limits.by_words + limits.by_meaning);
             all.more |= all.found.len() > most;
