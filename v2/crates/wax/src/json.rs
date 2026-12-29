@@ -26,6 +26,8 @@ enum Speaker {
     Tool,
     Document,
     Member,
+    /// Only in what is found. Nobody can save one but with `save_note`.
+    Note,
 }
 impl From<Speaker> for Who {
     fn from(s: Speaker) -> Self {
@@ -35,6 +37,7 @@ impl From<Speaker> for Who {
             Speaker::Tool => Who::Tool,
             Speaker::Document => Who::Document,
             Speaker::Member => Who::Member,
+            Speaker::Note => Who::Note,
         }
     }
 }
@@ -46,6 +49,7 @@ impl From<Who> for Speaker {
             Who::Tool => Speaker::Tool,
             Who::Document => Speaker::Document,
             Who::Member => Speaker::Member,
+            Who::Note => Speaker::Note,
         }
     }
 }
@@ -85,7 +89,8 @@ enum Request {
         #[serde(default)]
         who: Speaker,
     },
-    /// Replies with the `ids` of all versions, and whether erasing them is `complete`.
+    /// Replies with the `ids` of all versions, whether erasing them is `complete`, and how many `notes` that were made
+    /// from them were erased too.
     Forget {
         ids: Vec<String>,
     },
@@ -269,6 +274,18 @@ enum Request {
     SharedWith {
         id: String,
     },
+    /// What to ask a language model, so that Wax can remember in few words what took many. Replies with the `note` that
+    /// is wanted, or null: its `ticket`, the `prompt`, and the `space` and number of `messages` that it is about.
+    /// What the user said goes to that model, so do this only if the user wants it.
+    NextNote {},
+    /// Replies how many are `wanted` now.
+    NotesWanted {},
+    /// Saves what the model answered. Replies with the `id` of the note, or null if there was nothing to note, or if
+    /// something that it was about is gone. Without an `answer`, the same can be asked again at once.
+    SaveNote {
+        ticket: String,
+        answer: Option<String>,
+    },
     /// Replies how many index files were `damaged`. They are made again.
     Check {},
     /// Closes all files. Until `resume`, all else is refused. Replies whether it is `paused`: not if
@@ -375,7 +392,7 @@ impl Wax {
             Request::Forget { ids } => {
                 let ids: Vec<Id> = ids.iter().map(|i| i.parse()).collect::<crate::Result<_>>()?;
                 let f = self.forget(&ids)?;
-                json!({"ids": names(&f.ids), "complete": f.complete})
+                json!({"ids": names(&f.ids), "complete": f.complete, "notes": f.notes})
             }
             Request::Recall {
                 question,
@@ -584,6 +601,22 @@ impl Wax {
             }
             Request::HasSecrets { text } => json!({"secrets": crate::has_secrets(&text)}),
             Request::SharedWith { id } => json!({"memories": entries(&self.shared_with(id.parse()?)?)}),
+            Request::NextNote {} => {
+                let note = |n: crate::Wanted| {
+                    json!({
+                        "ticket": n.ticket.to_string(),
+                        "prompt": n.prompt,
+                        "space": n.space,
+                        "messages": n.messages,
+                    })
+                };
+                json!({"note": self.next_note()?.map(note)})
+            }
+            Request::NotesWanted {} => json!({"wanted": self.notes_wanted()?}),
+            Request::SaveNote { ticket, answer } => {
+                let id = self.save_note(ticket.parse()?, answer.as_deref())?;
+                json!({"id": id.map(|id| id.to_string())})
+            }
             Request::Check {} => json!({"damaged": self.check()?}),
             Request::Pause { wait } => {
                 self.begin_pause();

@@ -1,6 +1,6 @@
 //! Bringing in what is already there: the conversations that Claude Code keeps on this computer.
 
-use crate::{Error, New, Result, Wax, Who, json::mended, secrets::without_secrets};
+use crate::{Error, New, Result, Wax, Who, json::mended, notes::MARK, secrets::without_secrets};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, hash_map::Entry as Slot},
@@ -511,6 +511,9 @@ fn heard(line: &[u8], folder: &mut Option<String>) -> Option<Heard> {
             Some(_) => {}
         },
     }
+    if who == Who::User && texts.iter().any(|t| t.trim_start().starts_with(MARK)) {
+        return Some(Heard::Program);
+    }
     let all: Vec<Words> = texts.iter().map(|t| words(t, who)).collect();
     let said = |w: &Words| match w {
         Words::Said(t) => Some(t.clone()),
@@ -914,6 +917,8 @@ mod tests {
             ["Why?", "So."]
         );
         assert_eq!(texts(vec![script(), agent(&report), user(done), agent(&report), agent("Yes.")]), [start]);
+        let notes = || user(&format!("{MARK}\\nBelow is part of a conversation."));
+        assert_eq!(texts(vec![notes(), agent(&report), user("Why?"), agent("So.")]), ["Why?", "So."]);
         // Somebody who shows a picture asks something too.
         let blocks = |blocks: &str, more: &str| {
             let line = format!(r#"{{"type":"user","uuid":"u","message":{{"content":[{blocks}]}}{more}}}"#);

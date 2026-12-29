@@ -64,6 +64,22 @@ test("corrects and forgets", async (t) => {
   assert.equal(await wax.get("00000000-0000-0000-0000-000000000000"), null);
 });
 
+test("keeps notes that a model wrote", async (t) => {
+  const { wax } = await store(t);
+  assert.deepEqual([await wax.nextNote(), await wax.notesWanted()], [null, 0]);
+  const said = [`We paint the hull green. ${"The weather is good. ".repeat(150)}`, "It is painted now."];
+  const at = new Date("2026-03-02");
+  const saved = await wax.rememberAll(said.map((text) => ({ text, space: "boat", thread: "1", at })));
+  const wanted = await wax.nextNote();
+  assert.deepEqual([wanted.space, wanted.messages], ["boat", 2]);
+  assert.match(wanted.prompt, /We paint the hull green\./);
+  assert.equal(await wax.saveNote(wanted), null);
+  const note = await wax.saveNote(await wax.nextNote(), "- The hull is green.");
+  assert.deepEqual([(await wax.get(note)).who, (await wax.get(note)).text], ["note", "The hull is green."]);
+  assert.equal((await wax.forget(saved.ids[1])).notes, 1);
+  assert.equal((await wax.get(note)).text, null);
+});
+
 test("writes briefs that begin with the rules", async (t) => {
   const { wax } = await store(t);
   const asked = await wax.remember("The boat leaks. Always run the tests first.", { space: "boat" });

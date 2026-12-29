@@ -14,6 +14,7 @@ mod local_time;
 mod log;
 mod merge;
 mod mirror;
+mod notes;
 mod ranges;
 mod segments;
 mod sync;
@@ -27,6 +28,7 @@ pub use log::{
     Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
 };
 pub use mirror::{Errand, Errands, Left, Listing, Server, mark};
+pub use notes::{Cut, Stretch};
 pub use segments::{Alone, Read, Ready, Todo};
 pub use sync::{Device, Sharing, Synced};
 pub use view::View;

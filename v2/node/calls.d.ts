@@ -1,7 +1,19 @@
 /**
  * Who said something. A member is somebody else in a team of the user, and nothing can be saved as said by one.
+ * A note is what a language model wrote about a conversation, which only `saveNote` saves.
  */
-export type Who = "user" | "agent" | "tool" | "document" | "member";
+export type Who = "user" | "agent" | "tool" | "document" | "member" | "note";
+
+/** What to ask a language model, so that Wax can remember in few words what took many. */
+export interface WantedNote {
+  /** Goes with the answer. */
+  ticket: string;
+  /** The whole request. It needs no other instructions, and the model needs no tools for it. */
+  prompt: string;
+  /** Where it was said, and how many messages it is about. */
+  space: string;
+  messages: number;
+}
 
 /** Something to save. */
 export interface NewMemory {
@@ -267,9 +279,10 @@ export class Calls extends Memories {
   correct(id: string, text: string, options?: { who?: Who }): Promise<string>;
   /**
    * Erases memories and every version of them, for good. `complete` is false if another program is
-   * still using files with codes of these texts in them, which go as soon as nothing uses them.
+   * still using files with codes of these texts in them, which go as soon as nothing uses them. `notes`
+   * is how many notes were erased too, because they were made from these memories.
    */
-  forget(...ids: string[]): Promise<{ ids: string[]; complete: boolean }>;
+  forget(...ids: string[]): Promise<{ ids: string[]; complete: boolean; notes: number }>;
 
   /**
    * What the user asked for from now on, such as "always run the tests first", the newest first. Wax
@@ -287,6 +300,26 @@ export class Calls extends Memories {
    * or the same one if there is no new one.
    */
   setRule(id: string, rule: boolean): Promise<string>;
+
+  /**
+   * What to ask a language model next, if anything needs a note: something long that was said in one
+   * conversation, of which nobody has said anything for half an hour, or that is already much longer. A
+   * question about months of work finds far more with such notes than without.
+   *
+   * What the user said goes to that model, so do this only if the user wants it. The same is not asked again
+   * for ten minutes, and not for a week if nothing came of it twice.
+   */
+  nextNote(): Promise<WantedNote | null>;
+  /** How many are wanted now. */
+  notesWanted(): Promise<number>;
+  /**
+   * Saves what the model answered, and gives back the id of the note. Null if there was nothing to note, or if
+   * something that it was about was forgotten or corrected in the meantime. A note is erased as soon as anything
+   * goes that the model was shown for it.
+   *
+   * Without an answer, the same can be asked again at once. This is for when the model was not there.
+   */
+  saveNote(wanted: WantedNote, answer?: string | null): Promise<string | null>;
 
   get(id: string): Promise<Memory | null>;
   /** Every version of a memory, the oldest first. */

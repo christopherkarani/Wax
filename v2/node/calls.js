@@ -129,6 +129,18 @@ export class Calls extends Memories {
     return (await this[CALL]("set_rule", { id, rule })).id;
   }
 
+  async nextNote() {
+    return (await this[CALL]("next_note")).note;
+  }
+
+  async notesWanted() {
+    return (await this[CALL]("notes_wanted")).wanted;
+  }
+
+  async saveNote(wanted, answer) {
+    return (await this[CALL]("save_note", { ticket: wanted.ticket, answer: answer ?? null })).id;
+  }
+
   async get(id) {
     const reply = await this[CALL]("get", { id });
     return reply.memory && memory(reply.memory);

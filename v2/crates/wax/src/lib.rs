@@ -21,6 +21,7 @@ mod import;
 pub mod json;
 mod lately;
 pub mod net;
+mod notes;
 #[doc(hidden)]
 pub mod reader;
 mod recall;
@@ -36,6 +37,7 @@ pub use brief::{Brief, Room, Source, quoted, unseen};
 pub use codex::Heard;
 pub use engine::Wax;
 pub use import::{Imported, NOWHERE, asked};
+pub use notes::Wanted;
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
 pub use secrets::has_secrets;

@@ -23,6 +23,7 @@ use crate::{
         Version, clean_later, erase, forget_all, marked, new_origin, note_rules, now, origin, say_forgotten,
         shelf, versions,
     },
+    notes::NOTES,
     ranges::Ranges,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -338,10 +339,11 @@ impl Store {
             .prepare_cached("SELECT origin, id FROM origin")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut q = t.prepare_cached(if r.held.last == 0 {
-            "SELECT origin, n FROM log WHERE ?1 = 0 ORDER BY origin, n"
+        // Nobody else is to hear of notes.
+        let mut q = t.prepare_cached(&if r.held.last == 0 {
+            format!("SELECT origin, n FROM log WHERE ?1 = 0 AND origin <> {NOTES} ORDER BY origin, n")
         } else {
-            "SELECT origin, n FROM log WHERE seq > ?1 ORDER BY +origin, +n"
+            format!("SELECT origin, n FROM log WHERE seq > ?1 AND +origin <> {NOTES} ORDER BY +origin, +n")
         })?;
         let mut rows = q.query([r.held.last])?;
         // Most follow one another.
@@ -361,17 +363,17 @@ impl Store {
         Ok(r.held.all.clone())
     }
 
-    /// Entries of the log as lines, in order, until they have about this many bytes, and the `seq` of the
+    /// Entries of the log as lines, in order and without notes, until they have about this many bytes, and the `seq` of the
     /// last one.
     pub(crate) fn lines(&self, seqs: RangeInclusive<u64>, bytes: usize) -> Result<(Vec<Line>, u64)> {
         let r = self.reader();
         // What is over is not to go anywhere, even if nobody has erased it yet.
-        let mut q = r.db.prepare_cached(
+        let mut q = r.db.prepare_cached(&format!(
             "SELECT seq, origin.id, n, log.id, kind, target, space, thread, who, at, saved, key, meta, text, until,
                     kind < 2 AND ifnull(until <= ?3, false)
              FROM log CROSS JOIN shelf USING (shelf) CROSS JOIN origin USING (origin)
-             WHERE seq BETWEEN ?1 AND ?2 ORDER BY seq",
-        )?;
+             WHERE seq BETWEEN ?1 AND ?2 AND log.origin <> {NOTES} ORDER BY seq",
+        ))?;
         let mut rows = q.query(params![seqs.start(), seqs.end(), now()])?;
         let (mut all, mut size, mut last) = (Vec::new(), 0, *seqs.end());
         while let Some(r) = rows.next()? {

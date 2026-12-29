@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-Who = Literal["user", "agent", "tool", "document", "member"]
-"""Who said something. A member is somebody else in a team of the user, and nothing can be saved as said by one."""
+Who = Literal["user", "agent", "tool", "document", "member", "note"]
+"""Who said something. A member is somebody else in a team of the user, and nothing can be saved as said by one. A note
+is what a language model wrote about a conversation, which only `save_note` saves."""
 
 _START = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -138,6 +139,21 @@ class Forgotten:
     complete: bool
     """False if another program is still using files with codes of these texts in them. The texts are
     gone, and the files go as soon as nothing uses them."""
+    notes: int
+    """How many notes were erased too, because they were made from these memories."""
+
+
+@dataclass(frozen=True, slots=True)
+class WantedNote:
+    """What to ask a language model, so that Wax can remember in few words what took many."""
+
+    ticket: str
+    """Goes with the answer."""
+    prompt: str
+    """The whole request. It needs no other instructions, and the model needs no tools for it."""
+    space: str
+    messages: int
+    """How many it is about."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -16,6 +16,9 @@ enum class Who {
 
     /** Somebody else in a team of the user. Nothing can be saved as said by one. */
     MEMBER,
+
+    /** Notes that a language model wrote about a conversation. Only [Wax.saveNote] saves one. */
+    NOTE,
 }
 
 /** Something to save. */
@@ -81,6 +84,19 @@ data class Forgotten(
      * and the files go as soon as nothing uses them.
      */
     val isComplete: Boolean,
+    /** How many notes were erased too, because they were made from these memories. */
+    val notes: Int = 0,
+)
+
+/** What to ask a language model, so that Wax can remember in few words what took many. */
+data class WantedNote(
+    /** Goes with the answer. */
+    val ticket: String,
+    /** The whole request. It needs no other instructions, and the model needs no tools for it. */
+    val prompt: String,
+    /** Where it was said, and how many messages it is about. */
+    val space: String,
+    val messages: Int,
 )
 
 /** Where to look, and at what. Without anything, it is everywhere. */

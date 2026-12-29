@@ -449,6 +449,7 @@ fn speaker(e: &Entry) -> String {
         Who::Agent => "Agent",
         Who::Tool => "Tool",
         Who::Document => "Document",
+        Who::Note => "Notes",
     };
     if e.team.is_none() {
         return who.into();

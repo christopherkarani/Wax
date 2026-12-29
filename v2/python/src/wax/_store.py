@@ -29,6 +29,7 @@ from ._types import (
     Space,
     Stats,
     Synced,
+    WantedNote,
     WaxError,
     Who,
     to_ms,
@@ -255,6 +256,31 @@ class Wax(_Memories):
         suggestion of somebody else, a rule takes its place, which the user says. Gives back the id of
         that, or the same one if there is no new one."""
         return self._call("set_rule", id=id, rule=rule)["id"]
+
+    # Notes about conversations
+
+    def next_note(self) -> WantedNote | None:
+        """What to ask a language model next, if anything needs a note: something long that was said in one
+        conversation, of which nobody has said anything for half an hour, or that is already much longer. A question
+        about months of work finds far more with such notes than without.
+
+        What the user said goes to that model, so do this only if the user wants it. The same is not asked again for
+        ten minutes, and not for a week if nothing came of it twice."""
+        note = self._call("next_note")["note"]
+        return None if note is None else _read(WantedNote, note)
+
+    def notes_wanted(self) -> int:
+        """How many are wanted now."""
+        return int(self._call("notes_wanted")["wanted"])
+
+    def save_note(self, wanted: WantedNote, answer: str | None) -> str | None:
+        """Saves what the model answered, and gives back the id of the note. `None` if there was nothing to note, or if
+        something that it was about was forgotten or corrected in the meantime. A note is erased as soon as anything
+        goes that the model was shown for it.
+
+        Without an answer, the same can be asked again at once. This is for when the model was not there."""
+        id = self._call("save_note", ticket=wanted.ticket, answer=answer)["id"]
+        return None if id is None else str(id)
 
     # Looking around
 

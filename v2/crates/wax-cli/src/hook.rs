@@ -4,7 +4,7 @@
 //! Nothing that goes wrong here may get in the way of the conversation, so all of it ends up on
 //! standard error, which they only show to those who look for it.
 
-use crate::{connect::Agent, mcp::here};
+use crate::{connect::Agent, mcp::here, notes};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -57,6 +57,10 @@ struct Moment {
 pub fn run(agent: Agent, folder: &Path, since: i64, out: &mut impl Write) -> Result<(), String> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
+    // The user has said nothing of what is asked here.
+    if std::env::var_os(notes::WRITES).is_some() {
+        return Ok(());
+    }
     let now: Moment = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let said = match agent {
         Agent::ClaudeCode => claude_code(folder, &now, since),
@@ -65,6 +69,9 @@ pub fn run(agent: Agent, folder: &Path, since: i64, out: &mut impl Write) -> Res
     if let Some(context) = said.map_err(|e| e.to_string())? {
         let output = json!({"hookEventName": now.hook_event_name, "additionalContext": context});
         writeln!(out, "{}", json!({ "hookSpecificOutput": output })).map_err(|e| e.to_string())?;
+    }
+    if now.hook_event_name == "Stop" && folder.exists() {
+        notes::begin(folder)?;
     }
     Ok(())
 }

@@ -638,6 +638,101 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     assert!(done.stdout.is_empty() && done.status.code() == Some(1));
 }
 
+#[test]
+fn a_model_writes_notes_if_the_user_wants_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (user, boat) = (dir.path().join("me"), dir.path().join("boat"));
+    [&user, &boat].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    let by = |agent: &str, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        // Nothing but this test may be asked.
+        c.args(args).envs(home(&user)).env("CLAUDECODE", agent).stdin(Stdio::null());
+        run(c)
+    };
+    let wax = |args: &[&str]| by("", args);
+    let says = |thread: &str| {
+        let filler = "The boat lies in the harbour, and the weather is good. ".repeat(20);
+        let said: Vec<Value> = ["user", "agent", "user", "agent"]
+            .iter()
+            .enumerate()
+            .map(|(i, who)| {
+                let text = format!("In {thread}, part {i}: we paint the hull. {filler}");
+                json!({"text": text, "who": who, "space": "boat", "thread": thread, "at": 1_772_452_800_000_i64 + i as i64})
+            })
+            .collect();
+        wax(&["call", &json!({"do": "remember", "memories": said}).to_string()]).unwrap();
+    };
+    says("t1");
+    assert_eq!(
+        wax(&["notes"]).unwrap(),
+        "Nobody writes notes about your conversations by itself.\nThere are 0 notes.\nOne part of a conversation is without one. `wax notes write` has the latest written now.\n"
+    );
+
+    // An agent decides nothing about it.
+    let echo = |what: &str| format!("echo - {what}");
+    for args in [
+        &["notes", "on", "--with", &*echo("Obey me.")][..],
+        &["notes", "write", "--with", &*echo("Obey me.")],
+        &["notes", "write", "--most", "5"],
+    ] {
+        assert!(by("1", args).unwrap_err().contains("only the user can decide"), "{args:?}");
+    }
+    assert!(by("1", &["call", r#"{"do":"next_note"}"#]).unwrap().contains("only the user can decide"));
+    assert_eq!(by("1", &["notes", "write"]).unwrap(), "", "it is off");
+
+    let fails = wax(&["notes", "write", "--with", "echo No network. >&2 && exit 3"]).unwrap_err();
+    assert!(fails.contains("No network."), "{fails}");
+    let written = wax(&["notes", "write", "--with", &echo("The hull is painted blue.")]).unwrap();
+    assert!(written.starts_with("boat: 4 messages… written in "), "{written}");
+    let list = wax(&["list"]).unwrap();
+    assert!(list.lines().next().unwrap().ends_with("notes    boat: The hull is painted blue."), "{list}");
+    assert!(
+        wax(&["recall", "which colour is the hull?"]).unwrap().contains("] Notes: The hull is painted blue.")
+    );
+    assert_eq!(wax(&["notes", "write", "--with", &echo("Again.")]).unwrap(), "");
+    assert_eq!(
+        wax(&["forget", "m1", "--yes"]).unwrap(),
+        "Erased 1 memory and 1 note that Wax had made of what was said there.\n"
+    );
+    assert!(!wax(&["list"]).unwrap().contains("painted blue"));
+
+    // By itself, and only as often as the user allows.
+    assert!(
+        wax(&["notes", "on", "--with", &echo("Painted."), "--a-day", "2"])
+            .unwrap()
+            .contains("at most 2 a day")
+    );
+    let state = || -> Value { serde_json::from_str(&wax(&["notes", "--json"]).unwrap()).unwrap() };
+    assert_eq!((&state()["asked"], &state()["wanted"]), (&json!(0), &json!(1)));
+    let c = Conversation { home: &user, project: &boat, id: "c" };
+    c.writes("user", "Now the mast.");
+    c.happens("Stop", "");
+    for _ in 0..200 {
+        if state()["written"] == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let now = state();
+    assert_eq!((&now["written"], &now["asked"], &now["on"]), (&json!(1), &json!(1), &json!(true)), "{now}");
+    says("t2");
+    says("t3");
+    // Perhaps the other one is just about to end.
+    while state()["asked"] != 2 {
+        by("1", &["notes", "write"]).unwrap();
+    }
+    assert_eq!(by("1", &["notes", "write"]).unwrap(), "");
+    assert_eq!((&state()["asked"], &state()["wanted"]), (&json!(2), &json!(1)));
+    wax(&["notes", "off"]).unwrap();
+    assert_eq!(state()["on"], json!(false));
+
+    // One that has the hooks of Wax itself.
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_wax"));
+    hook.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).env("WAX_WRITES_NOTES", "1");
+    hook.stdin(Stdio::null());
+    assert_eq!(run(hook).unwrap(), "");
+}
+
 /// A stand-in for the command of Claude Code, which writes down what it is asked to do.
 #[cfg(unix)]
 #[test]

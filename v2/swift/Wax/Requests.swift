@@ -31,6 +31,15 @@ struct Marked: Decodable {
 struct Found: Decodable {
     let memory: Memory?
 }
+struct Next: Decodable {
+    let note: WantedNote?
+}
+struct Noted: Decodable {
+    let id: Memory.ID?
+}
+struct Wanted: Decodable {
+    let wanted: Int
+}
 struct Memories: Decodable {
     let memories: [Memory]
 }
@@ -89,6 +98,12 @@ struct Plain: Encodable {
 struct One: Encodable {
     let `do`: String
     let id: Memory.ID
+}
+
+struct SaveNote: Encodable {
+    let `do` = "save_note"
+    let ticket: UUID
+    let answer: String?
 }
 
 struct Remember: Encodable {

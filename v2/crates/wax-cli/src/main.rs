@@ -5,6 +5,7 @@ mod connect;
 mod hook;
 mod mcp;
 mod name;
+mod notes;
 mod sync;
 mod team;
 
@@ -150,6 +151,19 @@ enum What {
     Team {
         #[command(subcommand)]
         what: Option<Together>,
+    },
+    /// Have a language model write notes about long conversations, for questions about a whole project
+    ///
+    /// A few lines say what was done, in what order, what was decided and why. Without them, a question about months of
+    /// work finds only some of what was said. Claude Code writes them, with your account, or another command that you
+    /// choose. This is off until you turn it on, because whoever writes them gets to read what was said. Without a
+    /// subcommand, it says how things stand.
+    Notes {
+        #[command(subcommand)]
+        what: Option<Notes>,
+        /// Say it in JSON, for programs
+        #[arg(long, hide = true)]
+        json: bool,
     },
     /// What an agent runs by itself once it is connected
     #[command(hide = true)]
@@ -320,6 +334,33 @@ enum Together {
         /// Do not ask first
         #[arg(long)]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Notes {
+    /// Have them written by themselves from now on, after your conversations with a connected agent
+    On {
+        /// Instead of Claude Code: reads a request from standard input and prints the answer
+        #[arg(long, value_name = "COMMAND")]
+        with: Option<String>,
+        /// How many requests there may be in 24 hours [default: 20]
+        #[arg(long, value_name = "NUMBER")]
+        a_day: Option<u32>,
+    },
+    /// Do not have them written by themselves any more
+    Off,
+    /// Have those written now that are missing, the latest first
+    Write {
+        /// Instead of Claude Code or what you chose with `on`
+        #[arg(long, value_name = "COMMAND")]
+        with: Option<String>,
+        /// How many [default: 10]
+        #[arg(long, value_name = "NUMBER")]
+        most: Option<usize>,
+        /// Only if it is on, and as often as is allowed
+        #[arg(long, hide = true, conflicts_with_all = ["with", "most"])]
+        by_itself: bool,
     },
 }
 
@@ -727,7 +768,11 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
                 }
             }
             let f = wax.forget(&all.iter().map(|e| e.id).collect::<Vec<_>>())?;
-            writeln!(out, "Erased {}.", count(f.ids.len(), "memory", "memories"))?;
+            let notes = match f.notes {
+                0 => String::new(),
+                n => format!(" and {} that Wax had made of what was said there", count(n, "note", "notes")),
+            };
+            writeln!(out, "Erased {}{notes}.", count(f.ids.len(), "memory", "memories"))?;
             if !f.complete {
                 let why = wax.trouble();
                 let why = why.unwrap_or("another program still uses an old index file".into());
@@ -741,6 +786,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
         }
         What::Sync { what } => sync::run(&wax, what, out)?,
         What::Team { what } => team::run(&wax, what, out)?,
+        What::Notes { what, json } => notes::run(&wax, &folder, what, json, out)?,
         What::Spaces => {
             for (space, n) in wax.spaces()? {
                 let space = if space.is_empty() { "(none)".to_owned() } else { line(&space, 100) };
@@ -863,6 +909,7 @@ fn who(e: &Entry) -> String {
         Who::Agent => "agent",
         Who::Tool => "tool",
         Who::Document => "document",
+        Who::Note => "notes",
         Who::Member => "",
     };
     let by = e.by.as_deref().map(|b| line(b, 40)).filter(|b| !b.is_empty());

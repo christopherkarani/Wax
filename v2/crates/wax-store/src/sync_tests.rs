@@ -224,7 +224,31 @@ impl Phone {
             let rule = rules.get(&e.id).copied().or(suggested.contains(&e.id).then_some(false));
             (e.id, (e.text, e.current, e.space, e.who, e.replaces, rule))
         };
-        all.into_iter().map(one).collect()
+        all.into_iter().filter(|e| e.who != Who::Note).map(one).collect()
+    }
+    /// Has a note written about something, if there is anything, with all the words in it.
+    fn write_note(&self) -> Option<Id> {
+        let cut = Cut { full: 200, least: 60, longest: 100, quiet: Duration::ZERO };
+        let stretch = self.store().next_stretch(&cut).unwrap()?;
+        let words: Vec<&str> = stretch.entries.iter().map(|e| e.text.as_deref().unwrap()).collect();
+        self.store().save_note(stretch.ticket, Some(&words.join("\n"))).unwrap()
+    }
+    /// Notes have only what is still there.
+    fn check_notes(&self) -> usize {
+        let all = self.store().list(Page { ended: true, most: 99_999, ..Page::default() }).unwrap();
+        let now: BTreeSet<&str> = all
+            .iter()
+            .filter(|e| e.current && e.who != Who::Note)
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        let notes = || all.iter().filter(|e| e.who == Who::Note);
+        for n in notes() {
+            assert_eq!(n.text.is_some(), n.current);
+            let Some(text) = &n.text else { continue };
+            assert!(text.lines().all(|l| now.contains(l)), "{text}");
+            assert_eq!(self.store().sources_of(n.id).unwrap().len(), text.lines().count());
+        }
+        notes().filter(|e| e.current).count()
     }
 }
 
@@ -388,7 +412,7 @@ fn same_everywhere(phones: &[Phone], code: &Code) {
 /// All that is in the log, also what says something about a memory.
 fn all_ids(p: &Phone) -> BTreeSet<Id> {
     let r = p.store().reader();
-    let mut q = r.db.prepare("SELECT id FROM log").unwrap();
+    let mut q = r.db.prepare(&format!("SELECT id FROM log WHERE origin <> {}", crate::notes::NOTES)).unwrap();
     q.query_map([], |r| r.get(0)).unwrap().map(|id| id.unwrap()).collect()
 }
 
@@ -413,7 +437,7 @@ fn set_back(p: &mut Phone, (to, mirror): &Backup, rng: &mut Rng) {
         }
     }
     let db = rusqlite::Connection::open(&log).unwrap();
-    db.execute("UPDATE origin SET file = ? WHERE file IS NOT NULL", [this]).unwrap();
+    db.execute("UPDATE origin SET file = ? WHERE file <> 'notes'", [this]).unwrap();
     // On a cloned disk, the folder is in the same place.
     db.execute("UPDATE shared SET place = ?", [p.cloud().to_str().unwrap()]).unwrap();
     db.close().unwrap();
@@ -487,11 +511,12 @@ fn simulate(seed: u64, mishaps: bool, server: bool) {
             }
             let i = rng.below(phones.len());
             let s = phones[i].store();
-            let some = s.list(Page { most: 30, ..Page::default() }).unwrap();
+            let mut some = s.list(Page { most: 30, ..Page::default() }).unwrap();
+            some.retain(|e| e.who != Who::Note);
             let one = (!some.is_empty()).then(|| some[rng.below(some.len())].clone());
             let who = [Who::User, Who::User, Who::Agent][rng.below(3)];
             let text = format!("Always say word{seed}x{step}x{i}y in the morning");
-            match (rng.below(16), one) {
+            match (rng.below(18), one) {
                 (0..4, _) | (4..7, None) => {
                     let new = New {
                         who,
@@ -587,6 +612,16 @@ fn simulate(seed: u64, mishaps: bool, server: bool) {
                             .for_each(|f| fs::remove_file(f.path()).unwrap());
                     })),
                 },
+                (16.., _) => {
+                    if let Some(note) = phones[i].write_note()
+                        && rng.below(5) == 0
+                    {
+                        assert_eq!(s.forget(&[note]).unwrap().ids, [note]);
+                    }
+                    if rng.below(5) == 0 {
+                        phones[i].check_notes();
+                    }
+                }
                 (12, _) if mishaps => match rng.below(6) {
                     0..2 => backups[i] = backup(&mut phones[i]),
                     2 => set_back(&mut phones[i], &backups[i], &mut rng),
@@ -647,6 +682,8 @@ fn simulate(seed: u64, mishaps: bool, server: bool) {
             assert!(erased == 0 || versions.iter().any(|e| asked.contains(&e.id)), "nobody forgot {id}");
         }
         for p in &phones {
+            let one = p.write_note().is_some() as usize;
+            assert!(p.check_notes() >= one);
             settle(p.store());
             same_as_log(p.store(), "Always say morning");
             let disk = on_disk(p.dir.path());

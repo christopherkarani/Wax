@@ -32,6 +32,7 @@ struct ConnectView: View {
                             part(kind.name) { SetupView(kind: kind, wax: [command] + store) }
                         }
                     }
+                    part("Notes about long conversations") { NotesView() }
                     part("What an agent sees") {
                         Text("This starts the same server and asks it as an agent would. Below is every word that the agent gets: what fits best, in the order in which it was said. Without a question, it gets how your latest conversations ended.")
                         trial

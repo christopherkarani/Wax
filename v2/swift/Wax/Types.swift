@@ -5,6 +5,8 @@ public enum Speaker: String, Codable, Sendable, CaseIterable {
     case user, agent, tool, document
     /// Somebody else in a team of the user. Nothing can be saved as said by one.
     case member
+    /// Notes that a language model wrote about a conversation. Only ``WaxStore/saveNote(_:for:)`` saves one.
+    case note
 }
 
 /// Something to save.
@@ -322,11 +324,24 @@ public struct Forgotten: Decodable, Sendable {
     /// False if another program is still using files with codes of these texts in them. The texts
     /// themselves are gone, and the files go as soon as nothing uses them.
     public let isComplete: Bool
+    /// How many notes were erased too, because they were made from these memories.
+    public let notes: Int
 
     enum CodingKeys: String, CodingKey {
-        case ids
+        case ids, notes
         case isComplete = "complete"
     }
+}
+
+/// What to ask a language model, so that Wax can remember in few words what took many.
+public struct WantedNote: Decodable, Hashable, Sendable {
+    /// Goes with the answer.
+    public let ticket: UUID
+    /// The whole request. It needs no other instructions, and the model needs no tools for it.
+    public let prompt: String
+    /// Where it was said, and how many messages it is about.
+    public let space: String
+    public let messages: Int
 }
 
 public struct Imported: Decodable, Hashable, Sendable {

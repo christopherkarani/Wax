@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, talks, both, rules, wax1, devices, server, team, sameEverywhere, killed, together, forgets, repairs,
+        meaning, briefs, agents, talks, both, rules, notes, wax1, devices, server, team, sameEverywhere, killed, together, forgets, repairs,
         speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
@@ -389,6 +389,42 @@ extension Check {
         await bench.expect(late == 0, "\(late) searches missed what another program had just saved.")
         await bench.expect(there >= saved.reduce(0, +), "The store holds \(there) memories.")
         await bench.note("The slowest search took \(milliseconds(slowest)), waiting for the model included.")
+    }
+
+    static let notes = Check(
+        id: "notes", title: "Notes go with what they are about",
+        about: "Plays a language model that writes a note about a long conversation. A question should find the note. Then "
+            + "one message of the conversation is forgotten, and the words of the note must not be in any file any more."
+    ) { bench in
+        let wax = try await WaxStore.open(at: bench.store)
+        let said = ["We paint the hull of the boat. ", "Two coats of paint are enough. ", "Then we take HERON green. "]
+        let start = Date(timeIntervalSince1970: 1_772_452_800)
+        let ids = try await wax.remember(said.enumerated().map { i, text in
+            NewMemory(
+                String(repeating: text, count: 80), from: i == 1 ? .agent : .user, in: "boat", thread: "hull",
+                at: start.addingTimeInterval(Double(i) * 60))
+        })
+        guard let wanted = try await wax.nextNote() else {
+            await bench.expect(false, "Nothing is wanted for a long conversation.")
+            return
+        }
+        await bench.expect(wanted.messages == 3 && wanted.prompt.contains("HERON"), "A note is wanted about 3 messages.")
+        let words = "The hull gets two coats of OTTER-7731 green."
+        let id = try await wax.saveNote("Here it is:\n- \(words)", for: wanted)
+        try await settle(wax)
+        let hits = try await wax.recall("How is the hull painted?", limit: 5).hits
+        await bench.expect(hits.contains { $0.memory.id == id && $0.memory.who == .note }, "A question finds the note.")
+        let before = try files(in: bench.store, holding: ["OTTER-7731"])
+        await bench.expect(!before.isEmpty, "Its words are in: \(before.sorted().joined(separator: ", ")).")
+        let none = try await wax.nextNote()
+        await bench.expect(none == nil, "Nothing else is wanted.")
+
+        let gone = try await wax.forget(ids[1])
+        await bench.expect(gone.notes == 1 && gone.isComplete, "Forgetting a message of the agent erases the note as well.")
+        let after = try files(in: bench.store, holding: ["OTTER-7731"])
+        await bench.expect(after.isEmpty, "After, its words are in \(after.isEmpty ? "no file" : after.joined(separator: ", ")).")
+        let again = try await wax.nextNote()
+        await bench.expect(again?.messages == 2, "A new one is wanted about the 2 messages that are left.")
     }
 
     static let forgets = Check(

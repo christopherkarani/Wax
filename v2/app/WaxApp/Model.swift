@@ -251,6 +251,7 @@ extension Speaker {
         case .tool: "Tool"
         case .document: "Document"
         case .member: "Somebody in a team"
+        case .note: "Notes"
         }
     }
 }

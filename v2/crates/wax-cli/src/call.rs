@@ -53,6 +53,9 @@ fn is_for_agents(wax: &Wax, request: &mut Map<String, Value>) -> Result<(), &'st
             Err("an agent runs this program, and only the user can change what belongs to a team")
         }
         "set_rule" => Err("an agent runs this program, and only the user can say what is a rule"),
+        "next_note" | "save_note" => {
+            Err("an agent runs this program, and only the user can decide who writes notes")
+        }
         "remember" => {
             let all = request.get_mut("memories").and_then(Value::as_array_mut).into_iter().flatten();
             all.filter_map(Value::as_object_mut).try_for_each(not_the_user)

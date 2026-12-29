@@ -76,6 +76,20 @@ class WaxTests(unittest.TestCase):
         self.assertIsNone(wax.get("00000000-0000-0000-0000-000000000000"))
         self.assertEqual(wax.recall("door code").hits, [])
 
+    def test_notes(self):
+        wax, day = self.wax, datetime(2026, 3, 2, tzinfo=timezone.utc)
+        self.assertEqual((wax.next_note(), wax.notes_wanted()), (None, 0))
+        said = ["We paint the hull green. " + "The weather is good. " * 150, "It is painted now."]
+        ids = wax.remember_all([NewMemory(text=t, space="boat", thread="1", at=day) for t in said]).ids
+        wanted = wax.next_note()
+        self.assertEqual((wanted.space, wanted.messages), ("boat", 2))
+        self.assertIn("We paint the hull green.", wanted.prompt)
+        self.assertIsNone(wax.save_note(wanted, None))
+        note = wax.save_note(wax.next_note(), "- The hull is green.")
+        self.assertEqual((wax.get(note).who, wax.get(note).text), ("note", "The hull is green."))
+        self.assertEqual(wax.forget(ids[1]).notes, 1)
+        self.assertIsNone(wax.get(note).text)
+
     def test_briefs_and_rules(self):
         wax = self.wax
         asked = wax.remember("The boat leaks. Always run the tests first.", space="boat")

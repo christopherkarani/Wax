@@ -60,7 +60,7 @@ class Wax private constructor(val folder: File, private val store: Store) : Memo
 
     /** Erases memories and every version of them, for good. */
     fun forget(vararg ids: String): Forgotten =
-        call("forget", "ids" to ids.asList()).run { Forgotten(texts("ids"), flag("complete")) }
+        call("forget", "ids" to ids.asList()).run { Forgotten(texts("ids"), flag("complete"), number("notes").toInt()) }
 
     // Rules
 
@@ -86,6 +86,33 @@ class Wax private constructor(val folder: File, private val store: Store) : Memo
      * if there is no new one.
      */
     fun setRule(id: String, isRule: Boolean): String = call("set_rule", "id" to id, "rule" to isRule).text("id")
+
+    // Notes about conversations
+
+    /**
+     * What to ask a language model next, if anything needs a note: something long that was said in one conversation,
+     * of which nobody has said anything for half an hour, or that is already much longer. A question about months of
+     * work finds far more with such notes than without.
+     *
+     * What the user said goes to that model, so do this only if the user wants it. The same is not asked again for ten
+     * minutes, and not for a week if nothing came of it twice.
+     */
+    fun nextNote(): WantedNote? = call("next_note").mapOrNull("note")?.run {
+        WantedNote(text("ticket"), text("prompt"), text("space"), number("messages").toInt())
+    }
+
+    /** How many are wanted now. */
+    fun notesWanted(): Int = call("notes_wanted").number("wanted").toInt()
+
+    /**
+     * Saves what the model answered, and gives back the id of the note. Null if there was nothing to note, or if
+     * something that it was about was forgotten or corrected in the meantime. A note is erased as soon as anything
+     * goes that the model was shown for it.
+     *
+     * Without an answer, the same can be asked again at once. This is for when the model was not there.
+     */
+    fun saveNote(wanted: WantedNote, answer: String?): String? =
+        call("save_note", "ticket" to wanted.ticket, "answer" to answer).textOrNull("id")
 
     // Looking around
 

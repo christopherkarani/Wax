@@ -365,7 +365,7 @@ impl Shared {
     /// the user shared with a team and has forgotten since. Mostly that is done at once, but not if it was forgotten on
     /// another device, or if a store could not be used then. It is not complete if one cannot be used now.
     pub fn follow(&self) -> Result<Forgotten> {
-        let mut done = Forgotten { ids: Vec::new(), complete: true };
+        let mut done = Forgotten { ids: Vec::new(), complete: true, notes: 0 };
         let whole = self.each_team(|t, team| {
             let (own, store) = (self.store()?, t.shared.store()?);
             let now = (own.last()?, store.last()?);
@@ -387,6 +387,7 @@ impl Shared {
             if !gone.is_empty() {
                 let one = own.forget(&gone)?;
                 done.complete &= one.complete;
+                done.notes += one.notes;
                 done.ids.extend(one.ids);
                 self.wake();
             }
@@ -402,6 +403,7 @@ impl Shared {
             if !gone.is_empty() {
                 let one = store.forget(&gone)?;
                 done.complete &= one.complete;
+                done.notes += one.notes;
                 done.ids.extend(one.ids.into_iter().map(|id| t.shared.masked(id)));
                 t.shared.wake();
             }
@@ -794,6 +796,8 @@ impl Wax {
         let mut saved = Saved::default();
         for (e, history) in all {
             let text = e.text.as_deref().ok_or(Error::NotFound(e.id))?;
+            // There, nothing that a note was made from sees to it that it goes. This copy does.
+            let who = if e.who == Who::Note { Who::Agent } else { e.who };
             let mut copies = Vec::new();
             for v in &history {
                 copies.extend(theirs.with_key(&format!("{COPY}{}", v.id))?);
@@ -806,7 +810,7 @@ impl Wax {
                 Some(old) if old.text.as_deref() == Some(text) => team.shared.masked(old.id),
                 Some(old) => {
                     saved.new += 1;
-                    team.correct(team.shared.masked(old.id), text, e.who)?
+                    team.correct(team.shared.masked(old.id), text, who)?
                 }
                 None => {
                     saved.new += 1;
@@ -818,7 +822,7 @@ impl Wax {
                     let space = space.unwrap_or(if e.space == crate::NOWHERE { "" } else { &e.space });
                     let new = New {
                         text: text.into(),
-                        who: e.who,
+                        who,
                         space: space.into(),
                         at: Some(e.at),
                         key: Some(key),
@@ -853,8 +857,13 @@ impl Wax {
     }
 
     /// Whether somebody else in a team has changed what the user shared with it. Forgetting the user's own memory erases
-    /// that too. This fails if a team cannot be asked now.
+    /// that too, and also what was shared of the notes that were made from it. This fails if a team cannot be asked now.
     pub fn is_changed_by_others(&self, id: Id) -> Result<bool> {
+        for note in self.shared.store()?.notes_from(id)? {
+            if self.is_changed_by_others(note)? {
+                return Ok(true);
+            }
+        }
         let (copies, whole) = self.copies_of(id)?;
         for copy in copies {
             let team = self.team_of(&copy)?;
@@ -902,17 +911,19 @@ impl Wax {
         // This may be the store of a team, of which the user has accepted something.
         let own = self.shared.own().unwrap_or_else(|| self.shared.clone());
         let copies = copies_of_all(&own, &homes)?;
-        let (mut gone, mut complete) = (Vec::new(), true);
+        let (mut gone, mut complete, mut notes) = (Vec::new(), true, 0);
         for (home, ids) in homes {
             let one = home.store()?.forget(&ids)?;
             gone.extend(one.ids.into_iter().map(|id| home.masked(id)));
             complete &= one.complete;
+            notes += one.notes;
             home.wake();
         }
         // What was accepted from one team may have been shared with another.
         loop {
             let copies = own.follow()?;
             complete &= copies.complete;
+            notes += copies.notes;
             if copies.ids.is_empty() {
                 break;
             }
@@ -922,7 +933,7 @@ impl Wax {
                 gone.push(home.masked(id));
             }
         }
-        Ok(Forgotten { ids: gone, complete })
+        Ok(Forgotten { ids: gone, complete, notes })
     }
 
     /// What others in the teams said that sounds like a rule, or what they or an agent want to be one, unless the user

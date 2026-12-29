@@ -86,6 +86,22 @@ class WaxTest {
     }
 
     @Test
+    fun keepsNotesThatAModelWrote() {
+        assertEquals(Pair(null, 0), Pair(wax.nextNote(), wax.notesWanted()))
+        val said = listOf("We paint the hull green. " + "The weather is good. ".repeat(150), "It is painted now.")
+        val day = Instant.parse("2026-03-02T12:00:00Z")
+        val ids = wax.rememberAll(said.map { NewMemory(it, space = "boat", thread = "1", at = day) }).ids
+        val wanted = wax.nextNote()!!
+        assertEquals(Pair("boat", 2), Pair(wanted.space, wanted.messages))
+        assertTrue("We paint the hull green." in wanted.prompt)
+        assertNull(wax.saveNote(wanted, null))
+        val note = wax.saveNote(wax.nextNote()!!, "- The hull is green.")!!
+        assertEquals(Pair(Who.NOTE, "The hull is green."), wax.get(note)!!.run { Pair(who, text) })
+        assertEquals(1, wax.forget(ids[1]).notes)
+        assertNull(wax.get(note)!!.text)
+    }
+
+    @Test
     fun correctsAndForgets() {
         val first = wax.remember("The door code is 1234.")
         val second = wax.correct(first, "The door code is 9876.")

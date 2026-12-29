@@ -75,6 +75,22 @@ had it forget or correct stays behind, and its stores are not changed. You can d
 it adds what is new, and forgets what Wax 1 has forgotten since. If Claude Code uses Wax 1,
 `wax connect claude-code --replace` takes its hooks, its plugin and its server out of the way.
 
+A question about months of work, such as how something went or in what order, has its answer in more messages
+than fit in one reply. A language model can say in a few lines what each long conversation came to:
+
+```sh
+target/release/wax notes on      # Claude Code writes notes when a conversation is over, at most 20 a day
+target/release/wax notes write   # or have the ten latest that are missing written now
+target/release/wax notes off
+```
+
+This is off until you turn it on, because whoever writes the notes gets to read what was said. Claude Code does it with
+your account, without any tools, and keeps nothing of it on your computer. `--with` takes any other command that
+reads a request from standard input and prints the answer, such as one for a model on your own computer. Notes are
+marked as such, are never a rule, and stay on this computer. If you forget or correct something, every note that
+was made from it is erased with it. What others keep of what they were sent, Wax cannot erase. An agent can neither
+turn this on nor choose the command.
+
 To have the same memories on several devices, give Wax a folder that a service such as iCloud Drive,
 Dropbox or Syncthing keeps the same on all of them, or the address of a [Wax server](crates/wax-server) that you or
 somebody you know runs:

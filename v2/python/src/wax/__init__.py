@@ -27,6 +27,7 @@ from ._types import (
     Stats,
     Synced,
     Took,
+    WantedNote,
     WaxError,
     Who,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "Synced",
     "Team",
     "Took",
+    "WantedNote",
     "Wax",
     "WaxError",
     "Who",

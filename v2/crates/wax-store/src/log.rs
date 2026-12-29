@@ -1,6 +1,6 @@
 //! The log: what was saved, by whom and when.
 
-use crate::{Error, Result, Store, begin};
+use crate::{Error, Result, Store, begin, notes};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Row, Transaction, params,
     types::{Assign, FromSql, FromSqlResult, ToSql, ValueRef},
@@ -17,7 +17,7 @@ use std::{
 use wax_core::rules;
 
 const APPLICATION: i32 = i32::from_be_bytes(*b"WAX2");
-const VERSION: i32 = 9;
+const VERSION: i32 = 10;
 /// How many entries to look through for rules at once. This takes about a tenth of a second.
 const LOOK: i64 = 10_000;
 /// The longest text of one memory, in bytes: a long book.
@@ -67,7 +67,7 @@ CREATE TABLE shelf (
   shelf  INTEGER PRIMARY KEY,
   space  TEXT NOT NULL,
   thread TEXT NOT NULL,
-  who    INTEGER NOT NULL,          -- 0 the user, 1 an agent, 2 a tool, 3 a document
+  who    INTEGER NOT NULL,          -- 0 the user, 1 an agent, 2 a tool, 3 a document, 5 a note about what was said
   ever    INTEGER NOT NULL DEFAULT 0, -- how many entries were saved on it
   current INTEGER NOT NULL DEFAULT 0, -- and how many can still be found
   UNIQUE (space, thread, who)
@@ -187,6 +187,7 @@ const SINCE: [&str; VERSION as usize - 1] = [
      ALTER TABLE server_file ADD COLUMN gone TEXT;
      CREATE TABLE server_left (place TEXT PRIMARY KEY, address TEXT NOT NULL, key TEXT, token TEXT NOT NULL,
        files TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;",
+    notes::SCHEMA,
 ];
 
 /// Names a memory. It is the same in every copy of a store. The first part is the time, so ids sort
@@ -276,6 +277,8 @@ pub enum Who {
     /// Somebody else in a team, in their own words. Wax says this of what comes from a team's store. In
     /// that store, whoever saves something is the user.
     Member = 4,
+    /// A language model that wrote down what a conversation came to, see [`Store::next_stretch`].
+    Note = 5,
 }
 impl Who {
     pub(crate) fn from_number(n: i64) -> Self {
@@ -283,6 +286,7 @@ impl Who {
             0 => Self::User,
             1 => Self::Agent,
             2 => Self::Tool,
+            5 => Self::Note,
             _ => Self::Document,
         }
     }
@@ -363,6 +367,8 @@ pub struct Forgotten {
     /// Whether every copy that Wax had made of the text is gone too. If not, another program was
     /// using the store, and it happens later by itself.
     pub complete: bool,
+    /// How many notes were made from it, and so are erased too.
+    pub notes: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -468,7 +474,7 @@ fn latest_by_time(
         if row.get(1)? && seen.insert(on) {
             let of = |r: &Row| Ok(((r.get(0)?, r.get(1)?), Who::from_number(r.get(2)?)));
             let (talk, who): (Talk, Who) = shelf.query_row([on], of)?;
-            if look.fits(&talk.0, &talk.1, who) && !found.contains(&talk) {
+            if who != Who::Note && look.fits(&talk.0, &talk.1, who) && !found.contains(&talk) {
                 found.push(talk);
             }
         }
@@ -498,7 +504,7 @@ fn latest_by_shelf(c: &Connection, look: &Shelves, time: &Range<i64>, most: usiz
         Ok(())
     };
     const ALL: &str = "SELECT shelf, space, thread, who FROM shelf
-                       WHERE current > 0 AND (?1 IS NULL OR thread = ?1)";
+                       WHERE current > 0 AND who <> 5 AND (?1 IS NULL OR thread = ?1)";
     if look.spaces.is_empty() {
         add(&mut c.prepare_cached(ALL)?.query([&look.thread])?)?;
     }
@@ -585,6 +591,7 @@ pub(crate) fn prepare(c: &mut Connection, folder: &Path, patience: Duration) -> 
     if !ours(&t)? {
         if t.query_row("SELECT count(*) = 0 FROM sqlite_schema", [], |r| r.get(0))? {
             t.execute_batch(SCHEMA)?;
+            t.execute_batch(notes::SCHEMA)?;
         } else {
             let version: usize = t.pragma_query_value(None, "user_version", |r| r.get(0))?;
             SINCE[version - 1..].iter().try_for_each(|s| t.execute_batch(s))?;
@@ -716,19 +723,21 @@ pub(crate) fn same_file(folder: &Path, this: &str) -> Result<()> {
     }
 }
 
-struct Record<'a> {
-    kind: i64,
-    target: Option<Id>,
-    shelf: i64,
-    at: i64,
-    key: Option<&'a str>,
-    meta: Option<&'a str>,
-    until: Option<i64>,
-    text: Option<&'a str>,
+pub(crate) struct Record<'a> {
+    pub kind: i64,
+    pub target: Option<Id>,
+    pub shelf: i64,
+    pub at: i64,
+    pub key: Option<&'a str>,
+    pub meta: Option<&'a str>,
+    pub until: Option<i64>,
+    pub text: Option<&'a str>,
+    /// It is a [note](notes), or about one.
+    pub note: bool,
 }
 
-fn write(t: &Transaction, this: &str, now: i64, r: Record) -> Result<(u64, Id)> {
-    let origin = origin(t, this)?.ok_or(Error::Changed)?;
+pub(crate) fn write(t: &Transaction, this: &str, now: i64, r: Record) -> Result<(u64, Id)> {
+    let origin = if r.note { notes::origin(t)? } else { origin(t, this)?.ok_or(Error::Changed)? };
     // Of all that is said about an entry, the last one counts, so it has to come after the others.
     let last = "SELECT max(id) FROM log WHERE id = ?1 OR target = ?1";
     let last = match r.target {
@@ -757,7 +766,7 @@ const SUGGESTED: &str = r#"{"suggested":true}"#;
 /// Adds that to the log.
 fn mark(t: &Transaction, this: &str, now: i64, target: Id, shelf: i64, what: &str) -> Result<()> {
     let (target, meta) = (Some(target), Some(what));
-    let r = Record { kind: 3, target, shelf, at: now, key: None, meta, until: None, text: None };
+    let r = Record { kind: 3, target, shelf, at: now, key: None, meta, until: None, text: None, note: false };
     write(t, this, now, r).map(|_| ())
 }
 
@@ -791,6 +800,8 @@ pub(crate) struct Version {
     pub text: bool,
     /// Somebody asked to forget it.
     pub forgotten: bool,
+    /// It is a [note](notes).
+    pub note: bool,
 }
 
 /// All versions of a memory, the oldest first.
@@ -798,8 +809,10 @@ pub(crate) fn versions(t: &Transaction, id: Id) -> Result<Vec<Version>> {
     let mut q = t.prepare_cached(&format!(
         "{VERSIONS} SELECT version.id, seq, ifnull(shelf, 0), iif(kind = 1, target, NULL),
            seq IS NOT NULL AND ended IS NULL, text IS NOT NULL,
-           EXISTS (SELECT 1 FROM log AS f WHERE f.target = version.id AND f.kind = 2)
-         FROM version LEFT JOIN log USING (id) ORDER BY kind, version.id"
+           EXISTS (SELECT 1 FROM log AS f WHERE f.target = version.id AND f.kind = 2),
+           ifnull(log.origin = {}, false)
+         FROM version LEFT JOIN log USING (id) ORDER BY kind, version.id",
+        notes::NOTES
     ))?;
     let row = |r: &Row| {
         Ok(Version {
@@ -810,6 +823,7 @@ pub(crate) fn versions(t: &Transaction, id: Id) -> Result<Vec<Version>> {
             current: r.get(4)?,
             text: r.get(5)?,
             forgotten: r.get(6)?,
+            note: r.get(7)?,
         })
     };
     Ok(q.query_map([id], row)?.collect::<rusqlite::Result<_>>()?)
@@ -826,7 +840,11 @@ pub(crate) fn erase(t: &Transaction, v: &Version, by: u64) -> Result<()> {
         "DELETE FROM pending WHERE seq = ?",
         "DELETE FROM rule WHERE seq = ?",
         "INSERT OR IGNORE INTO purge VALUES (?)",
-        "INSERT OR IGNORE INTO shared_text SELECT ? WHERE EXISTS (SELECT 1 FROM shared)",
+        &format!(
+            "INSERT OR IGNORE INTO shared_text
+             SELECT seq FROM log WHERE seq = ? AND origin <> {} AND EXISTS (SELECT 1 FROM shared)",
+            notes::NOTES
+        ),
     ] {
         t.prepare_cached(clear)?.execute([seq])?;
     }
@@ -845,7 +863,8 @@ pub(crate) fn forget_all(t: &Transaction, this: &str, all: &[Version]) -> Result
 pub(crate) fn say_forgotten(t: &Transaction, this: &str, v: &Version) -> Result<u64> {
     let now = now();
     let (key, meta, until, text) = (None, None, None, None);
-    let r = Record { kind: 2, target: Some(v.id), shelf: v.shelf, at: now, key, meta, until, text };
+    let r =
+        Record { kind: 2, target: Some(v.id), shelf: v.shelf, at: now, key, meta, until, text, note: v.note };
     Ok(write(t, this, now, r)?.0)
 }
 
@@ -866,6 +885,7 @@ pub(crate) fn sound(text: &str) -> Result<()> {
 fn savable(who: Who) -> Result<()> {
     match who {
         Who::Member => Err(Error::Invalid("what somebody else says is for them to save")),
+        Who::Note => Err(Error::Invalid("only what Wax asked a language model for can be a note")),
         _ => Ok(()),
     }
 }
@@ -918,6 +938,7 @@ impl Store {
                 meta,
                 until: n.until,
                 text: Some(&n.text),
+                note: false,
             };
             let (_, id) = write(&t, &self.this, now, r)?;
             if n.rule {
@@ -989,6 +1010,12 @@ impl Store {
         let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
         let old: Option<Old> = t.query_row(&find, [id], row).optional()?;
         let (seq, space, thread, meta, until, same) = old.ok_or(Error::NotFound(id))?;
+        let shelf_of = "SELECT who FROM shelf JOIN log USING (shelf) WHERE seq = ?";
+        if t.prepare_cached(shelf_of)?.query_row([seq], |r| Ok(Who::from_number(r.get(0)?)))? == Who::Note {
+            return Err(Error::Invalid(
+                "a note can only be forgotten; save what is right as a memory of its own",
+            ));
+        }
         let shelf = shelf(t, &space, &thread, who)?;
         let (text, other) = new.unwrap_or((&same, None));
         let r = Record {
@@ -1000,6 +1027,7 @@ impl Store {
             meta: other.or(meta.as_deref()),
             until,
             text: Some(text),
+            note: false,
         };
         let (new, new_id) = write(t, &self.this, now, r)?;
         t.execute("UPDATE log SET ended = ? WHERE seq = ?", [new, seq])?;
@@ -1023,6 +1051,9 @@ impl Store {
         let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
         let (seq, shelf, who, text): (u64, i64, i64, String) =
             t.query_row(&find, [id], row).optional()?.ok_or(Error::NotFound(id))?;
+        if Who::from_number(who) == Who::Note {
+            return Err(Error::Invalid("a note is never a rule; save the rule as a memory of its own"));
+        }
         let id = if rule && Who::from_number(who) != Who::User {
             self.put_instead(&t, id, None, Who::User, Some(RULE))?
         } else {
@@ -1133,19 +1164,21 @@ impl Store {
 
     /// Erases memories, and every version of them, for good. All or nothing.
     pub fn forget(&self, ids: &[Id]) -> Result<Forgotten> {
-        let ids = self.forget_soon(ids)?;
+        let (ids, notes) = self.forget_soon(ids)?;
         // The text is gone from the log. If cleaning up fails, it is tried again later.
         let complete = self.purge().unwrap_or(false);
-        Ok(Forgotten { ids, complete })
+        Ok(Forgotten { ids, complete, notes })
     }
 
     /// The same, but leaves it to [`tidy`](Self::tidy) to clean the files that had the text.
-    fn forget_soon(&self, ids: &[Id]) -> Result<Vec<Id>> {
+    fn forget_soon(&self, ids: &[Id]) -> Result<(Vec<Id>, usize)> {
         self.same_file()?;
         let mut erased = Vec::new();
+        let notes;
         {
             let c = self.writer();
             let t = begin(&c, self.patience)?;
+            let before = t.query_row("SELECT ifnull(max(seq), 0) FROM log", [], |r| r.get(0))?;
             for &id in ids {
                 let all = versions(&t, id)?;
                 // Forgetting something twice is fine, but forgetting what never was is a mistake.
@@ -1158,9 +1191,14 @@ impl Store {
             if !erased.is_empty() {
                 clean_later(&t)?;
             }
+            // Not those that somebody asked for by themselves.
+            let own =
+                "SELECT count(*) FROM log WHERE seq > ? AND kind = 2 AND origin = ".to_owned() + notes::NOTES;
+            let own: usize = t.query_row(&own, [before], |r| r.get(0))?;
+            notes = notes::erased_since(&t, before)? - own;
             done(t)?;
         }
-        Ok(erased)
+        Ok((erased, notes))
     }
 
     /// Forgets everything that is over by now. Returns whether there was any. Nobody asked for it just now,
@@ -1172,7 +1210,7 @@ impl Store {
                 r.db.prepare_cached("SELECT id FROM log WHERE until <= ? AND text IS NOT NULL LIMIT 1000")?;
             q.query_map([now()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
-        Ok(!over.is_empty() && !self.forget_soon(&over)?.is_empty())
+        Ok(!over.is_empty() && !self.forget_soon(&over)?.0.is_empty())
     }
 
     /// Everything that was saved with a [`key`](New::key) that begins like this, whether it can
@@ -1314,7 +1352,7 @@ impl Store {
             None => latest_by_shelf(&r.db, look, &time, most.0)?,
         };
         let mut shelves =
-            r.db.prepare_cached("SELECT shelf, who FROM shelf WHERE space = ? AND thread = ?")?;
+            r.db.prepare_cached("SELECT shelf, who FROM shelf WHERE space = ? AND thread = ? AND who <> 5")?;
         let mut get = r.db.prepare_cached(&format!(
             "{ENTRY} WHERE log.shelf = ?1 AND kind < 2 AND {CURRENT} AND at >= ?2 AND at < ?3
              ORDER BY log.seq DESC LIMIT ?4"
@@ -1372,7 +1410,7 @@ impl Store {
     }
 
     /// A number for the conversation that is on a shelf, if there is one. It is the same for every
-    /// shelf that the conversation is on.
+    /// shelf that the conversation is on. Notes about it were not said in it, so they are in none.
     pub fn talk(&self, shelf: u32) -> Result<Option<u64>> {
         let r = &mut *self.reader();
         if let Some(talk) = r.talks.get(&shelf) {
@@ -1380,7 +1418,7 @@ impl Store {
         }
         let mut q = r.db.prepare_cached(
             "SELECT other.shelf FROM shelf JOIN shelf other USING (space, thread)
-             WHERE shelf.shelf = ? AND thread <> '' ORDER BY other.shelf",
+             WHERE shelf.shelf = ? AND thread <> '' AND shelf.who <> 5 AND other.who <> 5 ORDER BY other.shelf",
         )?;
         let same: Vec<u32> = q.query_map([shelf], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         // The others are most likely wanted next.
@@ -1467,7 +1505,7 @@ impl Store {
     pub fn spaces(&self) -> Result<Vec<(String, u64)>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached(
-            "SELECT space, sum(current) FROM shelf GROUP BY space HAVING sum(current) > 0 ORDER BY 2 DESC, 1",
+            "SELECT space, sum(current) FROM shelf WHERE who <> 5 GROUP BY space HAVING sum(current) > 0 ORDER BY 2 DESC, 1",
         )?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1478,8 +1516,8 @@ impl Store {
         self.view()?;
         let r = self.reader();
         let s = r.db.query_row(
-            "SELECT (SELECT ifnull(sum(current), 0) FROM shelf),
-                    (SELECT ifnull(sum(ever), 0) FROM shelf),
+            "SELECT (SELECT ifnull(sum(current), 0) FROM shelf WHERE who <> 5),
+                    (SELECT ifnull(sum(ever), 0) FROM shelf WHERE who <> 5),
                     (SELECT count(DISTINCT space) FROM shelf WHERE current > 0),
                     (SELECT count(*) FROM todo),
                     (SELECT count(*) FROM segment)",

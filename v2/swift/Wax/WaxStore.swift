@@ -173,6 +173,36 @@ public final class WaxStore: Sendable {
         return reply.id
     }
 
+    // MARK: Notes about conversations
+
+    /// What to ask a language model next, if anything needs a note: something long that was said in one conversation,
+    /// of which nobody has said anything for half an hour, or that is already much longer. A question about months of
+    /// work finds far more with such notes than without.
+    ///
+    /// What the user said goes to that model, so do this only if the user wants it. The same is not asked again for
+    /// ten minutes, and not for a week if nothing came of it twice.
+    public func nextNote() async throws -> WantedNote? {
+        let reply: Next = try await call(Plain(do: "next_note"))
+        return reply.note
+    }
+
+    /// How many are wanted now.
+    public func notesWanted() async throws -> Int {
+        let reply: Wanted = try await call(Plain(do: "notes_wanted"))
+        return reply.wanted
+    }
+
+    /// Saves what the model answered, and returns the id of the note. Nil if there was nothing to note, or if something
+    /// that it was about was forgotten or corrected in the meantime. A note is erased as soon as anything goes that the
+    /// model was shown for it.
+    ///
+    /// Without an answer, the same can be asked again at once. This is for when the model was not there.
+    @discardableResult
+    public func saveNote(_ answer: String?, for wanted: WantedNote) async throws -> Memory.ID? {
+        let reply: Noted = try await call(SaveNote(ticket: wanted.ticket, answer: answer))
+        return reply.id
+    }
+
     // MARK: Bringing in what is already there
 
     /// Saves what was said in every conversation with Claude Code in a folder, which is usually

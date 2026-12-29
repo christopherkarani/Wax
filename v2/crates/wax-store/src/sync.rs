@@ -25,6 +25,7 @@ use crate::{
     Error, Id, Result, Store, begin, log,
     merge::{Line, end_doubt, merge},
     mirror::{self, Errands, Server},
+    notes::NOTES,
     ranges::Ranges,
     segments::{Lock, sync_folder},
 };
@@ -1026,7 +1027,9 @@ impl Sync<'_> {
         all.add(1..=self.store.last()?);
         let mut part = Vec::new();
         let mut size = 0;
-        for r in all.without(&self.covered()?).iter() {
+        let mut not = self.covered()?;
+        not.add_all(&self.store.seqs_of_notes()?);
+        for r in all.without(&not).iter() {
             let (mut first, end) = r.into_inner();
             while first <= end {
                 let (mut lines, last) = self.store.lines(first..=end, FULL - size)?;
@@ -1139,7 +1142,9 @@ impl Sync<'_> {
         let all = self.done.unreadable + self.done.waiting + self.done.damaged.len() == 0;
         let mut clean = all || {
             let r = self.store.reader();
-            !r.db.prepare_cached("SELECT 1 FROM log WHERE kind < 2 AND text IS NULL")?.exists([])?
+            let forgotten =
+                format!("SELECT 1 FROM log WHERE kind < 2 AND text IS NULL AND origin <> {NOTES}");
+            !r.db.prepare_cached(&forgotten)?.exists([])?
         };
         for file in found {
             self.go()?;

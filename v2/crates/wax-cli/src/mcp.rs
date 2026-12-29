@@ -384,6 +384,13 @@ impl Server {
                     0 | 1 => String::new(),
                     n => format!(" and what it said before ({} older)", n - 1),
                 };
+                let notes = match done.notes {
+                    0 => String::new(),
+                    n => format!(
+                        ", with {} that Wax had made of what was said there",
+                        crate::count(n, "note", "notes")
+                    ),
+                };
                 let shared = wax.sharing().is_ok_and(|s| s.is_some());
                 let others =
                     if shared { " The user's other devices erase it when they next share." } else { "" };
@@ -403,7 +410,7 @@ impl Server {
                         why.unwrap_or("another program still uses an old index file".into())
                     ),
                 };
-                Ok(format!("Erased {}{older}.{others}{teams}{rest}", name::Name(old.seq)))
+                Ok(format!("Erased {}{older}{notes}.{others}{teams}{rest}", name::Name(old.seq)))
             }
         }
     }

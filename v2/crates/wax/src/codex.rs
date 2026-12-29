@@ -7,6 +7,7 @@ use crate::{
     Imported, New, Result, Wax, Who,
     import::{put_in, time},
     json::mended,
+    notes::MARK,
     secrets::without_secrets,
 };
 use serde_json::Value;
@@ -329,6 +330,9 @@ impl Talk {
     }
 
     fn says(&mut self, who: Who, text: &str, at: Option<i64>) {
+        if who == Who::User && text.trim_start().starts_with(MARK) {
+            self.by = Some(By::Program);
+        }
         self.said.extend(self.message(who, text, at));
     }
 
@@ -457,6 +461,8 @@ mod tests {
         // A program goes on with it, and a person with that of a program.
         let program = started.replace(r#""turn_trigger":"user""#, r#""turn_trigger":"exec""#);
         assert_eq!(all(&[META, &program, &keel, done]), []);
+        let notes = item("UserMessage", &format!("{MARK} Below is part of a conversation."));
+        assert_eq!(all(&[META, started, &notes, done]), []);
         let of_program = META.replace(r#""source":"vscode""#, r#""source":"exec""#);
         assert_eq!(said(&all(&[&of_program, started, &keel])), want[..1]);
         assert_eq!(all(&[&of_program, &started.replace("turn_trigger", "x"), &keel, done]), []);
