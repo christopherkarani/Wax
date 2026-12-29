@@ -24,6 +24,8 @@ languages, and [`app`](app) is an app for the Mac to try it all with. For iPhone
 [`kotlin/android.sh`](kotlin/android.sh). [`web`](web) runs all of it inside a web browser.
 [`release`](release) makes the packages of all of these.
 
+[`SECURITY.md`](SECURITY.md) says how memories are protected, on a device and between several, and what is not.
+
 ## Build
 
 ```sh
