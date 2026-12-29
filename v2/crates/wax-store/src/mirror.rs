@@ -260,13 +260,15 @@ impl Store {
                 name: name.into(),
             });
         }
+        let (before, id) = (self.shared_folder()?, crate::Id(code.place()));
         self.leave_server()?;
-        let _alone = self.alone()?;
+        let alone = self.alone()?;
         // Something may be left of another time. Nobody uses it.
         self.clear_mirror()?;
-        let sharing =
-            self.share_through(&self.mirror(), crate::Id(code.place()), code, name, Some(address))?;
+        let sharing = self.share_through(&self.mirror(), id, code, name, Some(address))?;
         self.make_mirror(&sharing)?;
+        drop(alone);
+        self.leave_folder(before, id);
         Ok(sharing)
     }
 
@@ -405,6 +407,11 @@ impl Store {
         let known =
             q.query_map([], |r| Ok((r.get(0)?, Known { mark: r.get(1)?, gone: names(r.get(2)?) })))?;
         Ok(known.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files that the server has, as far as is known here.
+    pub(crate) fn got_there(&self) -> Result<BTreeSet<String>> {
+        Ok(self.known()?.into_iter().filter(|(_, k)| !k.mark.is_empty()).map(|(name, _)| name).collect())
     }
 
     /// This device is about to delete a file from the folder, because others have all that is in it. So the server

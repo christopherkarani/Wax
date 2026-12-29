@@ -178,6 +178,22 @@ impl Lock {
     }
 }
 
+/// While somebody has this, nobody else gets it, in this program or in another one.
+pub struct Alone(Lock);
+impl Alone {
+    /// Waits for whoever has it. The file is there only for that.
+    pub fn wait(file: &Path) -> Result<Self> {
+        let lock = Lock::open(file)?;
+        lock.take()?;
+        Ok(Self(lock))
+    }
+}
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = self.0.give_back();
+    }
+}
+
 /// While this is there, no other program reads new texts in the background.
 pub struct Reading<'a>(&'a Lock);
 impl Drop for Reading<'_> {

@@ -1,17 +1,28 @@
 //! The stores that a question looks in: the user's own and those of the teams. It gets one answer, as if all of
-//! it were in one store.
+//! it were in one store. If something is wrong with that of a team, the answer does without it and says that it is not
+//! complete.
 
 use crate::{
     Ask,
     engine::Shared,
     teams::{accepted, copied},
 };
-use std::{ops::Range, sync::Arc, time::Instant};
-use wax_core::index::{Asked, Filter, Limits, Part, Results, in_company};
+use std::{
+    collections::HashSet,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+use wax_core::index::{Asked, Filter, Found, Limits, Part, Results, in_company};
 use wax_store::{Entry, Result, Shelves, Store, View, Who};
 
 /// Each team has a number, and so many numbers for its memories.
 pub(crate) const EACH: u64 = 1_000_000_000;
+/// How many of the memories that were found are looked at together.
+const AT_ONCE: usize = 32;
 
 /// One of the stores at one moment. While somebody has it, the store stays open.
 struct One {
@@ -24,7 +35,11 @@ struct One {
     parts: Range<usize>,
 }
 
-pub(crate) struct Everywhere(Vec<One>);
+pub(crate) struct Everywhere {
+    all: Vec<One>,
+    /// Whether nothing went wrong with any of them so far.
+    whole: AtomicBool,
+}
 
 /// A shelf, and which of the stores it is in.
 pub(crate) type At = (usize, u32);
@@ -49,25 +64,24 @@ impl Shared {
         let end = Instant::now() + ask.patience;
         let mut complete = true;
         for one in self.all(ask) {
-            complete &= one.catch_up(longest, end.saturating_duration_since(Instant::now()))?;
+            let done = one.catch_up(longest, end.saturating_duration_since(Instant::now()));
+            complete &= if Arc::ptr_eq(&one, self) { done? } else { one.worked(done)?.unwrap_or(false) };
         }
         Ok(complete)
     }
 
     pub fn everywhere(self: &Arc<Self>, ask: &Ask) -> Result<Everywhere> {
-        let mut every = Everywhere(Vec::new());
+        let mut every = Everywhere { all: Vec::new(), whole: AtomicBool::new(true) };
         for shared in self.all(ask) {
-            let store = shared.store()?;
-            let look = match every.0.first() {
-                Some(own) => in_team(&ask.shelves, &own.store, &store)?,
-                None if shared.team.is_some() => in_team(&ask.shelves, &store, &store)?,
-                None => Some(ask.shelves.clone()),
-            };
-            let shelves = look.map(|l| store.shelves(&l)).transpose()?.unwrap_or(Some(Vec::new()));
-            let view = store.view()?;
-            let before = every.0.last().map_or(0, |o| o.parts.end);
-            let parts = before..before + view.parts().len();
-            every.0.push(One { shared, store, view, shelves, parts });
+            let one = One::new(shared.clone(), every.all.first(), every.all.last(), ask);
+            let one = if every.all.is_empty() { Some(one?) } else { shared.worked(one)? };
+            match one {
+                Some(one) => every.all.push(one),
+                None => every.whole = AtomicBool::new(false),
+            }
+        }
+        if !ask.only_own && self.lacks_a_team() {
+            every.whole = AtomicBool::new(false);
         }
         Ok(every)
     }
@@ -111,23 +125,54 @@ pub(crate) fn in_team(shelves: &Shelves, own: &Store, team: &Store) -> Result<Op
     Ok(Some(look))
 }
 
+impl One {
+    /// `own` is the user's own store, unless this is that one, and `before` the one that comes before this.
+    fn new(shared: Arc<Shared>, own: Option<&One>, before: Option<&One>, ask: &Ask) -> Result<Self> {
+        let store = shared.store()?;
+        let look = match own {
+            Some(own) => in_team(&ask.shelves, &own.store, &store)?,
+            None if shared.team.is_some() => in_team(&ask.shelves, &store, &store)?,
+            None => Some(ask.shelves.clone()),
+        };
+        let shelves = look.map(|l| store.shelves(&l)).transpose()?.unwrap_or(Some(Vec::new()));
+        let view = store.view()?;
+        let before = before.map_or(0, |o| o.parts.end);
+        let parts = before..before + view.parts().len();
+        Ok(Self { shared, store, view, shelves, parts })
+    }
+}
+
 impl Everywhere {
+    /// Whether no store had to be left out so far, because something is wrong with it.
+    pub fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Relaxed)
+    }
+    /// What came of asking one of them. Whatever is wrong with that of a team, the user's own can be used.
+    fn worked<T: Default>(&self, one: &One, done: Result<T>) -> Result<T> {
+        if done.is_ok() || self.all.first().is_some_and(|own| Arc::ptr_eq(&own.shared, &one.shared)) {
+            return done;
+        }
+        self.whole.store(false, Ordering::Relaxed);
+        Ok(one.shared.worked(done)?.unwrap_or_default())
+    }
+
     /// All that can be searched. The words of a question weigh the same in every store.
     pub fn parts(&self) -> Vec<Part<'_>> {
-        self.0.iter().flat_map(|o| o.view.parts()).collect()
+        self.all.iter().flat_map(|o| o.view.parts()).collect()
     }
     pub fn passages(&self) -> usize {
-        self.0.iter().map(|o| o.view.passages()).sum()
+        self.all.iter().map(|o| o.view.passages()).sum()
     }
 
     /// What fits a question, from all of `parts`. The number of each entry says in which store it is.
     pub fn search(&self, parts: &[Part], asked: &Asked, ask: &Ask, limits: Limits) -> Result<Results> {
         let mut all = Results { found: Vec::new(), more: false };
-        for one in &self.0 {
+        for one in &self.all {
             let filter = Filter { shelves: one.shelves.as_deref(), since: ask.since, until: ask.until };
             // What is next to something else is in the same store.
             let own = &parts[one.parts.clone()];
-            let found = in_company(own, asked, &filter, limits, |shelf| one.store.talk(shelf))?;
+            let found = in_company(own, asked, &filter, limits, |shelf| one.store.talk(shelf));
+            let Some(found) = self.worked(one, found.map(Some))? else { continue };
             all.more |= found.more;
             let first = one.shared.first();
             all.found.extend(found.found.into_iter().map(|mut f| {
@@ -136,7 +181,7 @@ impl Everywhere {
                 f
             }));
         }
-        if self.0.len() > 1 {
+        if self.all.len() > 1 {
             all.found.sort_by(|a, b| b.score.total_cmp(&a.score));
         }
         Ok(all)
@@ -144,12 +189,12 @@ impl Everywhere {
 
     /// Which store a part is of.
     pub fn store_of(&self, part: u32) -> usize {
-        self.0.iter().take_while(|o| o.parts.end <= part as usize).count()
+        self.all.iter().take_while(|o| o.parts.end <= part as usize).count()
     }
 
     /// The store with an entry, and the first number of its entries.
     fn with(&self, number: u64) -> Option<(&One, u64)> {
-        let one = match &self.0[..] {
+        let one = match &self.all[..] {
             [one] => one,
             all => all.iter().find(|o| o.shared.first() / EACH == number / EACH)?,
         };
@@ -162,7 +207,8 @@ impl Everywhere {
         for some in numbers.chunk_by(|a, b| a / EACH == b / EACH) {
             let Some((one, first)) = self.with(some[0]) else { continue };
             let seqs: Vec<u64> = some.iter().map(|n| n - first).collect();
-            all.extend(one.store.entries(&seqs)?.into_iter().map(|e| one.shared.dressed(e)));
+            let some = self.worked(one, one.store.entries(&seqs))?;
+            all.extend(some.into_iter().map(|e| one.shared.dressed(e)));
         }
         Ok(all)
     }
@@ -172,7 +218,15 @@ impl Everywhere {
         for some in numbers.chunk_by(|a, b| a / EACH == b / EACH) {
             match self.with(some[0]) {
                 Some((one, first)) => {
-                    one.store.each_text(some.iter().map(|n| n - first).collect(), &mut f)?
+                    let mut told = 0;
+                    let count = |text: Option<&str>| {
+                        told += 1;
+                        f(text)
+                    };
+                    let seqs = some.iter().map(|n| n - first).collect();
+                    self.worked(one, one.store.each_text(seqs, count))?;
+                    // Unless something went wrong, that was all of them.
+                    (told..some.len()).for_each(|_| f(None));
                 }
                 None => some.iter().for_each(|_| f(None)),
             }
@@ -184,21 +238,51 @@ impl Everywhere {
     pub fn on(&self, shelves: &[At]) -> Result<Vec<On>> {
         let mut all = Vec::with_capacity(shelves.len());
         for some in shelves.chunk_by(|a, b| a.0 == b.0) {
-            let one = &self.0[some[0].0];
+            let one = &self.all[some[0].0];
             let team = one.shared.team.as_ref().map(|t| t.name.clone());
-            let on = one.store.threads(some.iter().map(|s| s.1))?.into_iter();
+            let mut on = self.worked(one, one.store.threads(some.iter().map(|s| s.1)))?;
+            on.resize(some.len(), (String::new(), String::new(), Who::Document));
+            let on = on.into_iter();
             all.extend(on.map(|(space, thread, who)| On { team: team.clone(), space, thread, who }));
         }
         Ok(all)
     }
 
-    /// Whether an entry of a team says the same as something in the user's own store that can be found there too,
-    /// because one was made from the other.
-    pub fn is_copy(&self, e: &Entry) -> Result<bool> {
-        let own = self.0.first().filter(|o| o.shared.team.is_none() && e.team.is_some());
-        let Some(own) = own else { return Ok(false) };
-        let mut made = own.store.with_key(&accepted(e.id))?;
+    /// Leaves out what is in a team and says the same as something that the same question finds in the user's own store,
+    /// because one was made from the other. Looks at no more than it takes to have `enough`, and leaves the rest out.
+    pub fn without_copies(&self, found: Vec<Found>, enough: usize, ask: &Ask) -> Result<Vec<Found>> {
+        if self.all.len() < 2 {
+            return Ok(found);
+        }
+        let mut kept: Vec<Found> = Vec::with_capacity(found.len().min(enough));
+        for some in found.chunks(AT_ONCE) {
+            let of_teams: Vec<u64> = some.iter().map(|f| f.entry).filter(|n| n / EACH > 0).collect();
+            let mut copies = HashSet::new();
+            for e in self.entries(&of_teams)? {
+                if self.is_copy(&e, ask)? {
+                    copies.insert(e.seq);
+                }
+            }
+            kept.extend(some.iter().filter(|f| !copies.contains(&f.entry)));
+            if kept.len() >= enough {
+                break;
+            }
+        }
+        Ok(kept)
+    }
+
+    fn is_copy(&self, e: &Entry, ask: &Ask) -> Result<bool> {
+        let own = self.all.first().filter(|o| o.shared.team.is_none());
+        let (Some(own), Some((one, _))) = (own, self.with(e.seq)) else { return Ok(false) };
+        let mut made = own.store.with_key(&accepted(one.shared.masked(e.id)))?;
         made.extend(copied(e).map(|of| own.store.entry(of)).transpose()?.flatten());
-        Ok(made.iter().any(|o| o.current && o.text == e.text))
+        // Not if the question does not look where that one is.
+        let is_found = |o: &Entry| {
+            o.current
+                && ask.shelves.have(o)
+                && ask.since.is_none_or(|t| o.at >= t)
+                && ask.until.is_none_or(|t| o.at < t)
+        };
+        Ok(made.iter().any(|o| is_found(o) && o.text == e.text))
     }
 }

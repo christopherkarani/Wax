@@ -1,6 +1,6 @@
 //! `wax team`: memories that several people share.
 
-use crate::{Outcome, Together, agrees, count, is_agent, line, name, read_all, speaker, sync, tell};
+use crate::{Outcome, Time, Together, agrees, count, is_agent, line, name, read_all, speaker, sync, tell};
 use std::{
     io::{self, BufRead, IsTerminal, Write},
     sync::Arc,
@@ -19,7 +19,13 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
         None => {
             let all = wax.teams()?;
             for t in &all {
-                let store = wax.team(t.number)?;
+                let store = match wax.team(t.number) {
+                    Ok(store) => store,
+                    Err(e) => {
+                        writeln!(out, "{}: its memories cannot be used: {e}", called(t))?;
+                        continue;
+                    }
+                };
                 let n = count(store.stats()?.current as usize, "memory", "memories");
                 writeln!(out, "{}: {n}, shared through {}", called(t), place_of(&store)?)?;
                 writeln!(out, "  The others see what you save there as said by {}.", line(&t.me, 40))?;
@@ -70,10 +76,13 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
                 return Err(format!("{} is not yours but a team's", name::Name(e.seq)).into());
             }
             if !yes {
-                for e in &all {
+                let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
+                for (e, at) in all.iter().zip(moments) {
                     let (name, text) = (name::Name(e.seq), e.text.as_deref().unwrap_or(""));
+                    let of = space.as_deref().unwrap_or(if e.space == wax::NOWHERE { "" } else { &e.space });
+                    let of = if of.is_empty() { String::new() } else { format!(", for {}", line(of, 60)) };
                     // All of it, because all of it will be seen.
-                    tell(&format!("{name}: {}\n", line(text, crate::ALL)));
+                    tell(&format!("{name}, from {}{of}: {}\n", Time(at), line(text, crate::ALL)));
                     if wax::has_secrets(text) {
                         tell(&format!("There seems to be a password or a key in {name}.\n"));
                     }
@@ -148,10 +157,11 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
             writeln!(out, "  {}\n", store.invitation()?)?;
             writeln!(out, "Whoever does not get it keeps what is in the team now, but gets nothing new.")?;
         }
-        Some(Together::Leave { team, yes }) => {
-            let (t, store) = find(wax, &team)?;
+        Some(Together::Leave { team, yes, anyway }) => {
+            let t = known(wax, &team)?;
             if !yes {
-                let n = count(store.stats()?.current as usize, "memory", "memories");
+                let n = wax.team(t.number).and_then(|s| s.stats()).map(|s| s.current as usize);
+                let n = n.map_or("What there is".into(), |n| count(n, "memory", "memories"));
                 tell(&format!(
                     "{n} of {} will be erased here. The others keep them. Leave? [y/N] ",
                     called(&t)
@@ -160,8 +170,13 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
                     return Err("you are still in it".to_owned().into());
                 }
             }
-            drop(store);
-            let told = wax.leave_team(t.number)?;
+            let told = wax.leave_team(t.number, anyway).map_err(|e| match e {
+                wax::Error::Unsent(_) => format!(
+                    "you are still in {}, because {e}. Try again later, or leave it as it is with --anyway",
+                    called(&t)
+                ),
+                e => e.to_string(),
+            })?;
             writeln!(out, "You are not in {} any more.", called(&t))?;
             if !told {
                 writeln!(
@@ -184,21 +199,30 @@ fn all(wax: &Wax) -> Result<Vec<(Team, Arc<Wax>)>, wax::Error> {
     wax.teams()?.into_iter().map(|t| Ok((t.clone(), wax.team(t.number)?))).collect()
 }
 
-/// The team that the user means, by its name or its number.
+/// The team that the user means, and its store.
 pub fn find(wax: &Wax, said: &str) -> Result<(Team, Arc<Wax>), String> {
-    let mut all = all(wax).map_err(|e| e.to_string())?;
-    let is_name = |t: &Team| t.name.to_lowercase() == said.trim().to_lowercase();
-    let same = all.iter().filter(|t| is_name(&t.0)).count();
-    if same > 1 {
-        let numbers: Vec<_> = all.iter().filter(|t| is_name(&t.0)).map(|t| t.0.number.to_string()).collect();
-        return Err(format!("there are {same} teams with this name; say {}", numbers.join(" or ")));
+    let team = known(wax, said)?;
+    let store = wax.team(team.number).map_err(|e| e.to_string())?;
+    Ok((team, store))
+}
+
+/// The team that the user means, by its name or its number.
+fn known(wax: &Wax, said: &str) -> Result<Team, String> {
+    let all = wax.teams().map_err(|e| e.to_string())?;
+    let said = said.trim();
+    let is_it = |t: &&Team| t.name.to_lowercase() == said.to_lowercase() || t.number.to_string() == said;
+    let same: Vec<&Team> = all.iter().filter(is_it).collect();
+    let names: Vec<String> = all.iter().map(called).collect();
+    match (&same[..], &names[..]) {
+        ([one], _) => Ok((*one).clone()),
+        ([], []) => Err("you are in no team".into()),
+        ([], _) => Err(format!("you are in no team called {}, but in {}", line(said, 40), names.join(", "))),
+        // Whoever leads somebody to another team with its name should not get what is meant for this one.
+        (some, _) => {
+            let some: Vec<_> = some.iter().map(|t| format!("{} ({})", t.number, called(t))).collect();
+            Err(format!("this could be more than one team; say its number: {}", some.join(" or ")))
+        }
     }
-    let at = all.iter().position(|t| is_name(&t.0) || said.trim() == t.0.number.to_string());
-    let names: Vec<String> = all.iter().map(|t| called(&t.0)).collect();
-    at.map(|i| all.swap_remove(i)).ok_or_else(|| match &names[..] {
-        [] => "you are in no team".into(),
-        _ => format!("you are in no team called {}, but in {}", line(said, 40), names.join(", ")),
-    })
 }
 
 /// The other members, as far as they are known.

@@ -5,7 +5,12 @@ use crate::{
     brief::{LABEL, RULES_LATELY, Rules, Told},
     everywhere::in_team,
 };
-use std::{cmp::Reverse, collections::HashMap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::HashMap,
+    ops::Range,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use wax_core::brief::tokens;
 use wax_store::{Entry, Result};
 
@@ -41,8 +46,11 @@ impl Wax {
         let all = s.store()?.latest(&ask.shelves, time.clone(), MOST)?;
         let all: Vec<Vec<Entry>> = all.into_iter().map(|c| s.all_dressed(c)).collect();
         let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
-        let mut news = self.news_of_teams(ask, time)?;
+        let (mut news, complete) = self.news_of_teams(ask, time)?;
         news.retain(|e| !rules.all.iter().any(|(r, _)| r.entry.text == e.text));
+        // Whatever clock says so, nothing is from later than now.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        news.sort_by_key(|e| Reverse(e.saved.min(now)));
         let untold = |e: &&Entry| !rules.are(e.seq);
 
         let mut chosen: Vec<(&Entry, Range<usize>)> = Vec::new();
@@ -59,15 +67,18 @@ impl Wax {
             })
         };
         let mut left = room.saturating_sub(rules.tokens + 4 * LABEL);
-        let mut notes: Vec<&Entry> = notes.into_iter().flatten().chain(&news).filter(untold).collect();
+        let mut notes: Vec<&Entry> = notes.into_iter().flatten().filter(untold).collect();
         notes.sort_unstable_by_key(|e| Reverse((e.saved, e.seq)));
-        let mut share = left / 3;
-        left -= share;
-        for e in notes {
-            let Some(part) = fit(e, room / 8, &mut share) else { break };
-            chosen.push((e, part));
+        // What others say does not take the place of what the user has.
+        for (notes, part) in [(notes, 3), (news.iter().collect(), 6)] {
+            let mut share = left / part;
+            left -= share;
+            for e in notes {
+                let Some(part) = fit(e, room / 8, &mut share) else { break };
+                chosen.push((e, part));
+            }
+            left += share;
         }
-        left += share;
         for (i, talk) in talks.iter().enumerate() {
             let mut share = if i + 1 == talks.len() { left } else { left / 2 };
             left -= share;
@@ -85,14 +96,14 @@ impl Wax {
             left += share;
         }
 
-        let mut brief = Brief { complete: true, ..Brief::default() };
+        let mut brief = Brief { complete, ..Brief::default() };
         // Headings are not counted above, so perhaps the last ones do not fit.
         while !(chosen.is_empty() && rules.all.is_empty()) {
             let told =
                 chosen.iter().map(|(entry, part)| Told { entry, score: 0.0, parts: vec![part.clone()] });
             let next = self.written(rules, told.collect(), how)?;
             if next.tokens <= room {
-                brief = Brief { complete: true, ..next };
+                brief = Brief { complete, ..next };
                 break;
             }
             if chosen.is_empty() {
@@ -103,18 +114,21 @@ impl Wax {
         Ok(brief)
     }
 
-    /// What others in the user's teams saved last.
-    fn news_of_teams(&self, ask: &Ask, time: Range<i64>) -> Result<Vec<Entry>> {
+    /// What others in the user's teams saved last. False if one of these cannot be asked.
+    fn news_of_teams(&self, ask: &Ask, time: Range<i64>) -> Result<(Vec<Entry>, bool)> {
         let mut news = Vec::new();
-        let teams = if ask.only_own { Vec::new() } else { self.shared.teams() };
-        for t in teams {
-            let (own, store) = (self.shared.store()?, t.shared.store()?);
-            let Some(look) = in_team(&ask.shelves, &own, &store)? else { continue };
-            let me = t.shared.team.as_ref().map(|t| &t.me);
-            let all = store.latest(&look, time.clone(), (MOST.0, NEWS))?.into_iter().flatten();
-            news.extend(all.map(|e| t.shared.dressed(e)).filter(|e| e.by.as_ref() != me));
+        if ask.only_own {
+            return Ok((news, true));
         }
-        Ok(news)
+        let own = self.shared.store()?;
+        let whole = self.shared.each_team(|t, team| {
+            let store = t.shared.store()?;
+            let Some(look) = in_team(&ask.shelves, &own, &store)? else { return Ok(()) };
+            let all = store.latest(&look, time.clone(), (MOST.0, NEWS))?.into_iter().flatten();
+            news.extend(all.map(|e| t.shared.dressed(e)).filter(|e| e.by.as_ref() != Some(&team.me)));
+            Ok(())
+        })?;
+        Ok((news, whole))
     }
 
     /// Where to end a text so that it takes no more than so many tokens, between two words if there

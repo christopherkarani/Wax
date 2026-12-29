@@ -225,13 +225,19 @@ impl Wax {
         now(self.sync_all(most, hurry))
     }
     pub(crate) async fn sync_all(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
+        let done = self.sync_this(most, hurry).await;
+        // What another device has forgotten may be in a team too.
+        self.shared.follow()?;
+        done
+    }
+    async fn sync_this(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
         let end = Instant::now() + most;
         let nap = || std::thread::sleep(Duration::from_millis(50));
         let mut before: Option<Synced> = None;
         let mut patience = Patience::new(end);
         let counted = |mut done: Synced| {
             if let Ok(store) = self.shared.store() {
-                [done.new, done.sent, done.erased] = store.synced_since();
+                [done.new, done.sent, done.erased, done.told] = store.synced_since();
             }
             Ok(Some(done))
         };
@@ -263,11 +269,12 @@ impl Wax {
     /// Shares by itself, if it is time for that, or in a `hurry`. A page has to call this every few seconds.
     #[cfg(target_family = "wasm")]
     pub async fn share_if_due(&self, hurry: bool) -> Result<()> {
+        let done = self.shared.share_if_due(hurry).await;
         for t in self.shared.teams() {
             // One that is out of reach must not keep the others from sharing. It has its own trouble.
             let _ = t.shared.share_if_due(hurry).await;
         }
-        self.shared.share_if_due(hurry).await
+        done
     }
 
     /// Why sharing by itself failed the last time, if it did.

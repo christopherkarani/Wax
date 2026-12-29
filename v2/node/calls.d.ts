@@ -170,6 +170,11 @@ export interface Device {
   behind: number;
   /** How often it was asked to forget something that it may still have. */
   toForget: number;
+  /**
+   * What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+   * asked to forget.
+   */
+  unreadable: boolean;
 }
 
 /** How a store is shared with other devices. */
@@ -198,6 +203,8 @@ export interface Synced {
   sent: number;
   /** Memories that another device was told to forget, and that are erased here now too. */
   erased: number;
+  /** How often others were told to forget something. */
+  told: number;
   /** Files that have to wait for others, which may still be on their way. */
   waiting: number;
   /** Files that cannot be read yet. */
@@ -245,7 +252,10 @@ declare class Memories {
   sharing(): Promise<Sharing | null>;
   /** Shares what is new now. Null if that takes more milliseconds. Then the next time goes on from there. */
   sync(patience?: number): Promise<Synced | null>;
-  /** Takes a device off the list, such as one that is lost. It keeps its memories and the code. */
+  /**
+   * Takes a device off the list, such as one that is lost. It keeps its memories and the code, so this keeps nobody
+   * out of a team. `Team.renew` does.
+   */
   removeDevice(id: string): Promise<void>;
 }
 
@@ -316,10 +326,11 @@ export class Calls extends Memories {
   /** Only a team that shares through a folder needs one here: where that folder is on this computer. */
   joinTeam(invitation: string, me: string, folder?: string | null): Promise<Team>;
   /**
-   * Erases what the team has on this device. The others keep it. False if its server is out of reach now, and still
-   * has this device on its list.
+   * Erases what the team has on this device. The others keep it. If something that the user did in it has not reached
+   * them, this fails with an error of the kind "unsent", and the user stays in it, unless it is to be left `anyway`.
+   * False if its server is out of reach now, and still has this device on its list.
    */
-  leaveTeam(team: Team): Promise<boolean>;
+  leaveTeam(team: Team, options?: { anyway?: boolean }): Promise<boolean>;
   /**
    * Gives a team a copy of some of the user's own memories. They have the name of their space there too, or another
    * one if you give it. Once the user forgets one of them, it goes away for the whole team.
@@ -338,7 +349,8 @@ export class Calls extends Memories {
  * what is the user's own.
  *
  * What the members save is `who` "member" to each other, and `by` says which one. To correct or forget one of these
- * memories, use the store. That is then so for everybody in the team.
+ * memories, use the store. That is then so for everybody in the team. What is saved here as a rule is only a
+ * suggestion to the others. An id is good on this device only, for as long as the user is in the team.
  */
 export class Team extends Memories {
   private constructor();

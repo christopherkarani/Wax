@@ -84,7 +84,8 @@ pub struct Why {
 pub struct Answer {
     /// The best first.
     pub hits: Vec<Hit>,
-    /// False if something that was saved just before could not be looked at in time.
+    /// False if something that was saved just before could not be looked at in time, or if the store of a team cannot be
+    /// used. Then [`trouble`](Wax::trouble) says why.
     pub complete: bool,
     /// How many passages were searched.
     pub passages: usize,
@@ -132,6 +133,7 @@ impl Wax {
         let parts = every.parts();
         let asked = Asked::new(&parts, &question);
         let mut found = Vec::new();
+        let enough = ask.limit.saturating_add(8);
         if let Some(asked) = &asked {
             let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
             loop {
@@ -140,6 +142,9 @@ impl Wax {
                 found = results.found;
                 let mut told = HashSet::new();
                 found.retain(|f| told.insert(f.entry));
+                // A little more than asked for, in case some are forgotten at this very moment. What the user shared with
+                // a team is found twice.
+                found = every.without_copies(found, enough, ask)?;
                 // Many passages of one long text may have taken the places of other entries.
                 if found.len() >= ask.limit || !results.more {
                     break;
@@ -149,8 +154,7 @@ impl Wax {
         }
         took.searching = laps.lap();
 
-        // A little more than asked for, in case some are forgotten at this very moment.
-        found.truncate(ask.limit.saturating_add(8));
+        found.truncate(enough);
         let entries = every.entries(&found.iter().map(|f| f.entry).collect::<Vec<_>>())?;
         let mut entries = entries.into_iter().filter(|e| e.current).peekable();
         let mut hits = Vec::new();
@@ -158,10 +162,6 @@ impl Wax {
             let Some(entry) = entries.next_if(|e| e.seq == f.entry) else { continue };
             if hits.len() == ask.limit {
                 break;
-            }
-            // What the user shared with a team is found twice.
-            if every.is_copy(&entry)? {
-                continue;
             }
             let segment = parts[f.part as usize].segment;
             let p = segment.passage(f.passage as usize);
@@ -190,6 +190,7 @@ impl Wax {
             hits.push(Hit { entry, score: f.score, passage, why });
         }
         took.fetching = laps.lap();
+        let complete = complete && every.is_whole();
         Ok(Answer { hits, complete, passages: every.passages(), took })
     }
 }

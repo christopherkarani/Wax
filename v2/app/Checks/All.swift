@@ -569,6 +569,15 @@ extension Check {
         let left = try files(in: bench.folder, holding: ["Kotor"])
         await bench.expect(left.isEmpty, "Ana forgets the berth, and no file of hers or his has it any more.")
         try await bens.remember("The crew meets at the fuel dock.")
+        let away = bench.folder.appending(path: "away")
+        try FileManager.default.moveItem(at: folder, to: away)
+        var isTold = false
+        do { try await ben.leave(bens) } catch let error as WaxError { isTold = error.kind == .unsent }
+        let still = try await bens.memories().map(\.text)
+        await bench.expect(
+            isTold && still.contains("The crew meets at the fuel dock."),
+            "While the folder is away, Ben is told that the others lack something, and stays.")
+        try FileManager.default.moveItem(at: away, to: folder)
         try await ben.leave(bens)
         let gone = try files(in: stores.1, holding: ["fuel dock"])
         try await anas.sync()

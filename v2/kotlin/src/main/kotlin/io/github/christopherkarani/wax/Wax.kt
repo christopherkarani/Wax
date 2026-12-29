@@ -182,10 +182,13 @@ class Wax private constructor(val folder: File, private val store: Store) : Memo
         team(call("join_team", "invitation" to invitation, "me" to me, "folder" to folder?.absolutePath).map("team"))
 
     /**
-     * Erases what the team has on this device. The others keep it. False if its server is out of reach now, and
-     * still has this device on its list.
+     * Erases what the team has on this device. The others keep it. If something that the user did in it has not reached
+     * them, this fails with an error of the kind "unsent", and the user stays in it, unless it is to be left [anyway].
+     * False if its server is out of reach now, and still has this device on its list.
      */
-    fun leaveTeam(team: Team): Boolean = call("leave_team", "team" to team.number).flag("told")
+    @JvmOverloads
+    fun leaveTeam(team: Team, anyway: Boolean = false): Boolean =
+        call("leave_team", "team" to team.number, "anyway" to anyway).flag("told")
 
     /**
      * Gives a team a copy of some of the user's own memories. They have the name of their space there too, or another

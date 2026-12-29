@@ -88,6 +88,7 @@ extension Device {
     /// How far it is, in one line.
     var state: String {
         if isHere { return "This Mac" }
+        if isUnreadable { return "What it has cannot be read now. Its file may still be on its way" }
         let left = [
             behind > 0 ? "\(behind.formatted()) to get" : nil,
             toForget > 0 ? "\(toForget.formatted()) to forget" : nil,
@@ -100,6 +101,7 @@ extension Device {
 extension Synced {
     var news: String {
         "Sent \(sent.formatted()), got \(new.formatted())"
+            + (told > 0 ? ", told the others to forget \(told.formatted())" : "")
             + (erased > 0 ? ", erased \(erased.formatted())" : "")
             + (waiting > 0 ? ". \(waiting.formatted()) files are still on their way" : "")
             + (damaged.isEmpty ? "" : ". Damaged files, which you can delete: " + damaged.map(\.lastPathComponent).formatted())

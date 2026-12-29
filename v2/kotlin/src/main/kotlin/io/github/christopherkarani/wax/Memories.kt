@@ -114,6 +114,7 @@ sealed class Memories {
                 number("new"),
                 number("sent"),
                 number("erased"),
+                number("told"),
                 number("waiting"),
                 number("unreadable"),
                 texts("damaged").map { File(it) },
@@ -123,7 +124,10 @@ sealed class Memories {
         }
     }
 
-    /** Takes a device off the list, such as one that is lost. It keeps its memories and the code. */
+    /**
+     * Takes a device off the list, such as one that is lost. It keeps its memories and the code, so this keeps nobody
+     * out of a team. [Team.renew] does.
+     */
     fun removeDevice(id: String) {
         call("remove_device", "id" to id)
     }
@@ -140,7 +144,8 @@ sealed class Memories {
  * what is the user's own.
  *
  * What the members save is from a [Who.MEMBER] to each other, and [Memory.by] says which one. To correct or forget one
- * of these memories, use [Wax]. That is then so for everybody in the team.
+ * of these memories, use [Wax]. That is then so for everybody in the team. What is saved here as a rule is only a
+ * suggestion to the others. An id is good on this device only, for as long as the user is in the team.
  */
 class Team internal constructor(
     private val wax: Wax,

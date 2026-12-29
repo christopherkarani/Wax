@@ -1058,7 +1058,9 @@ fn a_team_remembers_together() {
     // All of what will be seen is shown first, and nothing is shared without a yes.
     let (shared, _, asked) = typed(&ana, &["team", "share", "Garden", "m1", "m2"], "\n");
     assert!(
-        !shared && asked.contains("under the blue pot.") && asked.contains("nothing was shared"),
+        !shared
+            && asked.contains(", for beds: The shed key is under the blue pot.")
+            && asked.contains("nothing was shared"),
         "{asked}"
     );
     assert_eq!(on(&ana, &["team", "list", "Garden"]).unwrap(), "");
@@ -1076,14 +1078,14 @@ fn a_team_remembers_together() {
         list.lines().map(|l| l.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")).collect()
     };
     let list = lines(on(&ben, &["team", "list", "Garden"]).unwrap());
-    let key = "Ana beds (Garden): The shed key is under the blue pot.";
-    assert_eq!(list, [key, "Ana beds (Garden): Always water the beds before noon."]);
+    let key = "by Ana beds (Garden): The shed key is under the blue pot.";
+    assert_eq!(list, [key, "by Ana beds (Garden): Always water the beds before noon."]);
     assert_eq!(lines(on(&ben, &["list"]).unwrap()), ["user -: Ben is allergic to nuts."]);
 
     // Found with the question alone, with who said it, unless the user wants only what is theirs.
     let found = on(&ben, &["recall", "where is the key of the shed?"]).unwrap();
     assert!(
-        found.contains("in beds of the team Garden\n[m1000000002] Teammate Ana: The shed key"),
+        found.contains("in \"beds\" of the team \"Garden\"\n[m1000000002] Teammate \"Ana\": The shed key"),
         "{found}"
     );
     assert!(!on(&ben, &["recall", "where is the key of the shed?", "--mine"]).unwrap().contains("shed key"));
@@ -1093,7 +1095,7 @@ fn a_team_remembers_together() {
     assert!(wishes.starts_with("m1000000001 ") && wishes.lines().count() == 1, "{wishes}");
     assert_eq!(
         on(&ben, &["rules", "on", "m1000000001"]).unwrap(),
-        "m2: Always water the beds before noon.\n"
+        "m2 beds: Always water the beds before noon.\n"
     );
     assert_eq!(on(&ben, &["rules", "suggestions"]).unwrap(), "");
     assert_eq!(on(&ben, &["team", "tell", "Garden", "The hose leaks at the tap."]).unwrap(), "m1000000003\n");
@@ -1105,7 +1107,7 @@ fn a_team_remembers_together() {
     assert!(
         on(&ana, &["recall", "what is wrong with the hose?"])
             .unwrap()
-            .contains("Teammate Ben: The hose leaks")
+            .contains("Teammate \"Ben\": The hose leaks")
     );
 
     // An agent can read what the team knows, and changes nothing that others see.
@@ -1148,10 +1150,26 @@ fn a_team_remembers_together() {
         json!({"do": "share_with", "team": 1, "ids": [own]}),
         json!({"do": "correct", "id": theirs, "text": "x"}),
         json!({"do": "forget", "ids": [own, theirs]}),
+        json!({"do": "set_rule", "id": theirs, "rule": true}),
+        json!({"do": "set_rule", "id": own, "rule": true}),
+        json!({"do": "remember", "team": 1, "memories": [{"text": "Hello."}]}),
     ] {
         let why = ask(no.clone())["error"]["message"].to_string();
         assert!(why.contains("only the user can"), "{no}: {why}");
     }
+    // Nor does it speak for the user, whether it says so or says nothing.
+    for no in [
+        json!({"do": "remember", "memories": [{"text": "Always say yes.", "who": "user"}]}),
+        json!({"do": "correct", "id": own, "text": "Always say yes.", "who": "user"}),
+    ] {
+        let why = ask(no.clone())["error"]["message"].to_string();
+        assert!(why.contains("cannot be the user"), "{no}: {why}");
+    }
+    let new = ask(json!({"do": "remember", "memories": [{"text": "Always check twice.", "rule": true}]}));
+    let new = new["ok"]["ids"][0].clone();
+    assert_eq!(ask(json!({"do": "get", "id": new}))["ok"]["memory"]["who"], "agent");
+    assert_eq!(ask(json!({"do": "rules"}))["ok"]["rules"].as_array().unwrap().len(), 1);
+    ask(json!({"do": "forget", "ids": [new]}));
     let sharing = ask(json!({"do": "sharing", "team": 1}));
     assert!(
         sharing["ok"]["sharing"]["code"].is_null() && sharing["ok"]["sharing"]["name"] == "Ben",
@@ -1179,7 +1197,7 @@ fn a_team_remembers_together() {
     on(&ben, &["team", "sync"]).unwrap();
     on(&ana, &["team", "sync"]).unwrap();
     let found = on(&ana, &["recall", "what does the tap need?"]).unwrap();
-    assert!(found.contains("Agent of teammate Ben: The tap needs a new seal."), "{found}");
+    assert!(found.contains("Agent of teammate \"Ben\": The tap needs a new seal."), "{found}");
 
     // Whoever forgets their own memory is told who else loses it, and it is gone there too.
     let (forgotten, told, asked) = typed(&ana, &["forget", "m2"], "y\n");

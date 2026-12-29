@@ -165,7 +165,7 @@ private func temporary() -> URL {
     var question = Question("where is the key of the shed?", limit: 1)
     let found = try #require(try await ben.recall(question).hits.first?.memory)
     #expect((found.who, found.by, found.team, found.space) == (.member, "Ana", "Garden", "beds"))
-    #expect(try await ben.brief(question).text.contains("Teammate Ana: The shed key"))
+    #expect(try await ben.brief(question).text.contains("Teammate \"Ana\": The shed key"))
     question.onlyOwn = true
     #expect(try await ben.recall(question).hits.isEmpty)
     #expect(try await garden.memories().map(\.by) == ["Ben", "Ana"])

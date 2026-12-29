@@ -300,10 +300,14 @@ class Device:
     """How many memories are here that it does not have yet."""
     to_forget: int
     """How often it was asked to forget something that it may still have."""
+    unreadable: bool
+    """What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+    asked to forget."""
 
     @staticmethod
     def _from(d: dict[str, Any]) -> Device:
-        return Device(d["id"], d["name"], d["here"], from_ms(d["at"]), d["behind"], d["to_forget"])  # type: ignore[arg-type]
+        at = from_ms(d["at"])
+        return Device(d["id"], d["name"], d["here"], at, d["behind"], d["to_forget"], d["unreadable"])  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,6 +342,8 @@ class Synced:
     sent: int
     erased: int
     """Memories that another device was told to forget, and that are erased here now too."""
+    told: int
+    """How often others were told to forget something."""
     waiting: int
     """Files that have to wait for others, which may still be on their way."""
     unreadable: int

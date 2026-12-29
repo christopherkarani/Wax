@@ -240,7 +240,7 @@ class WaxTests(unittest.TestCase):
             found = ben.recall("where is the key of the shed?", limit=1).hits[0].memory
             self.assertEqual((found.who, found.by, found.team, found.space), ("member", "Ana", "Garden", "beds"))
             self.assertEqual(ben.recall("where is the key of the shed?", only_own=True).hits, [])
-            self.assertIn("Teammate Ana: The shed key", ben.brief("where is the key of the shed?").text)
+            self.assertIn('Teammate "Ana": The shed key', ben.brief("where is the key of the shed?").text)
             self.assertEqual([m.by for m in garden.memories()], ["Ben", "Ana"])
             self.assertEqual([d.name for d in garden.sharing().devices], ["Ana", "Ben"])
 

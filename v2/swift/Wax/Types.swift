@@ -445,11 +445,15 @@ public struct Device: Decodable, Hashable, Sendable, Identifiable {
     public let behind: Int
     /// How often it was asked to forget something that it may still have.
     public let toForget: Int
+    /// What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+    /// asked to forget.
+    public let isUnreadable: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, at, behind
         case isHere = "here"
         case toForget = "to_forget"
+        case isUnreadable = "unreadable"
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -459,6 +463,7 @@ public struct Device: Decodable, Hashable, Sendable, Identifiable {
         at = try Date(timeIntervalSince1970: Double(c.decode(Int64.self, forKey: .at)) / 1000)
         behind = try c.decode(Int.self, forKey: .behind)
         toForget = try c.decode(Int.self, forKey: .toForget)
+        isUnreadable = try c.decode(Bool.self, forKey: .isUnreadable)
     }
 }
 
@@ -470,6 +475,8 @@ public struct Synced: Decodable, Hashable, Sendable {
     public let sent: Int
     /// Memories that another device was told to forget, and that are erased here now too.
     public let erased: Int
+    /// How often others were told to forget something.
+    public let told: Int
     /// Files that cannot be read yet, or that have to wait for others. They may still be on their way.
     public let waiting: Int
     /// Files that nobody could read for a long time. They must be damaged, and the user can delete them.
@@ -479,7 +486,7 @@ public struct Synced: Decodable, Hashable, Sendable {
     public let devices: [Device]
 
     enum CodingKeys: String, CodingKey {
-        case new, sent, erased, waiting, unreadable, damaged, devices
+        case new, sent, erased, told, waiting, unreadable, damaged, devices
         case isClean = "clean"
     }
     public init(from decoder: any Decoder) throws {
@@ -487,6 +494,7 @@ public struct Synced: Decodable, Hashable, Sendable {
         new = try c.decode(Int.self, forKey: .new)
         sent = try c.decode(Int.self, forKey: .sent)
         erased = try c.decode(Int.self, forKey: .erased)
+        told = try c.decode(Int.self, forKey: .told)
         waiting = try c.decode(Int.self, forKey: .waiting) + c.decode(Int.self, forKey: .unreadable)
         damaged = try c.decode([String].self, forKey: .damaged).map { URL(filePath: $0) }
         isClean = try c.decode(Bool.self, forKey: .isClean)
@@ -508,6 +516,10 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
         case paused
         /// The folder that the store is shared through cannot be used now.
         case folder
+        /// The server that the store is shared through cannot be used now.
+        case server
+        /// Something that the user did has not reached the others yet. See ``WaxStore/leave(_:anyway:)``.
+        case unsent
         case model
         case notFound = "not_found"
         case invalid

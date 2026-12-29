@@ -213,6 +213,11 @@ data class Device(
     val behind: Long,
     /** How often it was asked to forget something that it may still have. */
     val toForget: Long,
+    /**
+     * What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+     * asked to forget.
+     */
+    val isUnreadable: Boolean,
 )
 
 /** How a store is shared with other devices. */
@@ -242,6 +247,8 @@ data class Synced(
     val sent: Long,
     /** Memories that another device was told to forget, and that are erased here now too. */
     val erased: Long,
+    /** How often others were told to forget something. */
+    val told: Long,
     /** Files that have to wait for others, which may still be on their way. */
     val waiting: Long,
     /** Files that cannot be read yet. */

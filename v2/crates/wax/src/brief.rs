@@ -354,7 +354,8 @@ impl Wax {
             };
         }
         took.fetching = laps.lap();
-        (brief.complete, brief.passages, brief.took) = (complete, every.passages(), took);
+        brief.complete = complete && every.is_whole();
+        (brief.passages, brief.took) = (every.passages(), took);
         Ok(brief)
     }
 
@@ -428,8 +429,8 @@ impl Place<'_> {
     fn name(&self) -> String {
         match (self.0, self.1) {
             (None, space) => name(space),
-            (Some(team), "") => format!("the team {}", name(team)),
-            (Some(team), space) => format!("{} of the team {}", name(space), name(team)),
+            (Some(team), "") => format!("the team {}", quoted(team)),
+            (Some(team), space) => format!("{} of the team {}", quoted(space), quoted(team)),
         }
     }
 }
@@ -452,9 +453,7 @@ fn speaker(e: &Entry) -> String {
     if e.team.is_none() {
         return who.into();
     }
-    // They chose the name themselves, so it must not look like anything else.
-    let by = name(&e.by.as_deref().unwrap_or("").replace(':', " "));
-    let by = if by.is_empty() { "without a name" } else { &by };
+    let by = e.by.as_deref().map_or("without a name".into(), quoted);
     if e.who == Who::Member { format!("{who} {by}") } else { format!("{who} of teammate {by}") }
 }
 
@@ -630,11 +629,21 @@ fn place(out: &mut String, at: Place) {
 
 /// The name of a space as a heading shows it.
 fn name(space: &str) -> String {
+    shown(space, NAME)
+}
+/// A name that somebody else chose, so that nobody takes it for anything but a name.
+pub fn quoted(name: &str) -> String {
+    let bare = shown(name, NAME)
+        .replace(['"', '“', '”', '„', '«', '»', ':', '[', ']', '(', ')', '<', '>', '{', '}'], " ");
+    format!("\"{}\"", bare.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+/// The beginning of a name, on one line, without what nobody can see.
+pub(crate) fn shown(name: &str, most: usize) -> String {
     let mut out = String::new();
     // A few more characters than are shown, because some may not be seen.
-    clean(&mut out, &space.chars().take(4 * NAME).collect::<String>());
-    let mut out = out.replace("\n  ", " ");
-    if let Some((end, _)) = out.char_indices().nth(NAME) {
+    clean(&mut out, &name.chars().take(4 * most).collect::<String>());
+    let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = out.char_indices().nth(most) {
         out.truncate(end);
         out.push('…');
     }

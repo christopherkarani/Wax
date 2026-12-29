@@ -167,8 +167,8 @@ export class Calls extends Memories {
     return this.#team((await this[CALL]("join_team", { invitation, me, folder: at })).team);
   }
 
-  async leaveTeam(team) {
-    return (await this[CALL]("leave_team", { team: team.number })).told;
+  async leaveTeam(team, { anyway = false } = {}) {
+    return (await this[CALL]("leave_team", { team: team.number, anyway })).told;
   }
 
   async shareWith(team, ids, { space } = {}) {

@@ -15,41 +15,76 @@ use wax::{
 /// How many requests are worked on at the same time.
 const AT_ONCE: usize = 8;
 
-/// Answers one request. With whom the memories are shared is for the user to say, so an agent cannot change
-/// that in this way either, or learn what it takes to read them. Nor can it change what others in a team rely on.
+/// Answers one request. What only the user can decide or say, an agent cannot do in this way either.
 pub fn answer(wax: &Wax, request: &str) -> String {
-    let what = if is_agent() { object(request).ok() } else { None };
-    match what.as_ref().and_then(|r| r.get("do")?.as_str()) {
-        Some(
-            "share" | "join_sharing" | "remove_device" | "stop_sharing" | "begin_team" | "join_team"
-            | "leave_team" | "invitation" | "renew_team" | "share_with",
-        ) => failure(&Error::Invalid(
-            "an agent runs this program, and only the user can decide with whom memories are shared",
-        ))
-        .to_string(),
-        Some("correct" | "forget") if what.as_ref().is_some_and(|r| is_for_others(wax, r)) => {
-            failure(&Error::Invalid(
-                "an agent runs this program, and only the user can change what belongs to a team",
-            ))
-            .to_string()
+    if !is_agent() {
+        return wax.call(request);
+    }
+    // What cannot be read is wrong for everybody.
+    let Ok(mut what) = object(request) else { return wax.call(request) };
+    if let Err(why) = is_for_agents(wax, &mut what) {
+        return failure(&Error::Invalid(why)).to_string();
+    }
+    let is_sharing = what.get("do").is_some_and(|d| d == "sharing");
+    let reply = wax.call(&Value::Object(what).to_string());
+    if !is_sharing {
+        return reply;
+    }
+    // It takes no more than this to read them.
+    let mut reply: Value = serde_json::from_str(&reply).unwrap_or_default();
+    if let Some(code) = reply.pointer_mut("/ok/sharing/code") {
+        *code = Value::Null;
+    }
+    reply.to_string()
+}
+
+/// Why an agent may not ask for this, if it may not. Whatever it saves without saying who said it is not the user's.
+fn is_for_agents(wax: &Wax, request: &mut Map<String, Value>) -> Result<(), &'static str> {
+    let what = request.get("do").and_then(Value::as_str).unwrap_or("").to_owned();
+    match &*what {
+        "share" | "join_sharing" | "remove_device" | "stop_sharing" | "begin_team" | "join_team"
+        | "leave_team" | "invitation" | "renew_team" | "share_with" => {
+            Err("an agent runs this program, and only the user can decide with whom memories are shared")
         }
-        Some("sharing") => {
-            let mut reply: Value = serde_json::from_str(&wax.call(request)).unwrap_or_default();
-            if let Some(code) = reply.pointer_mut("/ok/sharing/code") {
-                *code = Value::Null;
-            }
-            reply.to_string()
+        "remember" if request.contains_key("team") => {
+            Err("an agent runs this program, and only the user can decide what others get to see")
         }
-        _ => wax.call(request),
+        "correct" | "forget" if is_for_others(wax, request, what == "forget") => {
+            Err("an agent runs this program, and only the user can change what belongs to a team")
+        }
+        "set_rule" => Err("an agent runs this program, and only the user can say what is a rule"),
+        "remember" => {
+            let all = request.get_mut("memories").and_then(Value::as_array_mut).into_iter().flatten();
+            all.filter_map(Value::as_object_mut).try_for_each(not_the_user)
+        }
+        "correct" => not_the_user(request),
+        _ => Ok(()),
+    }
+}
+
+fn not_the_user(said: &mut Map<String, Value>) -> Result<(), &'static str> {
+    match said.get("who") {
+        None | Some(Value::Null) => {
+            said.insert("who".into(), "agent".into());
+            Ok(())
+        }
+        Some(who) if who == "user" => {
+            Err("an agent runs this program, so it cannot be the user who says this")
+        }
+        Some(_) => Ok(()),
     }
 }
 
 /// Whether something that a request names by its `id` or in its `ids` is lost to others too if it goes.
-fn is_for_others(wax: &Wax, request: &Map<String, Value>) -> bool {
+fn is_for_others(wax: &Wax, request: &Map<String, Value>, goes: bool) -> bool {
     let many = request.get("ids").and_then(Value::as_array).into_iter().flatten();
-    let ids = request.get("id").into_iter().chain(many).filter_map(|id| id.as_str()?.parse().ok());
+    let mut ids = request.get("id").into_iter().chain(many).filter_map(|id| id.as_str()?.parse().ok());
+    let is = |id: Id| -> wax::Result<bool> {
+        let e = wax.get(id)?;
+        Ok(e.is_some_and(|e| e.team.is_some()) || goes && wax.is_changed_by_others(id)?)
+    };
     // What cannot be looked up now is not changed either.
-    ids.into_iter().any(|id: Id| wax.get(id).map_or(true, |e| e.is_some_and(|e| e.team.is_some())))
+    ids.any(|id| is(id).unwrap_or(true))
 }
 
 /// Answers each line of `lines` with one line. Requests with a `call` in them, which may be anything, are

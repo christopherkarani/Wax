@@ -172,7 +172,7 @@ class WaxTest {
             val found = ben.recall(question, limit = 1).hits.single().memory
             assertEquals(listOf(Who.MEMBER, "Ana", "Garden", "beds"), listOf(found.who, found.by, found.team, found.space))
             assertEquals(emptyList<Hit>(), ben.recall(question, where = Where(onlyOwn = true)).hits)
-            assertTrue("Teammate Ana: The shed key" in ben.brief(question).text)
+            assertTrue("Teammate \"Ana\": The shed key" in ben.brief(question).text)
             assertEquals(listOf("Ben", "Ana"), garden.memories().map { it.by })
             assertEquals(listOf("Ana", "Ben"), garden.sharing()!!.devices.map { it.name })
 

@@ -153,7 +153,8 @@ class _Memories:
         return _read(Synced, done | {"devices": [Device._from(d) for d in done["devices"]]})
 
     def remove_device(self, id: str) -> None:
-        """Takes a device off the list, such as one that is lost. It keeps its memories and the code."""
+        """Takes a device off the list, such as one that is lost. It keeps its memories and the code, so this keeps
+        nobody out of a team. :meth:`Team.renew` does."""
         self._call("remove_device", id=id)
 
     # Upkeep
@@ -324,10 +325,11 @@ class Wax(_Memories):
         folder = None if folder is None else _path(folder)
         return Team(self, self._call("join_team", invitation=invitation, me=me, folder=folder)["team"])
 
-    def leave_team(self, team: Team) -> bool:
-        """Erases what the team has on this computer. The others keep it. False if its server is out of reach now,
-        and still has this device on its list."""
-        return bool(self._call("leave_team", team=team.number)["told"])
+    def leave_team(self, team: Team, anyway: bool = False) -> bool:
+        """Erases what the team has on this computer. The others keep it. If something that the user did in it has
+        not reached them, this fails with an error of the kind "unsent", and the user stays in it, unless it is to be
+        left `anyway`. False if its server is out of reach now, and still has this device on its list."""
+        return bool(self._call("leave_team", team=team.number, anyway=anyway)["told"])
 
     def share_with(self, team: Team, *ids: str, space: str | None = None) -> Saved:
         """Gives a team a copy of some of the user's own memories. They have the name of their space there too, or
@@ -351,7 +353,8 @@ class Team(_Memories):
     that along with what is the user's own.
 
     What the members save is `who` "member" to each other, and `by` says which one. To correct or forget one of
-    these memories, use :class:`Wax`. That is then so for everybody in the team."""
+    these memories, use :class:`Wax`. That is then so for everybody in the team. What is saved here as a rule is only
+    a suggestion to the others. An id is good on this computer only, for as long as the user is in the team."""
 
     number: int
     name: str

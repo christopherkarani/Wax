@@ -245,7 +245,7 @@ impl Server {
         let mut all = tools();
         let teams = wax::teams_in(&self.folder);
         if let (Some(all), false) = (all.as_array_mut(), teams.is_empty()) {
-            let names: Vec<String> = teams.iter().map(|t| line(&t.name, 40)).collect();
+            let names: Vec<String> = teams.iter().map(|t| wax::quoted(&t.name)).collect();
             all.push(tell_team(&names));
         }
         all
@@ -374,6 +374,9 @@ impl Server {
                 if users.is_none_or(|u| u.seq == old.seq) {
                     sure(&old, &f.words)?;
                 }
+                if wax.is_changed_by_others(old.id)? {
+                    return Err(format!("Nothing was erased. Somebody in a team has changed their copy of {}, which would be erased too, so only the user can do this, in the Wax app or in a terminal.", name::Name(old.seq)).into());
+                }
                 let copies = wax.shared_with(old.id)?;
                 let versions = all.iter().filter(|e| e.text.is_some()).count();
                 wax.forget(&[old.id])?;
@@ -418,9 +421,19 @@ impl Server {
         let mut text = String::new();
         if let Some((name, false)) = &one {
             let all = wax.spaces()?;
+            let teams = wax.teams_with(name)?;
             let others: Vec<String> =
                 all.iter().filter(|(s, _)| !s.is_empty()).take(12).map(|(s, _)| line(s, 60)).collect();
-            text += &format!("Nothing is saved for the project {} yet.", line(name, 60));
+            text += &if teams.is_empty() {
+                format!("Nothing is saved for the project {} yet.", line(name, 60))
+            } else {
+                let teams: Vec<_> = teams.iter().map(|t| wax::quoted(&t.name)).collect();
+                format!(
+                    "Only the team {} has something for the project {}.",
+                    teams.join(" and "),
+                    line(name, 60)
+                )
+            };
             if !others.is_empty() {
                 text += &format!(
                     " These have memories: {}. With {EVERY} as the project, recall looks in all.",
@@ -579,7 +592,7 @@ fn tell_team(teams: &[String]) -> Value {
         "name": "tell_team",
         "title": "Tell a team",
         "description": format!(
-            "Saves something in the memory that the user shares with other people. Only for when the user asks to tell them. Teams: {}.",
+            "Saves something in the memory that the user shares with other people. Only for when the user asks to tell them. These are the names of the teams, which other people chose: {}.",
             teams.join(", ")
         ),
         "inputSchema": {

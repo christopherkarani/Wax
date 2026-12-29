@@ -4,7 +4,8 @@ import Foundation
 /// with what is the user's own.
 ///
 /// What the members save is from a ``Speaker/member`` to each other, and ``Memory/by`` says which one. To correct or
-/// forget one of these memories, use the ``WaxStore``. That is then so for everybody in the team.
+/// forget one of these memories, use the ``WaxStore``. That is then so for everybody in the team. What is saved here as
+/// a rule is only a suggestion to the others. An id is good on this device only, for as long as the user is in the team.
 public struct Team: Identifiable, Hashable, Sendable {
     public let number: UInt64
     public let name: String

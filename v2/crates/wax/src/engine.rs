@@ -6,12 +6,12 @@ use crate::{
     teams::{self, Membership},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::{Range, RangeInclusive},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -53,6 +53,10 @@ pub(crate) struct Shared {
     /// The team whose store this is, unless it is the user's own, which knows those of all teams.
     pub team: Option<Membership>,
     pub teams: Mutex<Vec<Arc<Wax>>>,
+    /// Stores of teams that the user is just joining.
+    pub entering: Mutex<Vec<Weak<Wax>>>,
+    /// How far this store and that of each team had come when somebody last [looked](Self::follow) what has to go.
+    pub followed: Mutex<HashMap<u64, (u64, u64)>>,
     pub reader: Arc<Reader>,
     pub threads: usize,
     state: Mutex<State>,
@@ -79,7 +83,7 @@ struct State {
     failed: usize,
     /// What went wrong the last time the background thread did something, if it did.
     trouble: Option<String>,
-    /// Why the store of a team cannot be opened.
+    /// What is wrong with the store of a team: why it cannot be opened, or if it is this one, why it cannot be used.
     team_trouble: Option<String>,
     /// The same for sharing with other devices.
     sharing_trouble: Option<String>,
@@ -100,6 +104,7 @@ struct State {
 impl Wax {
     /// Opens the store in `folder`, or makes one if there is none.
     pub fn open(folder: &Path, reader: Arc<Reader>) -> Result<Self> {
+        teams::is_own(folder)?;
         teams::clear(folder);
         Self::with(Store::open(folder, reader.codes())?, reader, None, Arc::default(), None)
     }
@@ -107,6 +112,7 @@ impl Wax {
     /// The same, for someone who would rather go without than wait long: whatever is done with the
     /// store fails if another program is writing all through `patience`.
     pub fn open_for(folder: &Path, reader: Arc<Reader>, patience: Duration) -> Result<Self> {
+        teams::is_own(folder)?;
         let store = Store::open_for(folder, reader.codes(), patience)?;
         Self::with(store, reader, Some(patience), Arc::default(), None)
     }
@@ -157,6 +163,8 @@ impl Wax {
             paused,
             team,
             teams: Mutex::default(),
+            entering: Mutex::default(),
+            followed: Mutex::default(),
             reader,
             threads,
             state,
@@ -181,7 +189,9 @@ impl Wax {
         let s = &self.shared;
         let saved = if s.team.is_some() {
             let noted = |n: &New| Ok(New { meta: s.notes(n.meta.as_deref())?, ..n.clone() });
-            s.store()?.save(&all.iter().map(noted).collect::<Result<Vec<_>>>()?)?
+            let mut saved = s.store()?.save(&all.iter().map(noted).collect::<Result<Vec<_>>>()?)?;
+            saved.ids.iter_mut().for_each(|id| *id = s.masked(*id));
+            saved
         } else {
             s.store()?.save(all)?
         };
@@ -191,17 +201,20 @@ impl Wax {
     /// Replaces the text of a memory. The old text stays in its history, but is no longer found. If it is in a team,
     /// this is for everybody in it, but if the user has [shared](Self::share_with) a copy, that stays as it is.
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
-        let home = self.home_of(id)?.ok_or(Error::NotFound(id))?;
+        let (home, there) = self.home_of(id)?.ok_or(Error::NotFound(id))?;
         // Who says so now, which may be somebody else than before.
         let notes = if home.team.is_some() {
-            let before = home.store()?.entry(id)?.and_then(|e| home.dressed(e).meta);
+            let before = home.store()?.entry(there)?.and_then(|e| home.dressed(e).meta);
             home.notes(before.as_deref())?
         } else {
             None
         };
-        let id = home.store()?.correct_with(id, text, who, notes.as_deref())?;
+        let new = home.store()?.correct_with(there, text, who, notes.as_deref());
         home.wake();
-        Ok(id)
+        new.map(|new| home.masked(new)).map_err(|e| match e {
+            Error::NotFound(_) => Error::NotFound(id),
+            e => e,
+        })
     }
     /// Erases memories and every older version of them, for good, and the copies that the user has
     /// [shared](Self::share_with) with teams. What is in a team is erased for everybody in it.
@@ -223,11 +236,11 @@ impl Wax {
     /// had said it, the user now says it too, in its place, and this gives back the new id. If it is in a team, that
     /// stays as it is, and the user's own store has it as well from then on.
     pub fn set_rule(&self, id: Id, rule: bool) -> Result<Id> {
-        let home = self.home_of(id)?.ok_or(Error::NotFound(id))?;
+        let (home, there) = self.home_of(id)?.ok_or(Error::NotFound(id))?;
         let id = if Arc::ptr_eq(&home, &self.shared) {
-            home.store()?.set_rule(id, rule)?
+            home.masked(home.store()?.set_rule(there, rule)?)
         } else {
-            self.set_team_rule(&home, id, rule)?
+            self.set_team_rule(&home, there, rule)?
         };
         self.shared.wake();
         Ok(id)
@@ -241,8 +254,8 @@ impl Wax {
     }
 
     pub fn get(&self, id: Id) -> Result<Option<Entry>> {
-        let Some(home) = self.home_of(id)? else { return Ok(None) };
-        Ok(home.store()?.entry(id)?.map(|e| home.dressed(e)))
+        let Some((home, there)) = self.home_of(id)? else { return Ok(None) };
+        Ok(home.store()?.entry(there)?.map(|e| home.dressed(e)))
     }
     /// The memory with this number, its [`seq`](Entry::seq), unless it was forgotten.
     pub fn numbered(&self, seq: u64) -> Result<Option<Entry>> {
@@ -259,8 +272,8 @@ impl Wax {
     }
     /// Every version of a memory, the oldest first.
     pub fn history(&self, id: Id) -> Result<Vec<Entry>> {
-        let Some(home) = self.home_of(id)? else { return Ok(Vec::new()) };
-        Ok(home.all_dressed(home.store()?.history(id)?))
+        let Some((home, there)) = self.home_of(id)? else { return Ok(Vec::new()) };
+        Ok(home.all_dressed(home.store()?.history(there)?))
     }
     /// The newest first. What is in a team is not among them, but in its [own store](Self::team).
     pub fn list(&self, page: Page) -> Result<Vec<Entry>> {
@@ -319,15 +332,15 @@ impl Wax {
                 return Ok(false);
             }
         }
-        for t in self.shared.teams() {
-            if !t.settle(end.saturating_duration_since(Instant::now()))? {
-                return Ok(false);
-            }
-        }
+        let mut whole = true;
+        self.shared.each_team(|t, _| {
+            whole &= t.settle(end.saturating_duration_since(Instant::now()))?;
+            Ok(())
+        })?;
         if ALONE {
-            self.shared.follow_teams()?;
+            self.shared.follow()?;
         }
-        Ok(true)
+        Ok(whole)
     }
 
     /// Stops everything that is done with the store, and returns once no file of it is open. Until
@@ -370,10 +383,15 @@ impl Wax {
     pub fn check(&self) -> Result<usize> {
         let mut bad = self.shared.store()?.check()?;
         self.shared.wake();
+        // All of them, whatever is wrong with one.
+        let mut lost = Ok(());
         for t in self.shared.teams() {
-            bad += t.check()?;
+            match t.check() {
+                Ok(n) => bad += n,
+                Err(e) => lost = Err(e),
+            }
         }
-        Ok(bad)
+        lost.map(|()| bad)
     }
 }
 
@@ -453,6 +471,10 @@ impl Shared {
     /// What is wrong with the store of a team, or that nothing is.
     pub fn note_trouble(&self, trouble: Option<String>) {
         self.state().team_trouble = trouble;
+    }
+    /// Whether the store of a team could not be opened the last time.
+    pub fn lacks_a_team(&self) -> bool {
+        self.team.is_none() && self.state().team_trouble.is_some()
     }
     pub fn sharing_trouble(&self) -> Option<String> {
         self.state().sharing_trouble.clone()
@@ -683,7 +705,7 @@ impl Shared {
             more = self.store()?.find_rules()?;
         }
         // This also opens the stores of teams that another program has joined, which then share by themselves.
-        self.follow_teams()?;
+        self.follow()?;
         while !self.stops() {
             // Not only once all is read. That can take hours after an import, and others wait for what was forgotten.
             self.share_some()?;

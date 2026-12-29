@@ -311,6 +311,9 @@ enum Together {
     /// Leave a team. What it remembers is erased here, and the others keep it
     Leave {
         team: String,
+        /// Even if something that you saved or forgot in it has not reached the others
+        #[arg(long)]
+        anyway: bool,
         /// Do not ask first
         #[arg(long)]
         yes: bool,
@@ -637,9 +640,13 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
         What::Rules { change: Some(Change::On { memory }), .. } => {
             let old = name::current(&wax, &memory)?;
             // If an agent said it, the user now says it too, which is a new memory.
-            let id = wax.set_rule(old.id, true)?;
+            let (id, is_of_team) = (wax.set_rule(old.id, true)?, old.team.is_some());
             wax.settle(Duration::from_secs(1))?;
-            writeln!(out, "{}: {}", name::of(&wax, id)?, line(old.text.as_deref().unwrap_or(""), ALL))?;
+            let new = wax.get(id)?.unwrap_or(old);
+            let (name, text) = (name::Name(new.seq), line(new.text.as_deref().unwrap_or(""), ALL));
+            // The team may have another name for the project.
+            let of = if is_of_team { format!(" {}", space_of(&new)) } else { String::new() };
+            writeln!(out, "{name}{of}: {text}")?;
         }
         What::Rules { change: Some(Change::Off { memory }), .. } => {
             wax.set_rule(name::current(&wax, &memory)?.id, false)?;
@@ -687,6 +694,12 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             let all: Vec<Entry> =
                 memories.iter().map(|m| name::current(&wax, m)).collect::<Result<_, _>>()?;
             all.iter().try_for_each(for_the_user)?;
+            for e in &all {
+                if is_agent() && wax.is_changed_by_others(e.id)? {
+                    let name = name::Name(e.seq);
+                    return Err(format!("somebody in a team has changed their copy of {name}, which would be erased too, so only the user can do this, in a terminal where no agent runs commands or in the Wax app").into());
+                }
+            }
             // Where it is erased for others too.
             let mut teams = Vec::new();
             for e in &all {
@@ -713,10 +726,9 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             let f = wax.forget(&all.iter().map(|e| e.id).collect::<Vec<_>>())?;
             writeln!(out, "Erased {}.", count(f.ids.len(), "memory", "memories"))?;
             if !f.complete {
-                writeln!(
-                    out,
-                    "Another program still uses an old index file. It is erased when that is closed."
-                )?;
+                let why = wax.trouble();
+                let why = why.unwrap_or("another program still uses an old index file".into());
+                writeln!(out, "Not every copy is gone yet: {why}. Wax erases the rest later.")?;
             }
             out.flush()?;
             sync::after_forgetting(&wax, out)?;
@@ -852,7 +864,8 @@ fn who(e: &Entry) -> String {
     };
     let by = e.by.as_deref().map(|b| line(b, 40)).filter(|b| !b.is_empty());
     match (who, by) {
-        ("", by) => by.unwrap_or_else(|| "somebody".into()),
+        // Or somebody who is called so would seem to be the user.
+        ("", by) => format!("by {}", by.unwrap_or_else(|| "somebody".into())),
         (who, None) => who.into(),
         (who, Some(by)) => format!("{who} of {by}"),
     }

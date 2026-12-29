@@ -390,6 +390,10 @@ pub struct Shelves {
     pub not_thread: Option<String>,
 }
 impl Shelves {
+    /// Whether they are where an entry is.
+    pub fn have(&self, e: &Entry) -> bool {
+        self.fits(&e.space, &e.thread, e.who)
+    }
     fn fits(&self, space: &str, thread: &str, who: Who) -> bool {
         (self.spaces.is_empty() || self.spaces.iter().any(|s| s == space))
             && (self.who.is_empty() || self.who.contains(&who))
@@ -674,6 +678,18 @@ pub(crate) fn note_rules(t: &Transaction, seq: u64, text: &str, marked: Option<b
 }
 
 /// Something that stays the same while a file is written or renamed, but differs for a copy.
+/// The first text that comes after all with this beginning: the same, but with a later last character.
+fn after_all(begins: &str) -> Result<String> {
+    let mut end: Vec<char> = begins.chars().collect();
+    loop {
+        match end.pop().map(|c| (c..=char::MAX).nth(1)) {
+            None => return Err(Error::Invalid("this is no beginning of a key")),
+            Some(None) => {}
+            Some(Some(next)) => return Ok(end.iter().chain([&next]).collect()),
+        }
+    }
+}
+
 fn this_file(path: &Path) -> Result<String> {
     let m = std::fs::metadata(path)?;
     let made = m.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
@@ -1154,17 +1170,25 @@ impl Store {
     /// still be found or not.
     pub fn with_key(&self, begins: &str) -> Result<Vec<Entry>> {
         let r = self.reader();
-        // The first text that comes after all of them: the same, but with a later last character.
-        let mut end: Vec<char> = begins.chars().collect();
-        let end: String = loop {
-            match end.pop().map(|c| (c..=char::MAX).nth(1)) {
-                None => return Err(Error::Invalid("this is no beginning of a key")),
-                Some(None) => {}
-                Some(Some(next)) => break end.iter().chain([&next]).collect(),
-            }
-        };
+        let end = after_all(begins)?;
         let mut q = r.db.prepare_cached(&format!("{ENTRY} WHERE key >= ? AND key < ? ORDER BY log.seq"))?;
         Ok(q.query_map([begins, &end], entry)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The same, but only their ids and keys.
+    pub fn keys(&self, begins: &str) -> Result<Vec<(Id, String)>> {
+        let r = self.reader();
+        let end = after_all(begins)?;
+        let mut q = r.db.prepare_cached("SELECT id, key FROM log WHERE key >= ? AND key < ? ORDER BY seq")?;
+        let keys = q.query_map([begins, &end], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(keys.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether something was here and is forgotten.
+    pub fn is_forgotten(&self, id: Id) -> Result<bool> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT 1 FROM log WHERE id = ? AND kind < 2 AND text IS NULL")?;
+        Ok(q.exists([id])?)
     }
 
     pub fn entry(&self, id: Id) -> Result<Option<Entry>> {

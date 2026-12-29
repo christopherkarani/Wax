@@ -196,7 +196,7 @@ test("a team remembers together", async (t) => {
   const { memory } = (await ben.recall(question, { limit: 1 })).hits[0];
   assert.deepEqual([memory.who, memory.by, memory.team, memory.space], ["member", "Ana", "Garden", "beds"]);
   assert.deepEqual((await ben.recall(question, { onlyOwn: true })).hits, []);
-  assert.match((await ben.brief(question)).text, /Teammate Ana: The shed key/);
+  assert.match((await ben.brief(question)).text, /Teammate "Ana": The shed key/);
   assert.deepEqual((await garden.memories()).map((m) => m.by), ["Ben", "Ana"]);
   assert.deepEqual((await garden.sharing()).devices.map((d) => d.name), ["Ana", "Ben"]);
 

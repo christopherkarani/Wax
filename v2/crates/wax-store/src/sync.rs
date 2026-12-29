@@ -97,6 +97,9 @@ pub struct Device {
     pub behind: u64,
     /// How often it was asked to forget something that it may still have.
     pub to_forget: u64,
+    /// What it says of itself cannot be read now, as if the service took it off this disk or has yet to
+    /// bring it. Then its name is made up, and it may still have all that it was asked to forget.
+    pub unreadable: bool,
 }
 
 /// What came of making a store the same as its other copies.
@@ -108,6 +111,8 @@ pub struct Synced {
     pub sent: usize,
     /// Memories that others had forgotten, and that are erased here now.
     pub erased: usize,
+    /// How often others were told to forget something.
+    pub told: usize,
     /// Files that have to wait for others, which should come soon.
     pub waiting: usize,
     /// Files that cannot be read. They may still be on their way.
@@ -149,6 +154,13 @@ struct Part {
     by: Option<Id>,
     lines: Vec<Line>,
 }
+
+/// What the files in `devices` say, and those that cannot be read.
+struct Devices {
+    known: BTreeMap<Id, About>,
+    unreadable: Vec<Id>,
+}
+
 impl Part {
     fn ranges(&self) -> BTreeMap<Id, Ranges> {
         let mut all: BTreeMap<Id, Ranges> = BTreeMap::new();
@@ -293,9 +305,9 @@ impl Folder {
     }
 
     /// Has the service bring what is in its files, on the side.
-    fn bring(&self) -> Result<()> {
+    fn bring(&self, some: &[&str]) -> Result<()> {
         let mut away = Vec::new();
-        for within in ["devices", "log"] {
+        for within in some {
             for f in fs::read_dir(self.at.join(within))? {
                 let f = f?;
                 if f.metadata().is_ok_and(|m| is_away(&m) && m.len() <= LARGEST) {
@@ -307,14 +319,22 @@ impl Folder {
         Ok(())
     }
 
-    fn devices(&self) -> Result<BTreeMap<Id, About>> {
-        let mut all = BTreeMap::new();
+    fn devices(&self) -> Result<Devices> {
+        let mut all = Devices { known: BTreeMap::new(), unreadable: Vec::new() };
         for id in self.list("devices")? {
-            if let Got::There(what) = self.read(&device_name(id))?
-                && let Ok(about) = serde_json::from_slice(&what)
-            {
-                all.insert(id, about);
+            let about = match self.read(&device_name(id))? {
+                Got::There(what) => serde_json::from_slice(&what).ok(),
+                Got::Gone => continue,
+                Got::Unreadable => None,
+            };
+            match about {
+                Some(about) => _ = all.known.insert(id, about),
+                None => all.unreadable.push(id),
             }
+        }
+        // They tell what everybody has. Nothing else asks for them while there is nothing to share.
+        if !all.unreadable.is_empty() {
+            self.bring(&["devices"])?;
         }
         Ok(all)
     }
@@ -449,7 +469,7 @@ impl Store {
         Ok(self.shared_folder()?.map(|(s, _)| s))
     }
 
-    fn shared_folder(&self) -> Result<Option<(Sharing, Id)>> {
+    pub(crate) fn shared_folder(&self) -> Result<Option<(Sharing, Id)>> {
         let r = self.reader();
         let mut q = r.db.prepare_cached("SELECT place, code, name, id, server FROM shared")?;
         let row = |r: &Row| {
@@ -493,8 +513,7 @@ impl Store {
             fs::create_dir_all(folder.join(within))?;
         }
         write(&folder.join("wax.json"), &serde_json::to_vec_pretty(&whose).expect("it is plain text"))?;
-        self.leave_server()?;
-        self.share_through(folder, id, code, name, None)
+        self.go_through(folder, id, code, name)
     }
 
     /// Makes this store the same as one that is shared through a folder already. Both keep what they have.
@@ -508,8 +527,27 @@ impl Store {
         if whose.proof != hex(&Seal::new(&code, &id.0).proof()) {
             return Err(Error::Invalid("the code belongs to another folder"));
         }
+        self.go_through(folder, id, code, name)
+    }
+
+    /// Shares through a folder that is ready for it, instead of what this store was shared through before.
+    fn go_through(&self, folder: &Path, id: Id, code: Code, name: &str) -> Result<Sharing> {
+        let before = self.shared_folder()?;
         self.leave_server()?;
-        self.share_through(folder, id, code, name, None)
+        let sharing = self.share_through(folder, id, code, name, None)?;
+        self.leave_folder(before, id);
+        Ok(sharing)
+    }
+
+    /// Takes this device off the list in the folder that it shared through before, if it is another one than now. If
+    /// that is out of reach, the others can do it.
+    pub(crate) fn leave_folder(&self, before: Option<(Sharing, Id)>, now: Id) {
+        let Some((s, id)) = before.filter(|(s, id)| s.server.is_none() && *id != now) else { return };
+        // Whoever is syncing notices soon that it is another one.
+        let Ok(_alone) = self.alone() else { return };
+        if let (Ok(folder), Ok(own)) = (Folder::open(&s.folder, id, &s.code), self.own_origins()) {
+            own.into_iter().for_each(|o| _ = folder.remove(&device_name(o)));
+        }
     }
 
     pub(crate) fn share_through(
@@ -620,13 +658,13 @@ impl Store {
         self.compare(Folder::open(&s.folder, id, &s.code)?.devices()?)
     }
 
-    fn compare(&self, devices: BTreeMap<Id, About>) -> Result<Vec<Device>> {
+    fn compare(&self, devices: Devices) -> Result<Vec<Device>> {
         // An older name of this one can be that of a clone.
         let (held, own) = (self.held()?, self.own_origins()?.first().copied());
         // Whoever forgot these may not have said so to that device either.
         let doubts = self.doubts()?;
         let mut all = Vec::new();
-        for (id, d) in devices {
+        for (id, d) in devices.known {
             let here = own == Some(id);
             let mut missing = BTreeMap::new();
             if !here {
@@ -640,7 +678,13 @@ impl Store {
             if !here {
                 to_forget += doubts;
             }
-            all.push(Device { id, name: d.name, here, at: d.at, behind, to_forget });
+            all.push(Device { id, name: d.name, here, at: d.at, behind, to_forget, unreadable: false });
+        }
+        for id in devices.unreadable.into_iter().filter(|id| own != Some(*id)) {
+            let end = plain(id).split_off(28).to_uppercase();
+            let to_forget = self.count(&held)?.1 + doubts;
+            let name = format!("Device {end}");
+            all.push(Device { id, name, here: false, at: 0, behind: 0, to_forget, unreadable: true });
         }
         all.sort_by_key(|d| (!d.here, std::cmp::Reverse(d.at)));
         Ok(all)
@@ -678,7 +722,9 @@ impl Store {
         let done = sync.run(&s.name);
         // Even if something went wrong after that.
         let mut tally = self.tally();
-        for (all, more) in tally.iter_mut().zip([sync.done.new, sync.done.sent, sync.done.erased]) {
+        for (all, more) in
+            tally.iter_mut().zip([sync.done.new, sync.done.sent, sync.done.erased, sync.done.told])
+        {
             *all += more;
         }
         drop(tally);
@@ -687,12 +733,44 @@ impl Store {
     }
 
     /// How many memories came, were sent and were erased by all that [`sync`](Self::sync) did since this was last
-    /// asked, in any thread.
-    pub fn synced_since(&self) -> [usize; 3] {
+    /// asked, in any thread, and how often others were told to forget something.
+    pub fn synced_since(&self) -> [usize; 4] {
         std::mem::take(&mut *self.tally())
     }
-    fn tally(&self) -> MutexGuard<'_, [usize; 3]> {
+    fn tally(&self) -> MutexGuard<'_, [usize; 4]> {
         self.tally.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How much was saved, corrected or forgotten here that the folder, or the server, does not have yet.
+    pub fn unsent(&self) -> Result<u64> {
+        let got_there = if self.server()?.is_some() { Some(self.got_there()?) } else { None };
+        let mut there = Ranges::default();
+        for (file, seqs) in self.files()? {
+            if got_there.as_ref().is_none_or(|files| files.contains(&part_name(file))) {
+                there.add_all(&seqs);
+            }
+        }
+        let r = self.reader();
+        let mut q = r.db.prepare_cached(
+            "SELECT seq FROM log WHERE origin IN (SELECT origin FROM origin WHERE file = ?)",
+        )?;
+        let mut left = 0;
+        for seq in q.query_map([&self.this], |r| r.get::<_, u64>(0))? {
+            left += !there.has(seq?) as u64;
+        }
+        Ok(left)
+    }
+
+    /// Which entries of the log each of the files has that are known here.
+    fn files(&self) -> Result<BTreeMap<Id, Ranges>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached("SELECT file, first, last FROM shared_lines")?;
+        let mut rows = q.query([])?;
+        let mut all: BTreeMap<Id, Ranges> = BTreeMap::new();
+        while let Some(r) = rows.next()? {
+            all.entry(r.get(0)?).or_default().add(r.get(1)?..=r.get(2)?);
+        }
+        Ok(all)
     }
 
     /// Whether the last sync got everything done. If not, there is no point in trying again at once.
@@ -758,11 +836,11 @@ impl Sync<'_> {
             self.store.change(|t| end_doubt(t, &self.store.this))?;
         }
         let before = self.store.last()?;
-        self.publish(&devices)?;
+        self.publish(&devices.known)?;
         self.tidy()?;
         self.done.clean = self.scrub()?;
         self.pack()?;
-        let told = self.say_what_is_here(name, &devices)?;
+        let told = self.say_what_is_here(name, &devices.known)?;
         self.done.devices = self.store.compare(self.folder.devices()?)?;
         // Files that are damaged for good do not change that. Another look now and then is enough.
         let clean = self.done.clean || !self.done.damaged.is_empty();
@@ -776,7 +854,7 @@ impl Sync<'_> {
             log::now(),
         ));
         if seen.is_none() {
-            self.folder.bring()?;
+            self.folder.bring(&["devices", "log"])?;
         }
         *self.store.synced.lock().unwrap_or_else(|e| e.into_inner()) = seen;
         Ok(())
@@ -969,9 +1047,11 @@ impl Sync<'_> {
         }
         self.go()?;
         let memories = lines.iter().filter(|l| l.text.is_some()).count();
+        let told = lines.iter().filter(|l| l.kind == 2).count();
         self.put(lines)?;
         // Not before, or what fails and is tried again would count twice.
         self.done.sent += memories;
+        self.done.told += told;
         Ok(())
     }
 
@@ -1004,14 +1084,7 @@ impl Sync<'_> {
         Ok(all)
     }
     fn files(&self) -> Result<BTreeMap<Id, Ranges>> {
-        let r = self.store.reader();
-        let mut q = r.db.prepare_cached("SELECT file, first, last FROM shared_lines")?;
-        let mut rows = q.query([])?;
-        let mut all: BTreeMap<Id, Ranges> = BTreeMap::new();
-        while let Some(r) = rows.next()? {
-            all.entry(r.get(0)?).or_default().add(r.get(1)?..=r.get(2)?);
-        }
-        Ok(all)
+        self.store.files()
     }
 
     /// Deletes files whose lines are all in files with greater names.

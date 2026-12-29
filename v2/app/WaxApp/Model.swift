@@ -125,8 +125,8 @@ final class Model {
 
     func setRule(_ isRule: Bool, for memory: Memory) async {
         guard let id = await attempt({ try await $0.setRule(isRule, for: memory.id) }) else { return }
-        // Something that an agent said is now said by the user instead.
-        if id != memory.id { ended.insert(memory.id) }
+        // Something that an agent said is now said by the user instead. What is in a team stays there.
+        if id != memory.id, memory.team == nil { ended.insert(memory.id) }
     }
 
     /// Stops suggesting these as rules.
@@ -136,13 +136,27 @@ final class Model {
         }
     }
 
+    /// Leaves a team. Says why not if the others do not have everything yet that the user did there.
+    func leave(_ team: Team, anyway: Bool) async -> String? {
+        do {
+            try await wax?.leave(team, anyway: anyway)
+            await look()
+        } catch let error as WaxError where error.kind == .unsent {
+            return error.localizedDescription
+        } catch {
+            problem = error.localizedDescription
+        }
+        return nil
+    }
+
     func forget(_ memory: Memory) async {
         guard let done = await attempt({ try await $0.forget(memory.id) }) else { return }
         ended.formUnion(done.ids)
         if !done.isComplete {
             problem = """
-                It is erased from the store. Another program still has an old index file open that was made with it. \
-                Wax deletes that file as soon as it can.
+                It is erased from the store, but not every copy is gone yet: another program still has an old index file \
+                open that was made with it, or the memories of a team cannot be used now. Wax erases the rest as soon \
+                as it can.
                 """
         }
     }

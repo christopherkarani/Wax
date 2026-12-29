@@ -27,7 +27,7 @@ pub use log::{
     Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
 };
 pub use mirror::{Errand, Errands, Left, Listing, Server, mark};
-pub use segments::{Read, Ready, Todo};
+pub use segments::{Alone, Read, Ready, Todo};
 pub use sync::{Device, Sharing, Synced};
 pub use view::View;
 pub use wax_seal::Code;
@@ -68,6 +68,8 @@ pub enum Error {
     Folder(PathBuf, &'static str),
     /// The server that a store is shared through, and why it cannot be used.
     Server(String, String),
+    /// So many things that the user saved, corrected or forgot have not reached the others who share this yet.
+    Unsent(u64),
     /// What was asked for makes no sense, and why.
     Invalid(&'static str),
 }
@@ -86,6 +88,8 @@ impl fmt::Display for Error {
             Self::Model(why) => write!(f, "{why}"),
             Self::Folder(folder, why) => write!(f, "the folder {} cannot be used: {why}", folder.display()),
             Self::Server(address, why) => write!(f, "the server {address} cannot be used: {why}"),
+            Self::Unsent(1) => write!(f, "one change of yours has not reached the others yet"),
+            Self::Unsent(n) => write!(f, "{n} changes of yours have not reached the others yet"),
             Self::Invalid(why) => write!(f, "{why}"),
         }
     }
@@ -128,7 +132,7 @@ pub struct Store {
     reading: segments::Lock,
     /// What there was when this last synced: how far the log went, the files in the folder, and when.
     synced: Mutex<Option<(u64, BTreeSet<Id>, i64)>>,
-    tally: Arc<Mutex<[usize; 3]>>,
+    tally: Arc<Mutex<[usize; 4]>>,
 }
 
 /// Where a store is that was open before.
@@ -137,7 +141,7 @@ pub struct Place {
     codes: Codes,
     patience: Duration,
     this: String,
-    tally: Arc<Mutex<[usize; 3]>>,
+    tally: Arc<Mutex<[usize; 4]>>,
 }
 
 impl Place {

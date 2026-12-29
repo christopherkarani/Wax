@@ -109,10 +109,12 @@ target/release/wax team tell "Garden shop" "The van is at the garage until Frida
 Nothing of yours is in a team until you put it there. What the team knows is found along with your own memories, by
 you and by your agents, with the name of whoever saved it, and `--mine` leaves it out. An agent can tell the team
 something if you ask it to, and that is marked as said by an agent. It can neither share your memories, nor invite
-anybody, nor correct or forget what the team has.
+anybody, nor correct or forget what the team has. If it forgets a memory of yours for you, the copy that you gave the
+team goes too, unless somebody there has changed that. Then only you can do it.
 
 What others in a team want is never a rule for your agents. `wax rules suggestions` lists it, and you decide. If you
-forget a memory that you shared, the whole team loses it. Three things to know before you invite somebody:
+forget a memory that you shared, the whole team loses it, also if you forget it on another of your devices, and even if
+somebody has changed their copy. Three things to know before you invite somebody:
 
 - Everybody in a team can read, correct and forget all that is in it.
 - All members use the same code, so names are only what people call themselves. A member who wants to deceive the

@@ -43,6 +43,9 @@ struct Rules: Decodable {
 struct Told: Decodable {
     let told: Bool
 }
+struct Secrets: Decodable {
+    let secrets: Bool
+}
 struct Teams: Decodable {
     struct One: Decodable {
         let number: UInt64
@@ -186,6 +189,12 @@ struct JoinTeam: Encodable {
 struct LeaveTeam: Encodable {
     let `do` = "leave_team"
     let team: UInt64
+    let anyway: Bool
+}
+
+struct HasSecrets: Encodable {
+    let `do` = "has_secrets"
+    let text: String
 }
 
 struct RenewTeam: Encodable {

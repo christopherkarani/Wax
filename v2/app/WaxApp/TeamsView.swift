@@ -30,14 +30,17 @@ private struct TeamView: View {
     @State private var sharing: Sharing?
     @State private var news: String?
     @State private var isBusy = false
+    @State private var trouble: String?
     @State private var isLeaving = false
+    /// Why it may be too early to leave.
+    @State private var unsent: String?
     @State private var isRenewing = false
     @State private var isRenewed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(team.name).font(.title3.weight(.semibold))
-            if let trouble = sharing?.trouble {
+            if let trouble = trouble ?? sharing?.trouble {
                 Label(trouble, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -73,18 +76,40 @@ private struct TeamView: View {
             if let news { Text(news).foregroundStyle(.secondary) }
         }
         .confirmationDialog("Leave \(team.name)?", isPresented: $isLeaving) {
-            Button("Leave", role: .destructive) { work { try await $0.leave(team) } then: { _ in } }
+            Button("Leave", role: .destructive) { leave() }
         } message: {
             Text("What the team has is erased on this Mac. The others keep it, also what you shared. Your own memories stay.")
+        }
+        .confirmationDialog(
+            "Leave \(team.name) anyway?", isPresented: Binding { unsent != nil } set: { if !$0 { unsent = nil } },
+            presenting: unsent
+        ) { _ in
+            Button("Leave Anyway", role: .destructive) { leave(anyway: true) }
+        } message: {
+            Text("You are still in it, because \($0). If you leave now, that is lost.")
         }
         .sheet(isPresented: $isRenewing) {
             RenewView(team: team, place: sharing?.place) { copy($0, "The new invitation is copied. Give it to everybody who is to stay.") }
         }
         .task(id: model.changes) {
             while !Task.isCancelled {
-                if let now = try? await team.sharing(), !Task.isCancelled { sharing = now }
+                do {
+                    let now = try await team.sharing()
+                    if !Task.isCancelled { (sharing, trouble) = (now, nil) }
+                } catch {
+                    if !Task.isCancelled { trouble = error.localizedDescription }
+                }
                 try? await Task.sleep(for: .seconds(5))
             }
+        }
+    }
+
+    private func leave(anyway: Bool = false) {
+        isBusy = true
+        news = nil
+        Task {
+            unsent = await model.leave(team, anyway: anyway)
+            isBusy = false
         }
     }
 
@@ -241,6 +266,7 @@ struct ShareView: View {
     let memory: Memory
     let team: Team
     @State private var others: [String] = []
+    @State private var hasSecrets = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -250,8 +276,19 @@ struct ShareView: View {
                 Text(memory.text ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 240)
+            HStack(spacing: 8) {
+                if !memory.space.isEmpty, memory.space != "~" {
+                    Label(Space.title(of: memory.space), systemImage: "folder")
+                }
+                Text(memory.at, format: .dateTime.year().month().day())
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            if hasSecrets {
+                Label("There seems to be a password or a key in it.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
             Text(
-                "Everybody in the team will find this\(others.isEmpty ? "" : " (\(others.formatted()))"). If you forget it later, it goes away for the whole team."
+                "Everybody in the team will find this, with the project and the day\(others.isEmpty ? "" : " (\(others.formatted()))"). If you forget it later, it goes away for the whole team."
             )
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let problem = model.problem { Text(problem).font(.callout).foregroundStyle(.red) }
@@ -266,6 +303,7 @@ struct ShareView: View {
         }
         .padding(20)
         .frame(width: 520)
+        .task { hasSecrets = (try? await model.wax?.hasSecrets(memory.text ?? "")) ?? false }
         .task { others = Set((try? await team.sharing())?.devices.filter { !$0.isHere }.map(\.name) ?? []).sorted() }
     }
 }

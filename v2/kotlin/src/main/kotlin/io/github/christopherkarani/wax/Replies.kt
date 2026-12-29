@@ -115,7 +115,10 @@ internal fun Reply.brief(): Brief {
 }
 
 internal fun Reply.device() =
-    Device(text("id"), text("name"), flag("here"), time("at"), number("behind"), number("to_forget"))
+    Device(
+        text("id"), text("name"), flag("here"), time("at"), number("behind"), number("to_forget"),
+        flag("unreadable"),
+    )
 
 internal fun Reply.sharing() = Sharing(
     textOrNull("folder")?.let { File(it) },

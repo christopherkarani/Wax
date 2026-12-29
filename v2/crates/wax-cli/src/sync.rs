@@ -142,10 +142,13 @@ pub fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
             break done;
         }
     };
-    let Synced { new, sent, erased, waiting, unreadable, .. } = done;
+    let Synced { new, sent, erased, told, waiting, unreadable, .. } = done;
     let there = there(wax)?;
     let damaged = &done.damaged;
     writeln!(out, "Sent {}, and got {new}.", count(sent, "memory", "memories"))?;
+    if told > 0 {
+        writeln!(out, "Told the others to forget {}.", count(told, "memory", "memories"))?;
+    }
     if erased > 0 {
         let some = count(erased, "memory", "memories");
         writeln!(out, "Erased {some} that another device was told to forget.")?;
@@ -177,10 +180,15 @@ pub fn after_forgetting(wax: &Wax, out: &mut impl Write) -> Outcome {
         };
         writeln!(out, "{still} Wax tries again later.")?;
     }
-    let left: Vec<String> =
-        done.devices.iter().filter(|d| d.to_forget > 0).map(|d| called(d, &done.devices)).collect();
-    if !left.is_empty() {
-        writeln!(out, "Not yet erased on {}. That happens when Wax next runs there.", left.join(", "))?;
+    let left = |unreadable| {
+        let those = done.devices.iter().filter(move |d| d.to_forget > 0 && d.unreadable == unreadable);
+        those.map(|d| called(d, &done.devices)).collect::<Vec<_>>().join(", ")
+    };
+    if !left(false).is_empty() {
+        writeln!(out, "Not yet erased on {}. That happens when Wax next runs there.", left(false))?;
+    }
+    if !left(true).is_empty() {
+        writeln!(out, "What {} has cannot be read now. It may not be erased there yet.", left(true))?;
     }
     Ok(())
 }
@@ -198,6 +206,10 @@ pub fn list(wax: &Wax, devices: &[Device], out: &mut impl Write) -> Outcome {
         let name = called(d, devices);
         if d.here {
             writeln!(out, "{name}: this device")?;
+            continue;
+        }
+        if d.unreadable {
+            writeln!(out, "{name}: what it has cannot be read now. Its file may still be on its way.")?;
             continue;
         }
         let mut left = Vec::new();

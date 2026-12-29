@@ -277,11 +277,12 @@ public final class WaxStore: Sendable {
         return Team(reply.team, in: self)
     }
 
-    /// Erases what the team has on this device. The others keep it. Returns false if its server is out of reach now,
-    /// and still has this device on its list.
+    /// Erases what the team has on this device. The others keep it. If something that the user did in it has not reached
+    /// them, this fails with an error of the kind ``WaxError/Kind/unsent``, and the user stays in it, unless it is to
+    /// be left `anyway`. Returns false if its server is out of reach now, and still has this device on its list.
     @discardableResult
-    public func leave(_ team: Team) async throws -> Bool {
-        let reply: Told = try await call(LeaveTeam(team: team.number))
+    public func leave(_ team: Team, anyway: Bool = false) async throws -> Bool {
+        let reply: Told = try await call(LeaveTeam(team: team.number, anyway: anyway))
         return reply.told
     }
 
@@ -292,6 +293,12 @@ public final class WaxStore: Sendable {
     public func share(_ ids: [Memory.ID], with team: Team, in space: String? = nil) async throws -> [Memory.ID] {
         let reply: Saved = try await call(ShareWith(team: team.number, ids: ids, space: space))
         return reply.ids
+    }
+
+    /// Whether there seems to be a password or a key in a text, which others should not see.
+    public func hasSecrets(_ text: String) async throws -> Bool {
+        let reply: Secrets = try await call(HasSecrets(text: text))
+        return reply.secrets
     }
 
     /// The copies that teams have of one of the user's own memories.

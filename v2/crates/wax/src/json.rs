@@ -235,9 +235,12 @@ enum Request {
         me: String,
         folder: Option<std::path::PathBuf>,
     },
-    /// Erases what the team has on this device. Replies whether a server was `told`.
+    /// Erases what the team has on this device. Replies whether a server was `told`. If something that the user did in
+    /// it has not reached the others, this is an error of the kind `unsent`, unless it is to be left `anyway`.
     LeaveTeam {
         team: u64,
+        #[serde(default)]
+        anyway: bool,
     },
     /// Replies with the `invitation` to the `team`.
     Invitation {},
@@ -253,6 +256,10 @@ enum Request {
         team: u64,
         ids: Vec<String>,
         space: Option<String>,
+    },
+    /// Whether there seems to be a password or a key in a text, which others should not see. Replies with `secrets`.
+    HasSecrets {
+        text: String,
     },
     /// Replies with the `memories` in teams that are copies of one of the user's own.
     SharedWith {
@@ -536,6 +543,7 @@ impl Wax {
                         "new": s.new,
                         "sent": s.sent,
                         "erased": s.erased,
+                        "told": s.told,
                         "waiting": s.waiting,
                         "unreadable": s.unreadable,
                         "damaged": s.damaged.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
@@ -559,7 +567,7 @@ impl Wax {
             Request::JoinTeam { invitation, me, folder } => {
                 json!({"team": team(&self.enter_team(&invitation, &me, folder.as_deref()).await?)})
             }
-            Request::LeaveTeam { team } => json!({"told": self.quit_team(team).await?}),
+            Request::LeaveTeam { team, anyway } => json!({"told": self.quit_team(team, anyway).await?}),
             Request::Invitation {} => json!({"invitation": self.invitation()?}),
             Request::RenewTeam { folder, server } => {
                 self.begin_again(&through(folder, server)?).await?;
@@ -570,6 +578,7 @@ impl Wax {
                 let saved = self.share_with(team, &ids, space.as_deref())?;
                 json!({"ids": names(&saved.ids), "new": saved.new})
             }
+            Request::HasSecrets { text } => json!({"secrets": crate::has_secrets(&text)}),
             Request::SharedWith { id } => json!({"memories": entries(&self.shared_with(id.parse()?)?)}),
             Request::Check {} => json!({"damaged": self.check()?}),
             Request::Pause { wait } => {
@@ -602,6 +611,7 @@ fn device(d: &Device) -> Value {
         "at": d.at,
         "behind": d.behind,
         "to_forget": d.to_forget,
+        "unreadable": d.unreadable,
     })
 }
 
@@ -724,6 +734,7 @@ pub fn failure(e: &Error) -> Value {
         Error::Folder(..) => "folder",
         Error::Server(..) => "server",
         Error::NotFound(_) => "not_found",
+        Error::Unsent(_) => "unsent",
         Error::Invalid(_) => "invalid",
     };
     error(kind, &e.to_string())

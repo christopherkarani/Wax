@@ -18,6 +18,8 @@ const SOON = 10_000;
 /** How long a server may take for a small thing that somebody waits for, and for a large one. */
 const PATIENCE = 20_000;
 const LONG = 600_000;
+/** How long one request may take if nobody waits for it but the other stores that share. */
+const EACH = 30_000;
 
 /** What may need a server. Only one of these is done at a time. */
 const SHARES = new Set(
@@ -117,13 +119,14 @@ class Store {
   }
 
   /** Does something that may need a server, and brings what that and the program have to say to each other. */
-  #converse(begin, patience, signals = []) {
+  #converse(begin, patience, { each = patience, signals = [] } = {}) {
     const done = this.#talk.then(async () => {
       let reply = await begin();
       const program = this.#program;
       const end = performance.now() + patience;
       while (reply.send) {
-        const heard = await deliver(reply.send, end - performance.now(), [this.#hangUp.signal, ...signals]);
+        const left = Math.min(each, end - performance.now());
+        const heard = await deliver(reply.send, left, [this.#hangUp.signal, ...signals]);
         reply = await this.#go(() => program.hear(heard), { program });
       }
       return reply;
@@ -138,7 +141,8 @@ class Store {
     if (this.#isClosed || !this.#program) return;
     const giveWay = new AbortController();
     this.#giveWay = giveWay;
-    this.#converse(() => this.#go((program) => program.share(hurry)), LONG, [giveWay.signal])
+    const signals = [giveWay.signal];
+    this.#converse(() => this.#go((program) => program.share(hurry)), LONG, { each: EACH, signals })
       .catch(() => {})
       .finally(() => {
         if (this.#giveWay !== giveWay || this.#isClosed) return;

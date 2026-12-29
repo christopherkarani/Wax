@@ -976,7 +976,7 @@ fn what_is_tried_again_counts_once() {
     };
     let tries = (1..).take_while(|&most| matches!(stopped(most), Err(Error::Paused))).count();
     assert!(tries > 1, "that was not stopped often enough");
-    assert_eq!(store.synced_since(), [0, 60, 0]);
+    assert_eq!(store.synced_since(), [0, 60, 0, 0]);
 }
 
 /// A file that the service brings only once somebody reads it. In tests, that is one with a certain mode.
@@ -1002,6 +1002,51 @@ fn nobody_waits_for_the_service() {
     fs::File::options().write(true).open(&to).unwrap().set_len(0).unwrap();
     let done = phones[1].sync();
     assert_eq!((done.sent, done.unreadable, parts(&phones[1])), (0, 0, vec![name]));
+}
+
+/// Nobody knows what a device has whose file cannot be read, so it does not count as one that has forgotten.
+#[cfg(unix)]
+#[test]
+fn a_device_stays_on_the_list_when_its_file_is_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let (phones, _) = shared(2);
+    let (a, b) = (&phones[0], &phones[1]);
+    let id = save(a, "the boat is blue");
+    let same = |from: &Phone, to: &Phone| {
+        for within in ["log", "devices"] {
+            for f in fs::read_dir(from.cloud().join(within)).unwrap() {
+                let f = f.unwrap();
+                let to = to.cloud().join(within).join(f.file_name());
+                if !to.exists() || within == "devices" {
+                    fs::copy(f.path(), to).unwrap();
+                }
+            }
+        }
+    };
+    a.sync();
+    same(a, b);
+    b.sync();
+    same(b, a);
+    let done = a.sync();
+    assert_eq!(done.devices.iter().filter(|d| !d.unreadable && d.to_forget == 0).count(), 2);
+    let b_id = done.devices[1].id;
+    let theirs = a.cloud().join(crate::sync::device_name(b_id));
+    fs::set_permissions(&theirs, fs::Permissions::from_mode(0o1600)).unwrap();
+    // As long as nothing is forgotten, there is nothing that it may still have.
+    let other = |done: &Synced| done.devices.iter().find(|d| d.id == b_id).cloned().unwrap();
+    assert_eq!((other(&a.sync()).unreadable, other(&a.sync()).to_forget), (true, 0));
+    a.store().forget(&[id]).unwrap();
+    let done = a.sync();
+    assert_eq!((done.told, done.sent, done.clean), (1, 0, true));
+    let away = other(&done);
+    assert_eq!((away.unreadable, away.to_forget, away.name.len()), (true, 1, "Device 1234".len()));
+    assert_eq!(a.store().devices().unwrap(), done.devices);
+    // It can be taken off the list like any other.
+    a.store().remove_device(b_id).unwrap();
+    assert_eq!(a.store().devices().unwrap().len(), 1);
+    // If its file cannot be read for another reason, that is the same.
+    fs::write(&theirs, "nonsense").unwrap();
+    assert!(other(&a.sync()).unreadable);
 }
 
 #[test]

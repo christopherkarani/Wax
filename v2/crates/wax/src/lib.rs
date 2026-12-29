@@ -32,7 +32,7 @@ mod sharing;
 mod teams;
 mod wax_1;
 
-pub use brief::{Brief, Room, Source, unseen};
+pub use brief::{Brief, Room, Source, quoted, unseen};
 pub use codex::Heard;
 pub use engine::Wax;
 pub use import::{Imported, NOWHERE, asked};
