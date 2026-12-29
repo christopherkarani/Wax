@@ -164,3 +164,50 @@ public struct Setup: Sendable {
         try await Command.run(Command.program(), store + arguments, environment: environment)
     }
 }
+
+/// Whether a language model writes notes about the conversations in a store. Who does, and how often, is decided and kept
+/// by the `wax` command.
+public struct NoteWriter: Sendable {
+    public struct State: Decodable, Equatable, Sendable {
+        public let isOn: Bool
+        /// Another command than that of Claude Code.
+        public let with: String?
+        /// How many requests there may be in 24 hours, and how many there were.
+        public let perDay: Int
+        public let asked: Int
+        /// Whether that command, or Claude Code, is on this computer.
+        public let there: Bool
+        /// Why it did not work the last time.
+        public let trouble: String?
+        public let written: Int
+        public let wanted: Int
+
+        enum CodingKeys: String, CodingKey {
+            case with, asked, there, trouble, written, wanted
+            case isOn = "on"
+            case perDay = "a_day"
+        }
+    }
+
+    let store: URL
+
+    public init(store: URL) { self.store = store }
+
+    public func state() async throws -> State {
+        try JSONDecoder().decode(State.self, from: Data(try await run("--json").utf8))
+    }
+    public func turnOn(perDay: Int, with command: String? = nil) async throws {
+        _ = try await run(["on", "--a-day", String(perDay)] + (command.map { ["--with", $0] } ?? []))
+    }
+    public func turnOff() async throws { _ = try await run("off") }
+    /// Has some written now, whether it is on or not.
+    public func write(most: Int, with command: String? = nil) async throws {
+        _ = try await run(["write", "--most", String(most)] + (command.map { ["--with", $0] } ?? []))
+    }
+
+    private func run(_ what: String...) async throws -> String { try await run(what) }
+    private func run(_ what: [String]) async throws -> String {
+        let store = ["--store", store.path(percentEncoded: false), "notes"]
+        return try await Command.run(Command.program(), store + what)
+    }
+}

@@ -173,6 +173,36 @@ public final class WaxStore: Sendable {
         return reply.id
     }
 
+    // MARK: Notes about conversations
+
+    /// What to ask a language model next, if anything needs a note: something long that was said in one conversation,
+    /// of which nobody has said anything for half an hour, or that is already much longer. A question about months of
+    /// work finds far more with such notes than without.
+    ///
+    /// What the user said goes to that model, so do this only if the user wants it. The same is not asked again for
+    /// ten minutes, and not for a week if nothing came of it twice.
+    public func nextNote() async throws -> WantedNote? {
+        let reply: Next = try await call(Plain(do: "next_note"))
+        return reply.note
+    }
+
+    /// How many are wanted now.
+    public func notesWanted() async throws -> Int {
+        let reply: Wanted = try await call(Plain(do: "notes_wanted"))
+        return reply.wanted
+    }
+
+    /// Saves what the model answered, and returns the id of the note. Nil if there was nothing to note, or if something
+    /// that it was about was forgotten or corrected in the meantime. A note is erased as soon as anything goes that the
+    /// model was shown for it.
+    ///
+    /// Without an answer, the same can be asked again at once. This is for when the model was not there.
+    @discardableResult
+    public func saveNote(_ answer: String?, for wanted: WantedNote) async throws -> Memory.ID? {
+        let reply: Noted = try await call(SaveNote(ticket: wanted.ticket, answer: answer))
+        return reply.id
+    }
+
     // MARK: Bringing in what is already there
 
     /// Saves what was said in every conversation with Claude Code in a folder, which is usually
@@ -252,6 +282,67 @@ public final class WaxStore: Sendable {
         let _: Nothing = try await call(RemoveDevice(id: device.id))
     }
 
+    // MARK: Teams
+
+    /// The teams that the user is in.
+    public func teams() async throws -> [Team] {
+        let reply: Teams = try await call(Plain(do: "teams"))
+        return reply.teams.map { Team($0, in: self) }
+    }
+
+    /// Begins a team, whose members share memories. `me` is what the others call the user, and `place` is a folder
+    /// of the team's own or a Wax server, as for ``share(through:as:)``.
+    ///
+    /// Nothing of the user's is in it until ``share(_:with:in:)`` puts it there. Whoever is to join needs the
+    /// ``Team/invitation()``.
+    public func beginTeam(_ name: String, as me: String, through place: URL) async throws -> Team {
+        let reply: InATeam = try await call(BeginTeam(name: name, me: me, place: place))
+        return Team(reply.team, in: self)
+    }
+
+    /// Only a team that shares through a folder needs one here: where that folder is on this device.
+    ///
+    /// If the user is in this team already and the invitation takes it to another place, this fails with an error of
+    /// the kind ``WaxError/Kind/moves``, unless the user wants that `anyway`: somebody who was kept out of the team can
+    /// make such an invitation too.
+    public func joinTeam(
+        _ invitation: String, as me: String, folder: URL? = nil, anyway: Bool = false
+    ) async throws -> Team {
+        let folder = folder?.path(percentEncoded: false)
+        let reply: InATeam = try await call(JoinTeam(invitation: invitation, me: me, folder: folder, anyway: anyway))
+        return Team(reply.team, in: self)
+    }
+
+    /// Erases what the team has on this device. The others keep it. If something that the user did in it has not reached
+    /// them, this fails with an error of the kind ``WaxError/Kind/unsent``, and the user stays in it, unless it is to
+    /// be left `anyway`. Returns false if its server is out of reach now, and still has this device on its list.
+    @discardableResult
+    public func leave(_ team: Team, anyway: Bool = false) async throws -> Bool {
+        let reply: Told = try await call(LeaveTeam(team: team.number, anyway: anyway))
+        return reply.told
+    }
+
+    /// Gives a team a copy of some of the user's own memories. They have the name of their space there too, or
+    /// another one if you give it. Once the user forgets one of them, it goes away for the whole team. Returns the
+    /// ids that they have there.
+    @discardableResult
+    public func share(_ ids: [Memory.ID], with team: Team, in space: String? = nil) async throws -> [Memory.ID] {
+        let reply: Saved = try await call(ShareWith(team: team.number, ids: ids, space: space))
+        return reply.ids
+    }
+
+    /// Whether there seems to be a password or a key in a text, which others should not see.
+    public func hasSecrets(_ text: String) async throws -> Bool {
+        let reply: Secrets = try await call(HasSecrets(text: text))
+        return reply.secrets
+    }
+
+    /// The copies that teams have of one of the user's own memories.
+    public func copies(of id: Memory.ID) async throws -> [Memory] {
+        let reply: Memories = try await call(One(do: "shared_with", id: id))
+        return reply.memories
+    }
+
     // MARK: Upkeep
 
     /// Waits until everything that was saved can be found. False if that takes longer than
@@ -316,7 +407,7 @@ public final class WaxStore: Sendable {
         }
     }
 
-    private func call<T: Decodable & Sendable>(_ request: some Encodable & Sendable) async throws -> T {
+    func call<T: Decodable & Sendable>(_ request: some Encodable & Sendable) async throws -> T {
         try await Self.away { try self.now(request) }
     }
 
@@ -334,186 +425,5 @@ public final class WaxStore: Sendable {
         defer { wax_free(reply) }
         let bytes = Data(bytesNoCopy: reply, count: strlen(reply), deallocator: .none)
         return try JSONDecoder().decode(Reply<T>.self, from: bytes).result.get()
-    }
-}
-
-private struct Reply<T: Decodable>: Decodable {
-    let result: Result<T, WaxError>
-
-    enum CodingKeys: CodingKey {
-        case ok, error
-    }
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        if let error = try c.decodeIfPresent(WaxError.self, forKey: .error) {
-            result = .failure(error)
-        } else {
-            result = try .success(c.decode(T.self, forKey: .ok))
-        }
-    }
-}
-
-private struct Nothing: Decodable {}
-private struct Saved: Decodable {
-    let ids: [Memory.ID]
-}
-private struct Corrected: Decodable {
-    let id: Memory.ID
-}
-private struct Marked: Decodable {
-    let id: Memory.ID
-}
-private struct Found: Decodable {
-    let memory: Memory?
-}
-private struct Memories: Decodable {
-    let memories: [Memory]
-}
-private struct Spaces: Decodable {
-    let spaces: [Space]
-}
-private struct Rules: Decodable {
-    let rules: [Rule]
-}
-private struct Told: Decodable {
-    let told: Bool
-}
-private struct Settled: Decodable {
-    let settled: Bool
-}
-private struct Checked: Decodable {
-    let damaged: Int
-}
-
-private struct Shared: Decodable {
-    let sharing: Sharing?
-}
-private struct Done: Decodable {
-    let synced: Synced?
-
-    enum CodingKeys: CodingKey {
-        case done
-    }
-    init(from decoder: any Decoder) throws {
-        let isDone = try decoder.container(keyedBy: CodingKeys.self).decode(Bool.self, forKey: .done)
-        synced = isDone ? try Synced(from: decoder) : nil
-    }
-}
-
-private struct Plain: Encodable {
-    let `do`: String
-}
-
-private struct One: Encodable {
-    let `do`: String
-    let id: Memory.ID
-}
-
-private struct Remember: Encodable {
-    let `do` = "remember"
-    let memories: [NewMemory]
-}
-
-private struct Correct: Encodable {
-    let `do` = "correct"
-    let id: Memory.ID
-    let text: String
-    let who: Speaker
-}
-
-private struct Forget: Encodable {
-    let `do` = "forget"
-    let ids: [Memory.ID]
-}
-
-private struct List: Encodable {
-    let `do` = "list"
-    let space: String?
-    let before: UInt64?
-    let ended: Bool
-    let limit: Int
-}
-
-private struct ForBrief: Encodable {
-    let question: Question
-    let tokens: Int
-    let rules: [String]?
-    let ahead: Int?
-
-    func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: Question.CodingKeys.self)
-        try c.encode("brief", forKey: .do)
-        try question.encodeSearch(in: &c)
-        try c.encode(tokens, forKey: .tokens)
-        try c.encodeIfPresent(rules, forKey: .rules)
-        try c.encodeIfPresent(ahead, forKey: .ahead)
-    }
-}
-
-private struct ForRules: Encodable {
-    let `do` = "rules"
-    let spaces: [String]
-}
-
-private struct Pause: Encodable {
-    let `do` = "pause"
-    let wait = false
-}
-
-private struct ForSuggestions: Encodable {
-    let `do` = "suggestions"
-    let spaces: [String]
-}
-
-private struct SetRule: Encodable {
-    let `do` = "set_rule"
-    let id: Memory.ID
-    let rule: Bool
-}
-
-private struct Share: Encodable {
-    let `do`: String
-    let folder: String?
-    let server: String?
-    let code: String?
-    let name: String
-
-    init(do what: String, place: URL, code: String?, name: String) {
-        (`do`, self.code, self.name) = (what, code, name)
-        folder = place.isFileURL ? place.path(percentEncoded: false) : nil
-        server = place.isFileURL ? nil : place.absoluteString
-    }
-}
-
-private struct Sync: Encodable {
-    let `do` = "sync"
-    let patience: Int64
-}
-
-private struct RemoveDevice: Encodable {
-    let `do` = "remove_device"
-    let id: String
-}
-
-private struct Import: Encodable {
-    let `do`: String
-    let folder: String
-}
-
-private struct ImportWax1: Encodable {
-    let `do` = "import_wax_1"
-    let stores: [String]?
-}
-
-private struct Settle: Encodable {
-    let `do` = "settle"
-    let patience: Int64
-}
-
-extension Duration {
-    var milliseconds: Int64 {
-        let (seconds, attoseconds) = components
-        // A hundred years is as good as forever.
-        return min(max(0, seconds), 3_200_000_000) * 1000 + max(0, attoseconds) / 1_000_000_000_000_000
     }
 }

@@ -76,6 +76,20 @@ class WaxTests(unittest.TestCase):
         self.assertIsNone(wax.get("00000000-0000-0000-0000-000000000000"))
         self.assertEqual(wax.recall("door code").hits, [])
 
+    def test_notes(self):
+        wax, day = self.wax, datetime(2026, 3, 2, tzinfo=timezone.utc)
+        self.assertEqual((wax.next_note(), wax.notes_wanted()), (None, 0))
+        said = ["We paint the hull green. " + "The weather is good. " * 150, "It is painted now."]
+        ids = wax.remember_all([NewMemory(text=t, space="boat", thread="1", at=day) for t in said]).ids
+        wanted = wax.next_note()
+        self.assertEqual((wanted.space, wanted.messages), ("boat", 2))
+        self.assertIn("We paint the hull green.", wanted.prompt)
+        self.assertIsNone(wax.save_note(wanted, None))
+        note = wax.save_note(wax.next_note(), "- The hull is green.")
+        self.assertEqual((wax.get(note).who, wax.get(note).text), ("note", "The hull is green."))
+        self.assertEqual(wax.forget(ids[1]).notes, 1)
+        self.assertIsNone(wax.get(note).text)
+
     def test_briefs_and_rules(self):
         wax = self.wax
         asked = wax.remember("The boat leaks. Always run the tests first.", space="boat")
@@ -86,6 +100,7 @@ class WaxTests(unittest.TestCase):
         self.assertEqual([s.rule for s in brief.sources], [True, False])
         self.assertLessEqual(brief.tokens, 500)
         self.assertEqual([s.rule for s in wax.brief("the boat", rules=[]).sources], [False])
+        self.assertEqual(len(wax.brief("the boat", rules=[], wide=True).sources), 1)
         wax.set_rule(asked, False)
         self.assertEqual(wax.rules("boat"), [])
         wax.remember("Answer in French.", rule=True)
@@ -217,6 +232,43 @@ class WaxTests(unittest.TestCase):
             other.join(address, sharing.code, "Lap")
             self.assertEqual(other.sync().new, 1)
             self.assertEqual([m.text for m in other.memories()], ["The boat is called Seabird."])
+
+    def test_a_team(self):
+        with tempfile.TemporaryDirectory() as folder, Wax(Path(folder) / "ben") as ben:
+            place = Path(folder) / "garden"
+            shed = self.wax.remember("The shed key is under the blue pot.", space="beds")
+            self.wax.remember("Ana is moving house.")
+            garden = self.wax.begin_team("Garden", "Ana", place)
+            self.assertEqual((garden.name, garden.me, garden.memories()), ("Garden", "Ana", []))
+            self.assertEqual(len(self.wax.share_with(garden, shed).ids), 1)
+            self.assertEqual([m.team for m in self.wax.shared_with(shed)], ["Garden"])
+            self.assertTrue(garden.sync())
+
+            self.assertRaises(WaxError, ben.join_team, "hello", "Ben", place)
+            theirs = ben.join_team(garden.invitation(), "Ben", place)
+            theirs.remember("The hose leaks at the tap.")
+            self.assertTrue(theirs.sync())
+            self.assertTrue(garden.sync())
+            self.assertTrue(ben.settle() and theirs.settle())
+            [team] = ben.teams()
+            self.assertEqual(repr(team), "Team('Garden', me='Ben')")
+            found = ben.recall("where is the key of the shed?", limit=1).hits[0].memory
+            self.assertEqual((found.who, found.by, found.team, found.space), ("member", "Ana", "Garden", "beds"))
+            self.assertEqual(ben.recall("where is the key of the shed?", only_own=True).hits, [])
+            self.assertIn('Teammate "Ana": The shed key', ben.brief("where is the key of the shed?").text)
+            self.assertEqual([m.by for m in garden.memories()], ["Ben", "Ana"])
+            self.assertEqual([d.name for d in garden.sharing().devices], ["Ana", "Ben"])
+
+            self.wax.forget(shed)
+            self.assertTrue(garden.sync())
+            self.assertEqual(theirs.sync().erased, 1)
+            self.assertEqual([m.text for m in theirs.memories()], ["The hose leaks at the tap."])
+
+            invitation = garden.renew(Path(folder) / "again")
+            self.assertNotEqual(invitation, theirs.invitation())
+            self.assertTrue(ben.leave_team(theirs))
+            self.assertEqual(ben.teams(), [])
+            self.assertRaises(WaxError, theirs.memories)
 
     def test_goes_away_by_itself(self):
         second = Wax(self.folder)

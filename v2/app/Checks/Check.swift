@@ -56,9 +56,11 @@ actor Bench {
 
     func note(_ text: String) {
         lines.append(.init(ok: true, text: text))
+        progress(text)
     }
     func expect(_ ok: Bool, _ text: String) {
         lines.append(.init(ok: ok, text: text))
+        progress(ok ? text : "✗ \(text)")
     }
 }
 

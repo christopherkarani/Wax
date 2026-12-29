@@ -22,5 +22,6 @@ for pair in arm64-v8a:aarch64-linux-android x86_64:x86_64-linux-android; do
   mkdir -p "build/jni/$abi"
   cp "../target/$target/release/libwax_jni.so" "build/jni/$abi/"
 done
+python3 ../release/licenses.py aarch64-linux-android build/LICENSE-THIRD-PARTY.txt
 gradle --quiet aar
 ls -l build/wax.aar

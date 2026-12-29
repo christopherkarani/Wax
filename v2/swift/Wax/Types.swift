@@ -3,6 +3,10 @@ import Foundation
 /// Who said or wrote something.
 public enum Speaker: String, Codable, Sendable, CaseIterable {
     case user, agent, tool, document
+    /// Somebody else in a team of the user. Nothing can be saved as said by one.
+    case member
+    /// Notes that a language model wrote about a conversation. Only ``WaxStore/saveNote(_:for:)`` saves one.
+    case note
 }
 
 /// Something to save.
@@ -81,9 +85,13 @@ public struct Memory: Identifiable, Hashable, Sendable, Decodable {
     public let isCurrent: Bool
     /// When it is over and forgotten by itself.
     public let until: Date?
+    /// The name of the team that it belongs to. Nil if it is the user's own.
+    public let team: String?
+    /// Which member of the team saved it.
+    public let by: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, text, who, space, thread, at, saved, key, meta, replaces, until
+        case id, text, who, space, thread, at, saved, key, meta, replaces, until, team, by
         case sequence = "seq"
         case isCurrent = "current"
     }
@@ -103,6 +111,8 @@ public struct Memory: Identifiable, Hashable, Sendable, Decodable {
         replaces = try c.decodeIfPresent(UUID.self, forKey: .replaces)
         isCurrent = try c.decode(Bool.self, forKey: .isCurrent)
         until = try c.decodeIfPresent(Int64.self, forKey: .until).map(Date.init(wax:))
+        team = try c.decodeIfPresent(String.self, forKey: .team)
+        by = try c.decodeIfPresent(String.self, forKey: .by)
     }
 }
 
@@ -124,6 +134,11 @@ public struct Question: Encodable, Sendable {
     public var patience: Duration = .seconds(2)
     /// Say why each memory was found.
     public var explain: Bool
+    /// Not in what the user's teams have, which is found as well otherwise.
+    public var onlyOwn = false
+    /// For a brief: tell a little of everything instead of only what fits best, such as for how a
+    /// project went or in what order things were done. If nil, the words of the question decide.
+    public var wide: Bool?
 
     public init(_ question: String, limit: Int = 10, explain: Bool = false) {
         self.question = question
@@ -132,8 +147,9 @@ public struct Question: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, rules, ahead
+        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, rules, ahead, wide
         case notThread = "not_thread"
+        case onlyOwn = "only_own"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -154,6 +170,7 @@ public struct Question: Encodable, Sendable {
         try c.encodeIfPresent(since?.wax, forKey: .since)
         try c.encodeIfPresent(until?.wax, forKey: .until)
         try c.encode(patience.milliseconds, forKey: .patience)
+        try c.encode(onlyOwn, forKey: .onlyOwn)
     }
 }
 
@@ -190,6 +207,9 @@ public struct Hit: Decodable, Identifiable, Sendable {
     public let memory: Memory
     /// 1 would be every word of the question found with exactly its meaning.
     public let score: Double
+    /// It was said at a time that the question names, such as "last week", or soon after. So it may come before what
+    /// has a higher score.
+    public let timely: Bool
     /// The part of the text that fits best. All of it, unless it is long.
     public let passage: Range<String.Index>
     /// How each word piece of the question was matched. Empty unless the question asked to explain.
@@ -215,13 +235,14 @@ public struct Hit: Decodable, Identifiable, Sendable {
         let similarity, share: Double
     }
     enum CodingKeys: CodingKey {
-        case entry, score, passage, why
+        case entry, score, timely, passage, why
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         memory = try c.decode(Memory.self, forKey: .entry)
         score = try c.decode(Double.self, forKey: .score)
+        timely = try c.decode(Bool.self, forKey: .timely)
         let text = memory.text ?? ""
         passage = text.range(try c.decode([Int].self, forKey: .passage))
         why = try (c.decodeIfPresent([RawMatch].self, forKey: .why) ?? []).map {
@@ -310,11 +331,24 @@ public struct Forgotten: Decodable, Sendable {
     /// False if another program is still using files with codes of these texts in them. The texts
     /// themselves are gone, and the files go as soon as nothing uses them.
     public let isComplete: Bool
+    /// How many notes were erased too, because they were made from these memories.
+    public let notes: Int
 
     enum CodingKeys: String, CodingKey {
-        case ids
+        case ids, notes
         case isComplete = "complete"
     }
+}
+
+/// What to ask a language model, so that Wax can remember in few words what took many.
+public struct WantedNote: Decodable, Hashable, Sendable {
+    /// Goes with the answer.
+    public let ticket: UUID
+    /// The whole request. It needs no other instructions, and the model needs no tools for it.
+    public let prompt: String
+    /// Where it was said, and how many messages it is about.
+    public let space: String
+    public let messages: Int
 }
 
 public struct Imported: Decodable, Hashable, Sendable {
@@ -433,11 +467,15 @@ public struct Device: Decodable, Hashable, Sendable, Identifiable {
     public let behind: Int
     /// How often it was asked to forget something that it may still have.
     public let toForget: Int
+    /// What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+    /// asked to forget.
+    public let isUnreadable: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, at, behind
         case isHere = "here"
         case toForget = "to_forget"
+        case isUnreadable = "unreadable"
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -447,6 +485,7 @@ public struct Device: Decodable, Hashable, Sendable, Identifiable {
         at = try Date(timeIntervalSince1970: Double(c.decode(Int64.self, forKey: .at)) / 1000)
         behind = try c.decode(Int.self, forKey: .behind)
         toForget = try c.decode(Int.self, forKey: .toForget)
+        isUnreadable = try c.decode(Bool.self, forKey: .isUnreadable)
     }
 }
 
@@ -458,6 +497,8 @@ public struct Synced: Decodable, Hashable, Sendable {
     public let sent: Int
     /// Memories that another device was told to forget, and that are erased here now too.
     public let erased: Int
+    /// How often others were told to forget something.
+    public let told: Int
     /// Files that cannot be read yet, or that have to wait for others. They may still be on their way.
     public let waiting: Int
     /// Files that nobody could read for a long time. They must be damaged, and the user can delete them.
@@ -467,7 +508,7 @@ public struct Synced: Decodable, Hashable, Sendable {
     public let devices: [Device]
 
     enum CodingKeys: String, CodingKey {
-        case new, sent, erased, waiting, unreadable, damaged, devices
+        case new, sent, erased, told, waiting, unreadable, damaged, devices
         case isClean = "clean"
     }
     public init(from decoder: any Decoder) throws {
@@ -475,6 +516,7 @@ public struct Synced: Decodable, Hashable, Sendable {
         new = try c.decode(Int.self, forKey: .new)
         sent = try c.decode(Int.self, forKey: .sent)
         erased = try c.decode(Int.self, forKey: .erased)
+        told = try c.decode(Int.self, forKey: .told)
         waiting = try c.decode(Int.self, forKey: .waiting) + c.decode(Int.self, forKey: .unreadable)
         damaged = try c.decode([String].self, forKey: .damaged).map { URL(filePath: $0) }
         isClean = try c.decode(Bool.self, forKey: .isClean)
@@ -496,6 +538,12 @@ public struct WaxError: Error, Decodable, Sendable, LocalizedError, CustomString
         case paused
         /// The folder that the store is shared through cannot be used now.
         case folder
+        /// The server that the store is shared through cannot be used now.
+        case server
+        /// Something that the user did has not reached the others yet. See ``WaxStore/leave(_:anyway:)``.
+        case unsent
+        /// The invitation takes a team that the user is in already to another place.
+        case moves
         case model
         case notFound = "not_found"
         case invalid

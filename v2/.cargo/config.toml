@@ -1,0 +1,7 @@
+# Programs and libraries for Windows then need nothing that is not on every computer.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# macOS 27 does not load some of the libraries that have been stripped.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "strip=none"]

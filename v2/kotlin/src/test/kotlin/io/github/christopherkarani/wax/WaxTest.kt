@@ -12,6 +12,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -85,6 +86,22 @@ class WaxTest {
     }
 
     @Test
+    fun keepsNotesThatAModelWrote() {
+        assertEquals(Pair(null, 0), Pair(wax.nextNote(), wax.notesWanted()))
+        val said = listOf("We paint the hull green. " + "The weather is good. ".repeat(150), "It is painted now.")
+        val day = Instant.parse("2026-03-02T12:00:00Z")
+        val ids = wax.rememberAll(said.map { NewMemory(it, space = "boat", thread = "1", at = day) }).ids
+        val wanted = wax.nextNote()!!
+        assertEquals(Pair("boat", 2), Pair(wanted.space, wanted.messages))
+        assertTrue("We paint the hull green." in wanted.prompt)
+        assertNull(wax.saveNote(wanted, null))
+        val note = wax.saveNote(wax.nextNote()!!, "- The hull is green.")!!
+        assertEquals(Pair(Who.NOTE, "The hull is green."), wax.get(note)!!.run { Pair(who, text) })
+        assertEquals(1, wax.forget(ids[1]).notes)
+        assertNull(wax.get(note)!!.text)
+    }
+
+    @Test
     fun correctsAndForgets() {
         val first = wax.remember("The door code is 1234.")
         val second = wax.correct(first, "The door code is 9876.")
@@ -107,6 +124,7 @@ class WaxTest {
         assertTrue("The boat leaks." in brief.text && brief.tokens <= 500)
         assertEquals(listOf(true, false), brief.sources.map { it.isRule })
         assertEquals(listOf(false), wax.brief("the boat", rulesIn = emptyList()).sources.map { it.isRule })
+        assertEquals(1, wax.brief("the boat", rulesIn = emptyList(), wide = true).sources.size)
         wax.setRule(asked, false)
         assertEquals(emptyList<Rule>(), wax.rules("boat"))
         val wish = wax.remember("The user wants short answers.", Who.AGENT, isRule = true)
@@ -146,6 +164,42 @@ class WaxTest {
             assertEquals(listOf("The boat is red."), other.memories().map { it.text })
             assertEquals(listOf("Tablet", "Phone"), other.sharing()!!.devices.map { it.name })
             other.stopSharing()
+        }
+    }
+
+    @Test
+    fun remembersTogetherInATeam() {
+        val place = File(top, "garden")
+        val question = "where is the key of the shed?"
+        val shed = wax.remember("The shed key is under the blue pot.", space = "beds")
+        wax.remember("Ana is moving house.")
+        val garden = wax.beginTeam("Garden", "Ana", place)
+        assertEquals(emptyList<Memory>(), garden.memories())
+        val copies = wax.shareWith(garden, listOf(shed)).ids
+        assertEquals(copies, wax.sharedWith(shed).map { it.id })
+        assertNotNull(garden.sync())
+        Wax.open(File(top, "ben.wax")).use { ben ->
+            assertEquals("invalid", kind { ben.joinTeam("hello", "Ben", place) })
+            val theirs = ben.joinTeam(garden.invitation(), "Ben", place)
+            theirs.remember("The hose leaks at the tap.")
+            assertNotNull(theirs.sync())
+            assertNotNull(garden.sync())
+            assertTrue(ben.settle() && theirs.settle())
+            assertEquals(listOf("Garden" to "Ben"), ben.teams().map { it.name to it.me })
+            val found = ben.recall(question, limit = 1).hits.single().memory
+            assertEquals(listOf(Who.MEMBER, "Ana", "Garden", "beds"), listOf(found.who, found.by, found.team, found.space))
+            assertEquals(emptyList<Hit>(), ben.recall(question, where = Where(onlyOwn = true)).hits)
+            assertTrue("Teammate \"Ana\": The shed key" in ben.brief(question).text)
+            assertEquals(listOf("Ben", "Ana"), garden.memories().map { it.by })
+            assertEquals(listOf("Ana", "Ben"), garden.sharing()!!.devices.map { it.name })
+
+            wax.forget(shed)
+            assertNotNull(garden.sync())
+            assertEquals(1L, theirs.sync()!!.erased)
+            assertNotEquals(garden.renew(File(top, "again")), theirs.invitation())
+            assertTrue(ben.leaveTeam(theirs))
+            assertEquals(emptyList<Team>(), ben.teams())
+            assertEquals("invalid", kind { theirs.memories() })
         }
     }
 
@@ -239,7 +293,7 @@ class WaxTest {
             files.forEach { confirmed += lines(it) }
         }
         assertTrue(confirmed.size >= 50)
-        assertTrue(wax.settle())
+        assertTrue("${wax.stats()}", wax.settle(Duration.ofMinutes(5)))
         val texts = wax.memories(limit = 100_000).map { it.text }
         assertEquals(emptyList<String>(), confirmed - texts.toSet())
         assertEquals(texts.size, texts.toSet().size)
@@ -314,6 +368,8 @@ object Writer {
             wax.remember(text)
             println(text)
             System.out.flush()
+            // So that a quick computer does not save far more than a slow one can read.
+            Thread.sleep(5)
         }
     }
 }

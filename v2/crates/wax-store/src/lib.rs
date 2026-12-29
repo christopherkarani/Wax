@@ -14,6 +14,7 @@ mod local_time;
 mod log;
 mod merge;
 mod mirror;
+mod notes;
 mod ranges;
 mod segments;
 mod sync;
@@ -27,7 +28,8 @@ pub use log::{
     Entry, Forgotten, Id, LONGEST, LONGEST_SUGGESTION, Moment, New, Page, Rule, Saved, Shelves, Stats, Who,
 };
 pub use mirror::{Errand, Errands, Left, Listing, Server, mark};
-pub use segments::{Read, Ready, Todo};
+pub use notes::{Cut, Stretch};
+pub use segments::{Alone, Read, Ready, Todo};
 pub use sync::{Device, Sharing, Synced};
 pub use view::View;
 pub use wax_seal::Code;
@@ -68,6 +70,10 @@ pub enum Error {
     Folder(PathBuf, &'static str),
     /// The server that a store is shared through, and why it cannot be used.
     Server(String, String),
+    /// So many things that the user saved, corrected or forgot have not reached the others who share this yet.
+    Unsent(u64),
+    /// This invitation is to the team with this name, which the user is in already, but in another place.
+    Moves(String),
     /// What was asked for makes no sense, and why.
     Invalid(&'static str),
 }
@@ -86,6 +92,13 @@ impl fmt::Display for Error {
             Self::Model(why) => write!(f, "{why}"),
             Self::Folder(folder, why) => write!(f, "the folder {} cannot be used: {why}", folder.display()),
             Self::Server(address, why) => write!(f, "the server {address} cannot be used: {why}"),
+            Self::Unsent(1) => write!(f, "one change of yours has not reached the others yet"),
+            Self::Unsent(n) => write!(f, "{n} changes of yours have not reached the others yet"),
+            Self::Moves(team) => write!(
+                f,
+                "this invitation takes the team {team}, which you are in already, to another place. Somebody who was \
+                 kept out of it can make one like that too, and would get all that is in it, so ask the others first"
+            ),
             Self::Invalid(why) => write!(f, "{why}"),
         }
     }
@@ -128,7 +141,7 @@ pub struct Store {
     reading: segments::Lock,
     /// What there was when this last synced: how far the log went, the files in the folder, and when.
     synced: Mutex<Option<(u64, BTreeSet<Id>, i64)>>,
-    tally: Arc<Mutex<[usize; 3]>>,
+    tally: Arc<Mutex<[usize; 4]>>,
 }
 
 /// Where a store is that was open before.
@@ -137,7 +150,7 @@ pub struct Place {
     codes: Codes,
     patience: Duration,
     this: String,
-    tally: Arc<Mutex<[usize; 3]>>,
+    tally: Arc<Mutex<[usize; 4]>>,
 }
 
 impl Place {
@@ -176,7 +189,11 @@ impl Store {
                     return Err(not_a_store());
                 }
             }
-            private_file(&file)?;
+            // SQLite gives the files that it puts beside it the same rights.
+            match private_file(&file, false) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
         }
         let prepared = connect(&file, patience).and_then(|mut c| {
             let this = log::prepare(&mut c, folder, patience)?;
@@ -263,7 +280,7 @@ fn begin(c: &Connection, patience: Duration) -> Result<Transaction<'_>> {
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Makes a folder that only this user can look into, and any that it has to be in.
-fn private_folder(folder: &Path) -> std::io::Result<()> {
+pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     let mut make = std::fs::DirBuilder::new();
     make.recursive(true);
     #[cfg(unix)]
@@ -271,17 +288,18 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
     make.create(folder)
 }
 
-/// Makes an empty file that only this user can read, unless there is one. SQLite gives the files
-/// that it puts beside it the same rights.
-fn private_file(file: &Path) -> std::io::Result<()> {
+/// Makes a file that only this user can read, and which must not be there yet unless it may be written `over`.
+pub fn private_file(file: &Path, over: bool) -> std::io::Result<File> {
     let mut make = File::options();
-    make.write(true).create_new(true);
+    make.write(true);
+    if over {
+        make.create(true).truncate(true)
+    } else {
+        make.create_new(true)
+    };
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut make, 0o600);
-    match make.open(file) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(()),
-    }
+    make.open(file)
 }
 
 fn connect(file: &Path, patience: Duration) -> Result<Connection> {

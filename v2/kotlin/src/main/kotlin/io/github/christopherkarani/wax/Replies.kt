@@ -25,6 +25,7 @@ internal fun Where.asked(): Array<Pair<String, Any?>> = arrayOf(
     "since" to since?.ms(),
     "until" to until?.ms(),
     "patience" to patience?.ms(),
+    "only_own" to onlyOwn,
 )
 
 internal fun Duration.ms() = coerceIn(Duration.ZERO, Duration.ofDays(10_000)).toMillis()
@@ -67,6 +68,8 @@ private fun part(bytes: ByteArray, place: List<Number>): String {
 private fun Reply.part(name: String, bytes: ByteArray) = part(bytes, list(name)!!)
 internal fun Reply.parts(name: String, bytes: ByteArray) = list<List<Number>>(name)!!.map { part(bytes, it) }
 
+internal fun Reply.saved() = Saved(texts("ids"), number("new").toInt())
+
 internal fun Reply.memory() = Memory(
     text("id"),
     textOrNull("text"),
@@ -81,6 +84,8 @@ internal fun Reply.memory() = Memory(
     flag("current"),
     timeOrNull("until"),
     number("seq"),
+    textOrNull("team"),
+    textOrNull("by"),
 )
 
 private fun Reply.took() = map("took").run {
@@ -95,7 +100,7 @@ internal fun Reply.answer(question: String): Answer {
         val why = hit.maps("why").map {
             Match(it.part("asked", asked), it.part("found", text), it.amount("similarity"), it.amount("share"))
         }
-        Hit(memory, hit.amount("score"), hit.part("passage", text), why)
+        Hit(memory, hit.amount("score"), hit.flag("timely"), hit.part("passage", text), why)
     }
     return Answer(hits, flag("complete"), number("passages"), took())
 }
@@ -110,7 +115,10 @@ internal fun Reply.brief(): Brief {
 }
 
 internal fun Reply.device() =
-    Device(text("id"), text("name"), flag("here"), time("at"), number("behind"), number("to_forget"))
+    Device(
+        text("id"), text("name"), flag("here"), time("at"), number("behind"), number("to_forget"),
+        flag("unreadable"),
+    )
 
 internal fun Reply.sharing() = Sharing(
     textOrNull("folder")?.let { File(it) },

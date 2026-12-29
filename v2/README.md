@@ -22,6 +22,9 @@ stays the released version until Wax 2 replaces it.
 languages, and [`app`](app) is an app for the Mac to try it all with. For iPhone and iPad, begin with
 [`swift/build-framework.sh`](swift/build-framework.sh), and for Android with
 [`kotlin/android.sh`](kotlin/android.sh). [`web`](web) runs all of it inside a web browser.
+[`release`](release) makes the packages of all of these.
+
+[`SECURITY.md`](SECURITY.md) says how memories are protected, on a device and between several, and what is not.
 
 ## Build
 
@@ -37,6 +40,10 @@ cargo build --release -p wax-cli
 target/release/wax remember "The deploy key is in the blue vault."
 target/release/wax recall "where is the key for deploying?"
 ```
+
+For a question about a whole project, such as "in what order did we build this?", you get a little of everything
+instead of only what fits best. Where the question does not sound like that, `--wide` asks for it. And if it names a time,
+as in "what did I fix last week?" or "on 4 December", what was said then counts for more.
 
 To give Claude Code or Codex the same memory:
 
@@ -75,6 +82,22 @@ had it forget or correct stays behind, and its stores are not changed. You can d
 it adds what is new, and forgets what Wax 1 has forgotten since. If Claude Code uses Wax 1,
 `wax connect claude-code --replace` takes its hooks, its plugin and its server out of the way.
 
+A question about months of work, such as how something went or in what order, has its answer in more messages
+than fit in one reply. A language model can say in a few lines what each long conversation came to:
+
+```sh
+target/release/wax notes on      # Claude Code writes notes when a conversation is over, at most 20 a day
+target/release/wax notes write   # or have the ten latest that are missing written now
+target/release/wax notes off
+```
+
+This is off until you turn it on, because whoever writes the notes gets to read what was said. Claude Code does it with
+your account, without any tools, and keeps nothing of it on your computer. `--with` takes any other command that
+reads a request from standard input and prints the answer, such as one for a model on your own computer. Notes are
+marked as such, are never a rule, and stay on this computer. If you forget or correct something, every note that
+was made from it is erased with it. What others keep of what they were sent, Wax cannot erase. An agent can neither
+turn this on nor choose the command.
+
 To have the same memories on several devices, give Wax a folder that a service such as iCloud Drive,
 Dropbox or Syncthing keeps the same on all of them, or the address of a [Wax server](crates/wax-server) that you or
 somebody you know runs:
@@ -95,6 +118,34 @@ erased from the folder at once and from every other device the next time it shar
 devices that have yet to do so. Two things it cannot do: a service may keep old versions of files for a
 while (a Wax server does not), which are encrypted too, and a device that is lost keeps its memories and the code. In that case,
 stop sharing on the others, delete the folder and start again with a new code.
+
+People who work together can share some of what they remember in a team. It is a store of its own, which goes
+through a folder that all of them can open, or through a Wax server, and is encrypted in the same way:
+
+```sh
+target/release/wax team new "Garden shop" ~/Dropbox/Garden   # prints an invitation for the others
+target/release/wax team join ~/Dropbox/Garden                # each of them; it asks for the invitation
+target/release/wax team share "Garden shop" m12              # gives the team one of your memories
+target/release/wax team tell "Garden shop" "The van is at the garage until Friday."
+```
+
+Nothing of yours is in a team until you put it there. What the team knows is found along with your own memories, by
+you and by your agents, with the name of whoever saved it, and `--mine` leaves it out. An agent can tell the team
+something if you ask it to, and that is marked as said by an agent. It can neither share your memories, nor invite
+anybody, nor correct or forget what the team has. If it forgets a memory of yours for you, the copy that you gave the
+team goes too, unless somebody there has changed that. Then only you can do it.
+
+What others in a team want is never a rule for your agents. `wax rules suggestions` lists it, and you decide. If you
+forget a memory that you shared, the whole team loses it, also if you forget it on another of your devices, and even if
+somebody has changed their copy. Four things to know before you invite somebody:
+
+- Everybody in a team can read, correct and forget all that is in it.
+- All members use the same code, so names are only what people call themselves. A member who wants to deceive the
+  others can save something under another name.
+- `wax team renew` keeps somebody out of what comes next, by going on with a new code. What that person has already
+  cannot be taken back, and what each of the others saves can still be seen by that person until they have joined again.
+- Those who stay join again with the new invitation and `--anyway`. Whoever was kept out can make an invitation like
+  that as well, which leads to a place of their own. So take it only from who renewed the team, and ask if in doubt.
 
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and
 output.

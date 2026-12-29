@@ -8,7 +8,18 @@ import java.time.Instant
 class WaxException(val kind: String, message: String) : RuntimeException(message)
 
 /** Who said something. */
-enum class Who { USER, AGENT, TOOL, DOCUMENT }
+enum class Who {
+    USER,
+    AGENT,
+    TOOL,
+    DOCUMENT,
+
+    /** Somebody else in a team of the user. Nothing can be saved as said by one. */
+    MEMBER,
+
+    /** Notes that a language model wrote about a conversation. Only [Wax.saveNote] saves one. */
+    NOTE,
+}
 
 /** Something to save. */
 data class NewMemory @JvmOverloads constructor(
@@ -52,6 +63,10 @@ data class Memory(
     val until: Instant?,
     /** Its place in the store, which goes up with everything that is saved. */
     val seq: Long,
+    /** The team that it belongs to, if it is not the user's own. */
+    val team: String?,
+    /** Which member of the team saved it. */
+    val by: String?,
 )
 
 data class Saved(
@@ -69,6 +84,19 @@ data class Forgotten(
      * and the files go as soon as nothing uses them.
      */
     val isComplete: Boolean,
+    /** How many notes were erased too, because they were made from these memories. */
+    val notes: Int = 0,
+)
+
+/** What to ask a language model, so that Wax can remember in few words what took many. */
+data class WantedNote(
+    /** Goes with the answer. */
+    val ticket: String,
+    /** The whole request. It needs no other instructions, and the model needs no tools for it. */
+    val prompt: String,
+    /** Where it was said, and how many messages it is about. */
+    val space: String,
+    val messages: Int,
 )
 
 /** Where to look, and at what. Without anything, it is everywhere. */
@@ -85,6 +113,8 @@ data class Where @JvmOverloads constructor(
     val until: Instant? = null,
     /** How long to wait for the model to read what was only just saved. */
     val patience: Duration? = null,
+    /** Not in what the user's teams have, which is found as well otherwise. */
+    val onlyOwn: Boolean = false,
 )
 
 /** Where the time went, in milliseconds. */
@@ -115,6 +145,11 @@ data class Hit(
     val memory: Memory,
     /** 1 would be every word of the question found with exactly its meaning. */
     val score: Double,
+    /**
+     * It was said at a time that the question names, such as "last week", or soon after. So it may come before what has
+     * a higher score.
+     */
+    val timely: Boolean,
     /** The part of the text that fits best. All of it, unless it is long. */
     val text: String,
     /** Empty unless you asked to explain. */
@@ -199,6 +234,11 @@ data class Device(
     val behind: Long,
     /** How often it was asked to forget something that it may still have. */
     val toForget: Long,
+    /**
+     * What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+     * asked to forget.
+     */
+    val isUnreadable: Boolean,
 )
 
 /** How a store is shared with other devices. */
@@ -228,6 +268,8 @@ data class Synced(
     val sent: Long,
     /** Memories that another device was told to forget, and that are erased here now too. */
     val erased: Long,
+    /** How often others were told to forget something. */
+    val told: Long,
     /** Files that have to wait for others, which may still be on their way. */
     val waiting: Long,
     /** Files that cannot be read yet. */

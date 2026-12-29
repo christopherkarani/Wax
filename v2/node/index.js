@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { resolve as absolute } from "node:path";
-import { Calls, WaxError, camel, json } from "./calls.js";
+import { Calls, Team, WaxError, camel, json } from "./calls.js";
 import { command } from "./command.js";
 
-export { WaxError };
+export { Team, WaxError };
 
 /** The wax command at work on one store. It gets a request on each line, and answers each with a line. */
 class Command {

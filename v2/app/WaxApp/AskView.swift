@@ -39,7 +39,7 @@ struct AskView: View {
             .font(.title2)
             .padding(16)
             Divider()
-            if model.stats?.ever == 0 {
+            if model.stats?.ever == 0 && model.teams.isEmpty {
                 EmptyStoreView()
             } else if let asked {
                 ScrollViewReader { scroll in

@@ -26,14 +26,38 @@ const BEST: usize = 100;
 
 /// Like [`passages`], but what is said around a passage counts as well, except for what `f` leaves out.
 /// `talk` tells which conversation is on a shelf, if there is one. The same one may be on several shelves.
+///
+/// `wordings` are of one question. Each passage that is worth comparing with one of them is compared with all, and
+/// has the average of its scores.
 pub fn in_company<E>(
+    parts: &[Part],
+    wordings: &[Asked],
+    f: &Filter,
+    limits: Limits,
+    mut talk: impl FnMut(u32) -> Result<Option<u64>, E>,
+) -> Result<Results, E> {
+    let (mut first, mut more) = (Vec::new(), false);
+    for q in wordings {
+        let (places, others) = worth_comparing(parts, q, f, limits);
+        first.extend(places);
+        more |= others;
+    }
+    first.sort_unstable();
+    first.dedup();
+    let one = |q| for_one(parts, q, f, limits, (first.clone(), more), &mut talk);
+    let mut all = wordings.iter().map(one).collect::<Result<Vec<_>, E>>()?;
+    Ok(if all.len() == 1 { all.remove(0) } else { together(all) })
+}
+
+/// The same for one wording, given what is worth comparing.
+fn for_one<E>(
     parts: &[Part],
     q: &Asked,
     f: &Filter,
     limits: Limits,
+    (first, more): (Vec<Place>, bool),
     talk: impl FnMut(u32) -> Result<Option<u64>, E>,
 ) -> Result<Results, E> {
-    let (first, more) = worth_comparing(parts, q, f, limits);
     let first_far = compare(parts, q, &first, limits.threads);
     let mut all = Results { found: ranked(parts, q, &first, &first_far), more };
     let mut near = Near { parts, filter: f, talk, steps: Vec::new() };
@@ -49,7 +73,7 @@ pub fn in_company<E>(
         if compared.add(other) {
             let (part, passage) = ((other >> 32) as u32, other as u32);
             let entry = near.entry(other);
-            all.found.push(Found { entry, part, passage, score: 0.0, by_itself: false });
+            all.found.push(Found { entry, part, passage, score: 0.0, timely: 0.0, by_itself: false });
             others.push(other);
         }
     }
@@ -90,9 +114,9 @@ pub fn in_company<E>(
     Ok(all)
 }
 
-/// What several wordings of one question found, as one. A passage has the average of its scores. If a
-/// wording did not find it, it fits that one no better than the last that it did find.
-pub fn together(all: Vec<Results>) -> Results {
+/// What several wordings of one question found, as one. What is only next to something else may be missing for some
+/// wording, and then fits it no better than the last that is there.
+fn together(all: Vec<Results>) -> Results {
     let n = all.len() as f32;
     let last = |r: &Results| r.found.last().map_or(0.0, |f| f.score);
     let least: f32 = all.iter().map(last).sum();
@@ -263,7 +287,7 @@ mod tests {
         let q = Asked::new(parts, &q).unwrap();
         let talk = |shelf: u32| Ok::<_, ()>((shelf < 90).then_some(shelf as u64 / 2));
         let limits = Limits { by_words: 3, by_meaning: 3, threads: 2 };
-        let found = in_company(parts, &q, f, limits, talk).unwrap().found;
+        let found = in_company(parts, &[q.clone()], f, limits, talk).unwrap().found;
         let alone = passages(parts, &q, f, limits).found;
         assert!(found.iter().all(|f| f.by_itself == alone.iter().any(|a| at(a) == at(f))));
         found.iter().map(|f| (f.entry, f.score)).collect()

@@ -5,6 +5,10 @@
     python3 bench/run.py locomo --sample 10       every tenth question
     python3 bench/run.py beam --tokens 8000 --answers claude-sonnet-5-6
                                                   also has Claude answer from the briefs and judge it
+    python3 bench/run.py locomo --answers claude-sonnet-5-6 --judge-with "ollama run qwen3"
+                                                  has another model judge the answers of Claude
+    python3 bench/run.py beam --notes claude-sonnet-5-6
+                                                  has Claude first write notes, as `wax notes` does
 
 What is missing in the folder for the data is downloaded, or it says how to get it. Stores, answers and
 results stay in the folder for the work, so that a run that was stopped goes on where it was. The first
@@ -14,6 +18,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 import statistics
 import subprocess
 import sys
@@ -26,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from benchmarks import ALL, mean
+from benchmarks import ALL, Prompt, mean
 
 HERE = Path(__file__).resolve().parent
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "wax-bench"
@@ -92,6 +98,45 @@ def fill(benchmark, questions, program, store):
     return {"memories": stats["current"], "bytes": stats["log_bytes"] + stats["index_bytes"]}
 
 
+def write_notes(program, store, model, workers, folder, sure):
+    """Has Claude write notes about the conversations, as long as some are wanted."""
+    folder.mkdir(parents=True, exist_ok=True)
+    claude, lock = Claude(model, folder / "notes.jsonl"), threading.Lock()
+    with Wax(program, store) as wax:
+
+        def call(*args, **more):
+            with lock:
+                return wax(*args, **more)
+
+        wanted = call("notes_wanted")["wanted"]
+        if wanted and not sure and input(f"  {wanted:,} notes are wanted. Ask Claude? [y/N] ").strip().lower() != "y":
+            raise SystemExit("stopped")
+
+        def write(_):
+            # One at a time for each, because what was asked for is not wanted again for a while.
+            while note := call("next_note")["note"]:
+                ticket, answer = note["ticket"], None
+                # Only this differs when the same is asked again.
+                text = note["prompt"].replace(f"=== {ticket[-12:]}", "=== 5d0c8a71f3be")
+                prompt = Prompt(ticket, text, "You write notes about conversations.")
+                try:
+                    if claude.asked(prompt) not in claude.known:
+                        claude.one(prompt)
+                    answer = claude.known[claude.asked(prompt)]
+                    call("save_note", ticket=ticket, answer=answer)
+                    answer = ticket = None
+                finally:
+                    # Without an answer that is a note, it goes back, and Wax gives it up after the second time.
+                    if ticket:
+                        call("save_note", ticket=ticket, answer=None)
+
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(write, range(workers)))
+        while not call("settle", patience=20_000)["settled"]:
+            pass
+        print(f"  wrote {wanted - call('notes_wanted')['wanted']:,} notes")
+
+
 def briefs(questions, tokens, program, store):
     """A brief for each question. Asks from as many processes as there are cores, up to four."""
     local, all = threading.local(), []
@@ -101,7 +146,7 @@ def briefs(questions, tokens, program, store):
         all.append(local.wax)
 
     def one(q):
-        return local.wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0)
+        return local.wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0, now=q.now)
 
     with ThreadPoolExecutor(min(4, os.cpu_count() or 1), initializer=begin) as pool:
         found = list(pool.map(one, questions))
@@ -117,7 +162,7 @@ def speed(questions, tokens, program, store):
     with Wax(program, store) as wax:
         for q in questions[:10] + questions[:: len(questions) // 200 + 1]:
             begun = time.monotonic()
-            wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0)
+            wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0, now=q.now)
             times.append((time.monotonic() - begun) * 1000)
     times = sorted(times[10:])
     return {"ms_p50": statistics.median(times), "ms_p95": times[int(len(times) * 0.95)]}
@@ -148,11 +193,11 @@ def evidence(questions, found):
     }
 
 
-class Claude:
-    """Asks Claude through the claude command, and keeps every answer in a file."""
+class Model:
+    """Asks a language model through a command, and keeps every answer in a file."""
 
-    def __init__(self, model, file):
-        self.model, self.file, self.lock = model, file, threading.Lock()
+    def __init__(self, name, file):
+        self.name, self.file, self.lock = name, file, threading.Lock()
         lines = file.read_text().splitlines() if file.exists() else []
         # By what was asked, because another version of Wax makes other briefs of the same question.
         self.known = {a["asked"]: a["answer"] for a in map(json.loads, lines)}
@@ -171,40 +216,63 @@ class Claude:
         return {p.id: self.known[self.asked(p)] for p in prompts}
 
     def one(self, prompt):
-        # Without settings, tools or a project, so that it knows nothing but the prompt.
-        command = ["claude", "-p", "--model", self.model, "--system-prompt", prompt.system, "--tools", ""]
-        command += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
-        command += ["--no-session-persistence", "--output-format", "json"]
         for attempt in range(7):
             if attempt:
                 time.sleep(min(5 * 2**attempt, 300))
             try:
-                done = subprocess.run(
-                    command,
-                    input=prompt.text,
-                    capture_output=True,
-                    text=True,
-                    timeout=600,
-                    cwd=self.file.parent,
-                    check=False,
-                )
-                reply = json.loads(done.stdout)
-                if not reply["is_error"]:
-                    break
-                trouble = reply.get("result")
-            except (ValueError, KeyError, subprocess.TimeoutExpired) as e:
+                answer = self.answer(prompt)
+                break
+            except (ValueError, KeyError, subprocess.SubprocessError) as e:
                 trouble = e
         else:
-            raise SystemExit(f"Claude did not answer: {trouble}")
+            raise SystemExit(f"{self.name} did not answer: {trouble}")
         with self.lock, self.file.open("a") as file:
-            asked, answer = self.asked(prompt), reply["result"]
+            asked = self.asked(prompt)
             file.write(json.dumps({"id": prompt.id, "asked": asked, "answer": answer}) + "\n")
             self.known[asked] = answer
 
+    def run(self, command, text, folder=None):
+        return subprocess.run(command, input=text, capture_output=True, encoding="utf-8", timeout=600, cwd=folder)
 
-def answers(benchmark, questions, found, model, workers, folder):
-    """Has Claude answer from the briefs alone, and judge the answers."""
+    def answer(self, prompt):
+        """Any command that reads what is asked and prints the answer."""
+        done = self.run(shlex.split(self.name), f"{prompt.system}\n\n{prompt.text}")
+        if done.returncode:
+            raise ValueError(f"it ended with {done.returncode}: {done.stderr.strip()[-500:]}")
+        # Some print first what they think, and not all of them where that begins.
+        if said := re.split(r"</think>|\.\.\.done thinking\.", done.stdout)[-1].strip():
+            return said
+        raise ValueError("it printed nothing")
+
+
+class Claude(Model):
+    """Asks a model of Claude through the claude command."""
+
+    def answer(self, prompt):
+        # Without settings, tools or a project, so that it knows nothing but the prompt.
+        command = ["claude", "-p", "--model", self.name, "--system-prompt", prompt.system, "--tools", ""]
+        command += ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
+        command += ["--no-session-persistence", "--output-format", "json"]
+        # Not in the folder of a project.
+        reply = json.loads(self.run(command, prompt.text, self.file.parent).stdout)
+        if reply["is_error"]:
+            raise ValueError(reply.get("result"))
+        # Another one would make the numbers mean something else.
+        if not any(used.startswith(self.name) for used in reply.get("modelUsage", [self.name])):
+            raise SystemExit(f"{', '.join(reply['modelUsage'])} answered instead of {self.name}")
+        return reply["result"]
+
+
+def answers(benchmark, questions, found, model, judge, workers, folder):
+    """Has Claude answer from the briefs alone, and Claude or another judge say which answers are right."""
     folder.mkdir(parents=True, exist_ok=True)
+    if judge:
+        # Each judge has a file of its own.
+        judge = Model(judge, folder / f"judged-{file_name(judge)}.jsonl")
+        try:
+            judge.answer(Prompt("", "Is water wet? Answer with yes or no."))
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            raise SystemExit(f"{judge.name} does not work as a judge: {e}") from None
     asked = [benchmark.ask(q, b["text"]) for q, b in zip(questions, found)]
     given = Claude(model, folder / "answers.jsonl").ask(asked, workers)
     judged = []
@@ -212,7 +280,8 @@ def answers(benchmark, questions, found, model, workers, folder):
         for p in benchmark.judge(q, given[q.id]):
             p.id = f"{q.id}#{p.id}"
             judged.append(p)
-    said = Claude(model, folder / "judged.jsonl").ask(judged, workers)
+    judge = judge or Claude(model, folder / "judged.jsonl")
+    said = judge.ask(judged, workers)
     of = defaultdict(dict)
     for id, answer in said.items():
         q, _, part = id.rpartition("#")
@@ -220,7 +289,12 @@ def answers(benchmark, questions, found, model, workers, folder):
     scores = defaultdict(list)
     for q in questions:
         scores[q.kind].append(benchmark.score(q, given[q.id], of[q.id]))
-    return {"score": benchmark.total(scores), "kinds": {kind: mean(s) for kind, s in sorted(scores.items())}}
+    kinds = {kind: mean(s) for kind, s in sorted(scores.items())}
+    return {"score": benchmark.total(scores), "kinds": kinds, "answers_by": model, "judged_by": judge.name}
+
+
+def file_name(command):
+    return re.sub(r"\W+", "-", command)[:40] + f"-{zlib.crc32(command.encode()):08x}"
 
 
 def number_of_calls(benchmark, questions):
@@ -236,6 +310,8 @@ def main():
     p.add_argument("--tokens", type=int, nargs="+", default=[2000, 4000, 8000], help="sizes of the briefs")
     p.add_argument("--sample", type=int, default=1, metavar="N", help="only every Nth question")
     p.add_argument("--answers", metavar="MODEL", help="have this model of Claude answer and judge")
+    p.add_argument("--judge-with", metavar="COMMAND", help="have this command judge the answers, not Claude")
+    p.add_argument("--notes", metavar="MODEL", help="have this model of Claude write notes first")
     p.add_argument("--workers", type=int, default=8, help="how many to ask at the same time")
     p.add_argument("--yes", action="store_true", help="do not ask before using Claude")
     p.add_argument("--data", type=Path, default=CACHE / "data", help="[default: %(default)s]")
@@ -244,6 +320,8 @@ def main():
     args = p.parse_args()
     if unknown := set(args.benchmarks) - set(ALL):
         p.error(f"there is no benchmark called {unknown.pop()}")
+    if args.judge_with and not args.answers:
+        p.error("--judge-with needs --answers, to have something to judge")
     if not args.wax.exists():
         p.error(f"{args.wax} is missing. Build it with: cargo build --release -p wax-cli")
     args.work.mkdir(parents=True, exist_ok=True)
@@ -259,10 +337,19 @@ def main():
         print(f"{name}: {len(questions):,} questions", flush=True)
         if args.answers and not args.yes:
             calls = number_of_calls(benchmark, questions) * len(args.tokens)
-            if input(f"  This asks Claude about {calls:,} times. Go on? [y/N] ").strip().lower() != "y":
+            asked = len(questions) * len(args.tokens)
+            whom = f"Claude about {calls:,}"
+            if args.judge_with:
+                whom = f"Claude {asked:,} times and the judge about {calls - asked:,}"
+            if input(f"  This asks {whom} times. Go on? [y/N] ").strip().lower() != "y":
                 raise SystemExit("stopped")
-        store = args.work / f"{name}.wax"
+        # Those that were filled before the messages of BEAM had their real days are of no use any more.
+        made = f"{name}-dated" if name == "beam" else name
+        store = args.work / (f"{made}-notes-{args.notes}.wax" if args.notes else f"{made}.wax")
         size = fill(benchmark, questions, args.wax, store)
+        if args.notes:
+            folder = args.work / f"{name}-notes-{args.notes}"
+            write_notes(args.wax, store, args.notes, args.workers, folder, args.yes)
         print(f"  {size['memories']:,} messages, {size['bytes'] / 1e6:,.0f} MB")
         print("  tokens  evidence found  all of it  its text  p50 ms  p95 ms" + "  answers" * bool(args.answers))
         for tokens in args.tokens:
@@ -272,15 +359,18 @@ def main():
             line += f"  {r['ms_p50']:6.0f}  {r['ms_p95']:6.0f}"
             if args.answers:
                 folder = args.work / f"{name}-{tokens}-{args.answers}"
-                r |= answers(benchmark, questions, found, args.answers, args.workers, folder)
+                r |= answers(benchmark, questions, found, args.answers, args.judge_with, args.workers, folder)
                 line += f"  {r['score']:7.1%}"
             print(line, flush=True)
             results[f"{name} {tokens}"] = r
             before = expected.get(f"{name} {tokens}")
-            if args.sample == 1 and before and r["evidence"] < before - 0.01:
+            # Notes take the place of messages, so with them only the answers count.
+            if args.sample == 1 and not args.notes and before and r["evidence"] < before - 0.01:
                 worse.append(f"{name} with {tokens} tokens finds {r['evidence']:.1%}, and it was {before:.1%}")
         results[name] = size
-    (args.work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    # What another judge says does not take the place of this.
+    of = f"-judged-{file_name(args.judge_with)}" if args.judge_with else ""
+    (args.work / f"results{of}.json").write_text(json.dumps(results, indent=2) + "\n")
     if worse:
         raise SystemExit("Worse than before:\n  " + "\n  ".join(worse))
 

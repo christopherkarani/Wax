@@ -64,6 +64,22 @@ test("corrects and forgets", async (t) => {
   assert.equal(await wax.get("00000000-0000-0000-0000-000000000000"), null);
 });
 
+test("keeps notes that a model wrote", async (t) => {
+  const { wax } = await store(t);
+  assert.deepEqual([await wax.nextNote(), await wax.notesWanted()], [null, 0]);
+  const said = [`We paint the hull green. ${"The weather is good. ".repeat(150)}`, "It is painted now."];
+  const at = new Date("2026-03-02");
+  const saved = await wax.rememberAll(said.map((text) => ({ text, space: "boat", thread: "1", at })));
+  const wanted = await wax.nextNote();
+  assert.deepEqual([wanted.space, wanted.messages], ["boat", 2]);
+  assert.match(wanted.prompt, /We paint the hull green\./);
+  assert.equal(await wax.saveNote(wanted), null);
+  const note = await wax.saveNote(await wax.nextNote(), "- The hull is green.");
+  assert.deepEqual([(await wax.get(note)).who, (await wax.get(note)).text], ["note", "The hull is green."]);
+  assert.equal((await wax.forget(saved.ids[1])).notes, 1);
+  assert.equal((await wax.get(note)).text, null);
+});
+
 test("writes briefs that begin with the rules", async (t) => {
   const { wax } = await store(t);
   const asked = await wax.remember("The boat leaks. Always run the tests first.", { space: "boat" });
@@ -73,6 +89,7 @@ test("writes briefs that begin with the rules", async (t) => {
   assert.match(brief.text, /The boat leaks\./);
   assert.deepEqual(brief.sources.map((s) => s.rule), [true, false]);
   assert.deepEqual((await wax.brief("the boat", { rules: [] })).sources.map((s) => s.rule), [false]);
+  assert.equal((await wax.brief("the boat", { rules: [], wide: true })).sources.length, 1);
   await wax.setRule(asked, false);
   assert.deepEqual(await wax.rules("boat"), []);
   const wish = await wax.remember("The user wants short answers.", { who: "agent", rule: true });
@@ -171,6 +188,42 @@ test("two devices remember the same", async (t) => {
   assert.deepEqual((await other.sharing()).devices.map((d) => d.name), ["Lap"]);
   await other.stopSharing();
   assert.equal(await other.sharing(), null);
+});
+
+test("a team remembers together", async (t) => {
+  const { wax: ana, folder } = await store(t);
+  const { wax: ben } = await store(t);
+  const place = join(folder, "garden");
+  const shed = await ana.remember("The shed key is under the blue pot.", { space: "beds" });
+  await ana.remember("Ana is moving house.");
+  const garden = await ana.beginTeam("Garden", "Ana", place);
+  assert.deepEqual([garden.name, garden.me, await garden.memories()], ["Garden", "Ana", []]);
+  const { ids } = await ana.shareWith(garden, shed);
+  assert.deepEqual((await ana.sharedWith(shed)).map((m) => [m.id, m.team]), [[ids[0], "Garden"]]);
+  await garden.sync();
+
+  await assert.rejects(ben.joinTeam("hello", "Ben", place), WaxError);
+  const theirs = await ben.joinTeam(await garden.invitation(), "Ben", place);
+  await theirs.remember("The hose leaks at the tap.");
+  await theirs.sync();
+  await garden.sync();
+  assert.ok((await theirs.settle()) && (await ben.settle()));
+  assert.deepEqual((await ben.teams()).map((t) => [t.name, t.me]), [["Garden", "Ben"]]);
+  const question = "where is the key of the shed?";
+  const { memory } = (await ben.recall(question, { limit: 1 })).hits[0];
+  assert.deepEqual([memory.who, memory.by, memory.team, memory.space], ["member", "Ana", "Garden", "beds"]);
+  assert.deepEqual((await ben.recall(question, { onlyOwn: true })).hits, []);
+  assert.match((await ben.brief(question)).text, /Teammate "Ana": The shed key/);
+  assert.deepEqual((await garden.memories()).map((m) => m.by), ["Ben", "Ana"]);
+  assert.deepEqual((await garden.sharing()).devices.map((d) => d.name), ["Ana", "Ben"]);
+
+  await ana.forget(shed);
+  await garden.sync();
+  assert.equal((await theirs.sync()).erased, 1);
+  assert.notEqual(await garden.renew(join(folder, "again")), await theirs.invitation());
+  assert.equal(await ben.leaveTeam(theirs), true);
+  assert.deepEqual(await ben.teams(), []);
+  await assert.rejects(theirs.memories(), WaxError);
 });
 
 test("two devices share through a server", async (t) => {

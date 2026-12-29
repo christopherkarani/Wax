@@ -19,6 +19,8 @@ pub(crate) const SOON: Duration = Duration::from_secs(10);
 pub(crate) const OFTEN: Duration = Duration::from_secs(60);
 /// A server is asked only that often once nothing has happened for this long.
 pub(crate) const QUIET: Duration = Duration::from_secs(600);
+/// How long one server may take to hear that this store is not shared through it any more.
+pub(crate) const SILENT: Duration = Duration::from_secs(20);
 /// Not before a program has run for this long. Most of those that are done sooner have nothing to share,
 /// and somebody waits for them.
 pub(crate) const FIRST: Duration = Duration::from_secs(3);
@@ -144,15 +146,29 @@ impl Wax {
         let store = self.shared.store()?;
         // Not if only its name or address changes.
         if store.server()?.is_none_or(|s| s.place != client.server.place) {
-            let (file, what) = store.introduce(code, name)?;
-            let was = files.and_then(|f| f.get(&file));
-            match client.put(&file, was.map(String::as_str), false, what).await? {
-                Put::Done => {}
-                Put::Full(why) => return Err(why),
-                Put::Other => {
-                    let why = "another program has just begun to share this store through it";
-                    return Err(Error::Server(client.server.address.clone(), why.into()));
+            let trouble = |why: &str| Error::Server(client.server.address.clone(), why.into());
+            // Somebody may be telling it right now that this device does not share any more.
+            let left = loop {
+                match store.comes_back(&client.server)? {
+                    Some(left) => break left,
+                    None if !(client.go)() => return Err(trouble("too much is going on there")),
+                    None => std::thread::sleep(Duration::from_millis(50)),
                 }
+            };
+            let introduce = async || {
+                let (file, what) = store.introduce(code, name)?;
+                let was = files.and_then(|f| f.get(&file));
+                match client.put(&file, was.map(String::as_str), false, what).await? {
+                    Put::Done => Ok(()),
+                    Put::Full(why) => Err(why),
+                    Put::Other => {
+                        Err(trouble("another program has just begun to share this store through it"))
+                    }
+                }
+            };
+            if let Err(e) = introduce().await {
+                left.iter().try_for_each(|l| store.still_leaves(l))?;
+                return Err(e);
             }
         }
         let sharing = store.share_on(address, code.clone(), name)?;
@@ -209,13 +225,21 @@ impl Wax {
         now(self.sync_all(most, hurry))
     }
     pub(crate) async fn sync_all(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
+        let done = self.sync_this(most, hurry).await;
+        // What another device has forgotten may be in a team too, and the user may have accepted what is gone from one.
+        if let Some(own) = self.shared.own() {
+            own.follow()?;
+        }
+        done
+    }
+    async fn sync_this(&self, most: Duration, hurry: bool) -> Result<Option<Synced>> {
         let end = Instant::now() + most;
         let nap = || std::thread::sleep(Duration::from_millis(50));
         let mut before: Option<Synced> = None;
         let mut patience = Patience::new(end);
         let counted = |mut done: Synced| {
             if let Ok(store) = self.shared.store() {
-                [done.new, done.sent, done.erased] = store.synced_since();
+                [done.new, done.sent, done.erased, done.told] = store.synced_since();
             }
             Ok(Some(done))
         };
@@ -247,7 +271,12 @@ impl Wax {
     /// Shares by itself, if it is time for that, or in a `hurry`. A page has to call this every few seconds.
     #[cfg(target_family = "wasm")]
     pub async fn share_if_due(&self, hurry: bool) -> Result<()> {
-        self.shared.share_if_due(hurry).await
+        let done = self.shared.share_if_due(hurry).await;
+        for t in self.shared.teams() {
+            // One that is out of reach must not keep the others from sharing. It has its own trouble.
+            let _ = t.shared.share_if_due(hurry).await;
+        }
+        done
     }
 
     /// Why sharing by itself failed the last time, if it did.

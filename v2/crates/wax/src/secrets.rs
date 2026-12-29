@@ -17,6 +17,12 @@ const LONGEST: usize = 4096;
 
 /// A text without what is between `<private>` and `</private>`, and with [`GONE`] in place of what
 /// looks like a password or a key. If a `<private>` is not closed, nothing after it is kept.
+/// Whether there seems to be a password or a key in a text, or something else that nobody should see. This knows how
+/// many of them look, but not all.
+pub fn has_secrets(text: &str) -> bool {
+    without_secrets(text.to_owned()) != text
+}
+
 pub(crate) fn without_secrets(text: String) -> String {
     let text = without_private(text);
     let mut found = Vec::new();

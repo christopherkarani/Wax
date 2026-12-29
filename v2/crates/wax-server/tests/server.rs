@@ -198,7 +198,17 @@ async fn nobody_takes_all_the_room() {
 /// Says something to a real server, and returns what comes until the server hangs up.
 async fn say(to: std::net::SocketAddr, what: &[u8]) -> String {
     let mut c = tokio::net::TcpStream::connect(to).await.unwrap();
-    c.write_all(what).await.unwrap();
+    let mut left = what;
+    while !left.is_empty() {
+        match c.write(left).await {
+            Ok(n) => left = &left[n..],
+            // A small Mac runs out of buffers (ENOBUFS) if much is on its way at once, but soon has some again.
+            Err(e) if e.raw_os_error() == Some(55) && cfg!(target_vendor = "apple") => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
     let mut all = Vec::new();
     let _ = c.read_to_end(&mut all).await;
     String::from_utf8_lossy(&all).into_owned()
@@ -284,10 +294,65 @@ async fn many_large_files_arrive_at_once() {
     assert!(said.starts_with("HTTP/1.1 200") && said.as_bytes().ends_with(&large));
 }
 
+/// The number of files has a limit as well, and does not keep anybody from forgetting either.
+#[tokio::test]
+async fn a_store_with_very_many_files_can_still_replace_some() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), None, 100 * MB, 100 * MB);
+    let path = |n: u32| format!("{PLACE}/log/{n:032x}.wax");
+    assert_eq!(ask(&r, "PUT", &path(0), &[], file(1, 1)).await.0, 204);
+    let db = rusqlite::Connection::open(dir.path().join("server.db")).unwrap();
+    let many = "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+                INSERT INTO file (place, name, mark, size) SELECT substr(?, 5), 'log/x' || i, '', 0 FROM n";
+    db.execute(many, [PLACE]).unwrap();
+    assert_eq!(ask(&r, "PUT", &path(1), &[], file(1, 1)).await.0, 507);
+    assert_eq!(ask(&r, "PUT", &path(1), &[("wax-replaces", "1")], file(1, 1)).await.0, 204);
+    assert_eq!(ask(&r, "DELETE", &path(0), &[], vec![]).await.0, 204);
+}
+
+/// Whoever reads very slowly gets in nobody's way, and has to go at last.
+#[tokio::test(start_paused = true)]
+async fn slow_readers_have_to_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), None, 500 * MB, 500 * MB);
+    let large = file(1, 24 << 8);
+    assert_eq!(ask(&r, "PUT", &format!("{PLACE}{NAME}"), &[], large.clone()).await.0, 204);
+    drop(r);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = listener.local_addr().unwrap();
+    let settings =
+        Settings { database: dir.path().join("server.db"), key: None, most_each: 500 * MB, most: 500 * MB };
+    tokio::spawn(async move {
+        serve(listener, settings, std::future::pending()).await.map_err(|e| e.to_string())
+    });
+    let head = |how: &str, name: &str, more: &str| {
+        let token = "a".repeat(64);
+        let head = format!("{how} {PLACE}{name} HTTP/1.1\r\nhost: a\r\nauthorization: Bearer {token}\r\n");
+        format!("{head}{more}\r\n").into_bytes()
+    };
+    let mut many = Vec::new();
+    for _ in 0..30 {
+        let mut c = tokio::net::TcpStream::connect(to).await.unwrap();
+        c.write_all(&head("GET", NAME, "")).await.unwrap();
+        c.read_exact(&mut [0; 4096]).await.unwrap();
+        many.push(c);
+    }
+    let small = head("PUT", &NAME.replace("5b.", "5c."), "content-length: 4096\r\nconnection: close\r\n");
+    assert!(say(to, &[small, file(2, 1)].concat()).await.starts_with("HTTP/1.1 204"));
+    let mut one = many.pop().unwrap();
+    let (now, mut got) = (tokio::time::Instant::now(), 4096);
+    while let Ok(n @ 1..) = one.read(&mut [0; 4096]).await {
+        got += n;
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        assert!(now.elapsed().as_secs() < 100_000);
+    }
+    assert!(got < large.len() / 2, "{got}");
+}
+
 #[test]
 fn a_key_that_nobody_could_send_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    for key in ["", "two words", "schlüssel", "a\nb"] {
+    for key in ["", "two words", "schlüssel", "a\nb", "50%25"] {
         let settings =
             Settings { database: dir.path().join("a.db"), key: Some(key.into()), most_each: MB, most: MB };
         assert!(router(settings).is_err(), "{key}");

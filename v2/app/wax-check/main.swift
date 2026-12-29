@@ -37,9 +37,9 @@ guard !wanted.isEmpty else {
 var failed = 0
 for check in wanted {
     say("       \(check.title)…")
-    let report = await check.run(helper: helper) { _ in }
+    // As it goes on, so that it is clear where it was if it is stopped.
+    let report = await check.run(helper: helper) { say("         \($0)") }
     say("\(report.passed ? "ok    " : "FAILED") \(check.title) (\(String(format: "%.1f", report.seconds)) s)")
-    for line in report.lines { say("       \(line.ok ? " " : "✗") \(line.text)") }
     if !report.passed { failed += 1 }
 }
 exit(failed == 0 ? 0 : 1)

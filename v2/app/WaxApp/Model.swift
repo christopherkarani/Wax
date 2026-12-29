@@ -16,6 +16,10 @@ final class Model {
     private(set) var cannotOpen = false
     private(set) var stats: Stats?
     private(set) var spaces: [Space] = []
+    private(set) var teams: [Team] = []
+    private var statsOfTeams: [Stats] = []
+    /// What the page of the memories shows.
+    var shown = Place.everywhere
     /// Goes up whenever something in the store changed, by whichever program.
     private(set) var changes = 0
     /// What is being brought in, or what came of it.
@@ -28,12 +32,13 @@ final class Model {
     private(set) var ended: Set<Memory.ID> = []
 
     enum Sheet: Identifiable {
-        case correct(Memory), history(Memory)
+        case correct(Memory), history(Memory), share(Memory, Team)
 
         var id: String {
             switch self {
             case .correct(let memory): "correct \(memory.id)"
             case .history(let memory): "history \(memory.id)"
+            case .share(let memory, let team): "share \(memory.id) \(team.id)"
             }
         }
     }
@@ -78,13 +83,19 @@ final class Model {
         } catch let error as WaxError where error.kind == .changed {
             // Somebody deleted the store or put another one in its place, so show that one.
             self.wax = (try? await WaxStore.open(at: folder)) ?? wax
-            stats = nil
+            (stats, teams, shown) = (nil, [], .everywhere)
             return
         } catch {
             return
         }
-        guard now != stats else { return }
-        stats = now
+        let teams = (try? await wax.teams()) ?? teams
+        var statsOfTeams: [Stats] = []
+        for team in teams {
+            if let its = try? await team.stats() { statsOfTeams.append(its) }
+        }
+        guard now != stats || teams != self.teams || statsOfTeams != self.statsOfTeams else { return }
+        (stats, self.teams, self.statsOfTeams) = (now, teams, statsOfTeams)
+        if case .team(let team) = shown, !teams.contains(team) { shown = .everywhere }
         spaces = (try? await wax.spaces()) ?? spaces
         changes += 1
     }
@@ -114,8 +125,8 @@ final class Model {
 
     func setRule(_ isRule: Bool, for memory: Memory) async {
         guard let id = await attempt({ try await $0.setRule(isRule, for: memory.id) }) else { return }
-        // Something that an agent said is now said by the user instead.
-        if id != memory.id { ended.insert(memory.id) }
+        // Something that an agent said is now said by the user instead. What is in a team stays there.
+        if id != memory.id, memory.team == nil { ended.insert(memory.id) }
     }
 
     /// Stops suggesting these as rules.
@@ -125,13 +136,50 @@ final class Model {
         }
     }
 
+    /// Joins a team. Says why not if that would take one that the user is in already to another place.
+    func join(_ invitation: String, as me: String, folder: URL?, anyway: Bool) async -> (joined: Bool, moves: String?) {
+        do {
+            let team = try await wax?.joinTeam(invitation, as: me, folder: folder, anyway: anyway)
+            await look()
+            changes += 1
+            let devices = (try? await team?.sharing())?.devices ?? []
+            if let team, devices.contains(where: { !$0.isHere && $0.name == team.me }) {
+                problem = """
+                    You are in \(team.name) now. Somebody else in it is called \(team.me) too, unless that is another \
+                    device of yours. Then Wax cannot tell what they say from what you say, so it is better to leave and \
+                    to join again under another name.
+                    """
+            }
+            return (true, nil)
+        } catch let error as WaxError where error.kind == .moves {
+            return (false, error.localizedDescription)
+        } catch {
+            problem = error.localizedDescription
+            return (false, nil)
+        }
+    }
+
+    /// Leaves a team. Says why not if the others do not have everything yet that the user did there, or if its store
+    /// is damaged.
+    func leave(_ team: Team, anyway: Bool) async -> String? {
+        do {
+            try await wax?.leave(team, anyway: anyway)
+            await look()
+        } catch {
+            if !anyway { return error.localizedDescription }
+            problem = error.localizedDescription
+        }
+        return nil
+    }
+
     func forget(_ memory: Memory) async {
         guard let done = await attempt({ try await $0.forget(memory.id) }) else { return }
         ended.formUnion(done.ids)
         if !done.isComplete {
             problem = """
-                It is erased from the store. Another program still has an old index file open that was made with it. \
-                Wax deletes that file as soon as it can.
+                It is erased from the store, but not every copy is gone yet: another program still has an old index file \
+                open that was made with it, or the memories of a team cannot be used now. Wax erases the rest as soon \
+                as it can.
                 """
         }
     }
@@ -202,8 +250,25 @@ extension Speaker {
         case .agent: "Agent"
         case .tool: "Tool"
         case .document: "Document"
+        case .member: "Somebody in a team"
+        case .note: "Notes"
         }
     }
+}
+
+extension Memory {
+    /// Who said it, as the user would say.
+    var speaker: String {
+        guard let by else { return who.name }
+        return who == .member ? by : "\(who.name) of \(by)"
+    }
+}
+
+/// Where to look, or to save something.
+enum Place: Hashable {
+    case everywhere
+    case space(String)
+    case team(Team)
 }
 
 extension Space {

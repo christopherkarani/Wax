@@ -80,6 +80,35 @@ fn other_wordings_of_a_question_help_to_find_it() {
 }
 
 #[test]
+fn the_words_that_only_ask_do_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let all = [
+        "The dentist said I grind my teeth at night and should wear a guard.",
+        "We decided against a dog because nobody is home during the day.",
+        "Remember to tell Leo what we talked about on Monday.",
+        "The car needs new brake pads before the winter.",
+        "The mortgage rate is fixed until 2031.",
+    ];
+    wax.remember_all(&all.map(said)).unwrap();
+    for (question, want) in [
+        ("what did I say about the car?", 3),
+        ("What did we decide about the mortgage?", 4),
+        ("do you remember what I told you about the car", 3),
+        ("What did I say today about the mortgage?", 4),
+        // Not the one with "during the day".
+        ("what did I say today about the car?", 3),
+        ("What did I tell you about the car last week?", 3),
+    ] {
+        let a = wax.recall(&Ask { patience: LONG, ..Ask::new(question) }).unwrap();
+        assert_eq!(texts(&a)[0], all[want], "{question}");
+    }
+    // One that has nothing else in it is taken as it is.
+    let a = wax.recall(&Ask { patience: LONG, ..Ask::new("what did I say?") }).unwrap();
+    assert!(!a.hits.is_empty());
+}
+
+#[test]
 fn looks_only_where_it_is_told_to() {
     let dir = tempfile::tempdir().unwrap();
     let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
@@ -939,7 +968,8 @@ fn shares_by_itself_what_is_new() {
     assert_eq!(mac.recall(&ask).unwrap().hits.len(), 1);
 
     // A folder that is gone is told of, and harms nothing.
-    std::fs::rename(&folder, dir.path().join("away")).unwrap();
+    // Windows does not let it go while one of them reads a file in there.
+    assert!(soon(|| std::fs::rename(&folder, dir.path().join("away")).is_ok()));
     phone.remember(said("The mooring is paid for.")).unwrap();
     assert!(soon(|| phone.sharing_trouble().is_some()));
     std::fs::rename(dir.path().join("away"), &folder).unwrap();
@@ -950,4 +980,103 @@ fn shares_by_itself_what_is_new() {
     assert!(has(&mac, "The mooring is paid for."));
     phone.stop_sharing().unwrap();
     assert!(phone.sharing().unwrap().is_none() && has(&phone, "The mooring is paid for."));
+}
+
+#[test]
+fn a_question_about_all_of_it_gets_a_little_of_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let parts = ["hull", "mast", "keel", "sails", "engine", "rudder", "galley", "bunks", "anchor", "pump"];
+    let filler =
+        "I would like to know what it costs, who can do it, and how long it takes to dry. ".repeat(6);
+    let one = |(i, part): (usize, &&str)| New {
+        at: Some(i as i64 * 86_400_000),
+        ..said(&format!("Now I work on the {part} of my boat Seabird. {filler}"))
+    };
+    wax.remember_all(&parts.iter().enumerate().map(one).collect::<Vec<_>>()).unwrap();
+    let brief = |question: &str, wide| {
+        let ask = Ask { wide, patience: LONG, ..Ask::new(question) };
+        wax.brief(&ask, room(800, Some(0))).unwrap()
+    };
+    let question = "In what order did I work on the parts of my boat?";
+    let (all, few) = (brief(question, None), brief(question, Some(false)));
+    assert!(all.tokens <= 800 && all.sources.len() == 10, "{}", all.text);
+    assert!(few.sources.len() < 9, "{}", few.text);
+    let at = |part: &&str| all.text.find(&format!("on the {part}")).unwrap();
+    assert!(parts.iter().map(at).is_sorted(), "{}", all.text);
+    assert_eq!(brief("the parts of my boat", Some(true)).sources.len(), 10);
+}
+
+#[test]
+fn says_that_the_user_denied_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let say = |day: i64, text: &str| wax.remember(New { at: Some(day * 86_400_000), ..said(text) }).unwrap();
+    let brief = |question: &str| {
+        wax.brief(&Ask { patience: LONG, ..Ask::new(question) }, room(1000, Some(0))).unwrap()
+    };
+    let question = "Have I ever used Zotero?";
+    let line = "In [m2] the user says \"never\".";
+    say(9, "I've never used Zotero or anything like it, how do I begin?");
+    assert!(!brief(question).text.contains("says \"never\""));
+    // To begin with something later is no contradiction.
+    let later = say(10, "Today I began to use Zotero for my articles.");
+    assert!(!brief(question).text.contains("says \"never\""));
+    wax.forget(&[later]).unwrap();
+    say(3, "I put all my articles into Zotero yesterday.");
+    let b = brief(question);
+    assert!(b.text.contains(line) && b.text.ends_with("ask which is right.\n"), "{}", b.text);
+    assert!(!brief("What do I use Zotero for?").text.contains("says \"never\""));
+}
+
+#[test]
+fn finds_what_was_said_at_the_time_that_a_question_names() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    // Every Friday of 2022 and 2023, somebody did something else at the harbour.
+    let first = 18_999; // 7 January 2022
+    let done =
+        ["painted the hull", "mended a sail", "greased the winch", "cleaned the galley", "tarred a rope"];
+    let colours = ["Red", "Blue", "Green", "White", "Black", "Grey", "Golden"];
+    let birds =
+        ["Heron", "Gull", "Tern", "Duck", "Goose", "Swan", "Crane", "Plover", "Curlew", "Eider", "Puffin"];
+    let one = |week: i64| {
+        let of = |all: &[&'static str]| all[week as usize % all.len()];
+        let text = format!("At the harbour I {} of the {} {}.", of(&done), of(&colours), of(&birds));
+        New { at: Some((first + week * 7) * DAY + 43_200_000), ..said(&text) }
+    };
+    wax.remember_all(&(0..104).map(one).collect::<Vec<_>>()).unwrap();
+    let now = (first + 103 * 7 + 1) * DAY; // Saturday, 30 December 2023
+    let best_at = |now: i64, question: &str| {
+        let ask = Ask { now: Some(now), patience: LONG, ..Ask::new(question) };
+        let hits = wax.recall(&ask).unwrap().hits;
+        let brief = wax.brief(&ask, room(300, Some(0))).unwrap();
+        let text = hits[0].text().to_owned();
+        assert!(brief.text.contains(&text), "{question}: {text}\n{}", brief.text);
+        (hits[0].entry.at / DAY - first) / 7
+    };
+    let best = |question: &str| best_at(now, question);
+    assert_eq!(best("What did I do at the harbour on 21 October 2022?"), 41);
+    assert_eq!(best("What did I do at the harbour yesterday?"), 103);
+    // Without a year, it is the last time that something was said on such a day.
+    assert_eq!(best("What did I do at the harbour on October 20?"), 93);
+    assert_eq!(best_at(now + 900 * DAY, "What did I do at the harbour on October 20?"), 93);
+    // Somebody who has the time wrong finds it all the same.
+    let ask = Ask {
+        now: Some(now),
+        patience: LONG,
+        ..Ask::new("Did I clean the galley of the Blue Curlew in June 2023?")
+    };
+    let hits = wax.recall(&ask).unwrap().hits;
+    assert!(hits.iter().take(2).any(|h| h.text().contains("cleaned the galley of the Blue Curlew")));
+
+    let since = (first + 50 * 7) * DAY;
+    let ask = Ask {
+        since: Some(since),
+        now: Some(now),
+        patience: LONG,
+        ..Ask::new("What did I do at the harbour on 21 October 2022?")
+    };
+    assert!(wax.recall(&ask).unwrap().hits.iter().all(|h| h.entry.at >= since));
 }

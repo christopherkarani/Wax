@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Section: String, CaseIterable, Identifiable {
-    case ask, recall, memories, rules, connect, devices, checks
+    case ask, recall, memories, rules, connect, devices, teams, checks
 
     var id: Self { self }
     var title: String {
@@ -12,6 +12,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .rules: "Rules"
         case .connect: "Connect"
         case .devices: "Devices"
+        case .teams: "Teams"
         case .checks: "Checks"
         }
     }
@@ -23,6 +24,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .rules: "checklist"
         case .connect: "point.3.connected.trianglepath.dotted"
         case .devices: "laptopcomputer.and.iphone"
+        case .teams: "person.2"
         case .checks: "checkmark.shield"
         }
     }
@@ -48,6 +50,7 @@ struct ContentView: View {
             case .rules: RulesView()
             case .connect: ConnectView()
             case .devices: DevicesView()
+            case .teams: TeamsView()
             case .checks: ChecksView()
             }
         }
@@ -56,6 +59,7 @@ struct ContentView: View {
             switch sheet {
             case .correct(let memory): CorrectView(memory: memory)
             case .history(let memory): HistoryView(memory: memory)
+            case .share(let memory, let team): ShareView(memory: memory, team: team)
             }
         }
         .confirmationDialog(
@@ -67,8 +71,9 @@ struct ContentView: View {
                 """
                 “\((memory.text ?? "").prefix(200))”
 
-                It and every older version of it are erased from the store, and from your other devices if you share it \
-                with them. This cannot be undone.
+                \(memory.team.map { "Everybody in the team \($0) loses it too." }
+                    ?? "It and every older version of it are erased from the store, and also from your other devices and from teams if you shared it with them.") \
+                This cannot be undone.
                 """)
         }
         .alert("That did not work", isPresented: isThere(\.problem, and: model.sheet == nil)) {

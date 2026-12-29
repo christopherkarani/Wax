@@ -3,20 +3,20 @@ import Wax
 
 struct MemoriesView: View {
     @Environment(Model.self) private var model
-    @State private var space: String?
     @State private var memories: [Memory] = []
     @State private var hasMore = false
 
     private struct Shown: Equatable {
-        let space: String?
+        let place: Place
         let isOpen: Bool
     }
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
-            NewMemoryView(space: $space)
+            NewMemoryView(place: $model.shown)
             Divider()
-            if model.stats?.current == 0 {
+            if model.stats?.current == 0 && model.teams.isEmpty {
                 EmptyStoreView()
             } else {
                 List {
@@ -37,7 +37,7 @@ struct MemoriesView: View {
             }
         }
         .navigationTitle("Memories")
-        .task(id: Shown(space: space, isOpen: model.wax != nil)) { await follow() }
+        .task(id: Shown(place: model.shown, isOpen: model.wax != nil)) { await follow() }
     }
 
     private static let size = 100
@@ -45,11 +45,11 @@ struct MemoriesView: View {
     /// Shows the newest, and keeps doing so while others are added. Older ones that were loaded
     /// stay, so that the list does not jump.
     private func follow() async {
-        guard let wax = model.wax else { return }
+        guard model.wax != nil else { return }
         memories = []
         while !Task.isCancelled {
             let changes = model.changes
-            if let newest = try? await wax.memories(in: space, limit: Self.size), !Task.isCancelled {
+            if let newest = try? await page(), !Task.isCancelled {
                 let isAll = newest.count < Self.size
                 let older = isAll ? [] : memories.filter { $0.sequence < newest[newest.count - 1].sequence }
                 if older.isEmpty { hasMore = !isAll }
@@ -60,11 +60,19 @@ struct MemoriesView: View {
     }
 
     private func more() async {
-        guard let wax = model.wax, let last = memories.last else { return }
-        guard let next = try? await wax.memories(in: space, before: last, limit: Self.size) else { return }
+        guard let last = memories.last, let next = try? await page(before: last) else { return }
         if memories.last?.id == last.id {
             memories += next
             hasMore = next.count == Self.size
+        }
+    }
+
+    private func page(before last: Memory? = nil) async throws -> [Memory] {
+        guard let wax = model.wax else { return [] }
+        return switch model.shown {
+        case .everywhere: try await wax.memories(before: last, limit: Self.size)
+        case .space(let space): try await wax.memories(in: space, before: last, limit: Self.size)
+        case .team(let team): try await team.memories(before: last, limit: Self.size)
         }
     }
 }
@@ -73,17 +81,17 @@ struct MemoriesView: View {
 struct NewMemoryView: View {
     @Environment(Model.self) private var model
     /// The one that is shown, which a new memory goes to.
-    @Binding var space: String?
+    @Binding var place: Place
     @State private var text = ""
     @State private var saved: String?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            TextField("Something to remember", text: $text, axis: .vertical)
+            TextField(prompt, text: $text, axis: .vertical)
                 .textFieldStyle(.plain).font(.title3).lineLimit(1...8)
                 .onSubmit(save)
             if let saved { Text(saved).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
-            SpacePicker(space: $space)
+            PlaceMenu(place: $place)
             Button("Save", action: save)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -91,33 +99,49 @@ struct NewMemoryView: View {
         .padding(16)
     }
 
+    private var prompt: String {
+        if case .team(let team) = place { "Something for everybody in \(team.name)" } else { "Something to remember" }
+    }
+
     private func save() {
+        let place = place
         let new = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !new.isEmpty else { return }
         Task {
             let clock = ContinuousClock()
             let start = clock.now
-            guard await model.attempt({ try await $0.remember(new, in: space ?? "") }) != nil else { return }
+            let id: Memory.ID? = await model.attempt {
+                switch place {
+                case .everywhere: try await $0.remember(new)
+                case .space(let space): try await $0.remember(new, in: space)
+                case .team(let team): try await team.remember(new)
+                }
+            }
+            guard id != nil else { return }
             saved = "On disk after \(milliseconds((clock.now - start) / .milliseconds(1)))"
             if text.trimmingCharacters(in: .whitespacesAndNewlines) == new { text = "" }
         }
     }
 }
 
-/// Chooses a space, or all of them.
-struct SpacePicker: View {
+/// Chooses a space, all of them, or a team.
+struct PlaceMenu: View {
     @Environment(Model.self) private var model
-    @Binding var space: String?
+    @Binding var place: Place
 
     var body: some View {
-        Picker("Space", selection: $space) {
-            Text("All spaces").tag(String?.none)
+        Picker("Space", selection: $place) {
+            Text("All spaces").tag(Place.everywhere)
             ForEach(model.spaces, id: \.name) { space in
-                Text("\(space.title) (\(space.current.formatted()))").tag(String?.some(space.name))
+                Text("\(space.title) (\(space.current.formatted()))").tag(Place.space(space.name))
+            }
+            if !model.teams.isEmpty {
+                Divider()
+                ForEach(model.teams) { Label($0.name, systemImage: "person.2").tag(Place.team($0)) }
             }
         }
         .labelsHidden().fixedSize()
-        .help("Which project or other space to look in")
+        .help("Which project, other space or team to look in")
     }
 }
 
@@ -126,7 +150,8 @@ struct MemoryDetails: View {
     let memory: Memory
 
     var body: some View {
-        Text(memory.who.name)
+        Text(memory.speaker)
+        if let team = memory.team { Label(team, systemImage: "person.2") }
         if !memory.space.isEmpty { Text(Space.title(of: memory.space)) }
         Text(memory.at, format: .dateTime.year().month().day().hour().minute())
         if memory.replaces != nil { Text("Corrected") }
@@ -147,6 +172,11 @@ struct MemoryMenu: View {
             Button("Correct…") { model.sheet = .correct(memory) }
             if memory.replaces != nil { Button("History…") { model.sheet = .history(memory) } }
             Button("Make It a Rule") { Task { await model.setRule(true, for: memory) } }
+            if memory.team == nil {
+                ForEach(model.teams) { team in
+                    Button("Share with \(team.name)…") { model.sheet = .share(memory, team) }
+                }
+            }
             Divider()
             Button("Forget…", role: .destructive) { model.toForget = memory }
         }
@@ -164,7 +194,11 @@ struct CorrectView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Correct").font(.headline)
             TextEditor(text: $text).font(.body).frame(minHeight: 120)
-            Text("The old text stays in the history, but is no longer found.").font(.caption).foregroundStyle(.secondary)
+            Text(
+                "The old text stays in the history, but is no longer found."
+                    + (memory.team.map { " This is so for everybody in the team \($0)." } ?? "")
+            )
+            .font(.caption).foregroundStyle(.secondary)
             if let problem = model.problem { Text(problem).font(.callout).foregroundStyle(.red) }
             HStack {
                 Spacer()

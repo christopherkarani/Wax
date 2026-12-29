@@ -51,6 +51,7 @@ val aar by tasks.registering(Zip::class) {
     from("src/android")
     from(tasks.jar) { rename { "classes.jar" } }
     from(layout.buildDirectory.dir("jni")) { into("jni") }
+    from("../../LICENSE", layout.buildDirectory.file("LICENSE-THIRD-PARTY.txt"))
 }
 
 /** Everything that the tests are made of, to run them on a phone. */

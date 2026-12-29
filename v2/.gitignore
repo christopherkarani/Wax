@@ -12,3 +12,4 @@ __pycache__/
 /kotlin/**/.gradle/
 /kotlin/**/.kotlin/
 /kotlin/**/build/
+/dist/

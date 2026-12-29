@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-Who = Literal["user", "agent", "tool", "document"]
-"""Who said something."""
+Who = Literal["user", "agent", "tool", "document", "member", "note"]
+"""Who said something. A member is somebody else in a team of the user, and nothing can be saved as said by one. A note
+is what a language model wrote about a conversation, which only `save_note` saves."""
 
 _START = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -95,6 +96,10 @@ class Memory:
     until: datetime | None
     seq: int
     """Its place in the store, which goes up with everything that is saved."""
+    team: str | None = None
+    """The team that it belongs to, if it is not the user's own."""
+    by: str | None = None
+    """Which member of the team saved it."""
 
     @staticmethod
     def _from(m: dict[str, Any]) -> Memory:
@@ -114,6 +119,8 @@ class Memory:
             current=m["current"],
             until=from_ms(m["until"]),
             seq=m["seq"],
+            team=m["team"],
+            by=m["by"],
         )
 
 
@@ -132,6 +139,21 @@ class Forgotten:
     complete: bool
     """False if another program is still using files with codes of these texts in them. The texts are
     gone, and the files go as soon as nothing uses them."""
+    notes: int
+    """How many notes were erased too, because they were made from these memories."""
+
+
+@dataclass(frozen=True, slots=True)
+class WantedNote:
+    """What to ask a language model, so that Wax can remember in few words what took many."""
+
+    ticket: str
+    """Goes with the answer."""
+    prompt: str
+    """The whole request. It needs no other instructions, and the model needs no tools for it."""
+    space: str
+    messages: int
+    """How many it is about."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +196,9 @@ class Hit:
     memory: Memory
     score: float
     """1 would be every word of the question found with exactly its meaning."""
+    timely: bool
+    """It was said at a time that the question names, such as "last week", or soon after. So it may come before what
+    has a higher score."""
     text: str
     """The part of the text that fits best. All of it, unless it is long."""
     why: list[Match] = field(default_factory=list)
@@ -198,7 +223,7 @@ class Answer:
                 Match(_part(question, w["asked"]), _part(memory.text, w["found"]), w["similarity"], w["share"])
                 for w in h.get("why", [])
             ]
-            return Hit(memory, h["score"], _part(memory.text, h["passage"]), why)
+            return Hit(memory, h["score"], h["timely"], _part(memory.text, h["passage"]), why)
 
         return Answer([hit(h) for h in a["hits"]], a["complete"], a["passages"], Took._from(a["took"]))
 
@@ -294,10 +319,14 @@ class Device:
     """How many memories are here that it does not have yet."""
     to_forget: int
     """How often it was asked to forget something that it may still have."""
+    unreadable: bool
+    """What it says of itself cannot be read now. Then its name is made up, and it may still have all that it was
+    asked to forget."""
 
     @staticmethod
     def _from(d: dict[str, Any]) -> Device:
-        return Device(d["id"], d["name"], d["here"], from_ms(d["at"]), d["behind"], d["to_forget"])  # type: ignore[arg-type]
+        at = from_ms(d["at"])
+        return Device(d["id"], d["name"], d["here"], at, d["behind"], d["to_forget"], d["unreadable"])  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +361,8 @@ class Synced:
     sent: int
     erased: int
     """Memories that another device was told to forget, and that are erased here now too."""
+    told: int
+    """How often others were told to forget something."""
     waiting: int
     """Files that have to wait for others, which may still be on their way."""
     unreadable: int

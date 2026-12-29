@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     ops::Range,
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use wax_core::{
     checksum,
@@ -209,6 +209,32 @@ fn forgotten_text_is_nowhere_on_disk() {
             break;
         }
         assert_eq!(find(&other.view().unwrap().parts(), "zanzibar"), find_in_log(&s, "zanzibar"));
+    }
+}
+
+#[test]
+fn waits_for_other_upkeep_to_forget_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    for (busy, is_gone) in [(200, true), (1800, false)] {
+        // As after something was forgotten.
+        s.change(|t| Ok(t.execute("INSERT INTO purge (seq) VALUES (-9)", [])?)).unwrap();
+        std::thread::scope(|scope| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let s = &s;
+            scope.spawn(move || {
+                let hold = |_: &mut _| {
+                    tell.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(busy));
+                    Ok(())
+                };
+                s.keep(true, hold).unwrap().unwrap();
+            });
+            told.recv().unwrap();
+            assert_eq!(s.purge_now(&|| true).unwrap(), is_gone);
+        });
+        assert!(s.purge_now(&|| true).unwrap());
+        assert!(s.purge_now(&|| panic!("there is nothing left to do")).unwrap());
     }
 }
 
@@ -740,7 +766,8 @@ fn a_store_from_before_goes_on() {
     let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
     db.execute_batch(
         "DROP TABLE shared; DROP TABLE shared_lines; DROP TABLE shared_file; DROP TABLE shared_text;
-         DROP TABLE server_file; DROP TABLE server_left; DROP TABLE shared_doubt; DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
+         DROP TABLE server_file; DROP TABLE server_left; DROP TABLE shared_doubt; DROP TRIGGER source_ended; DROP TABLE rests; DROP TABLE asked;
+         DROP TABLE rule; DROP TABLE finder; DROP INDEX log_until; DROP INDEX log_marks; ALTER TABLE log DROP COLUMN until;
          PRAGMA user_version = 1;",
     )
     .unwrap();
@@ -795,6 +822,13 @@ fn only_the_user_can_read_a_store() {
         for f in ["log.db", "log.db-wal", "log.db-shm"] {
             assert_eq!(mode(&folder.join(f)), 0o600, "{f}");
         }
+        // What is in there says much about the words.
+        s.save(&(0..40).map(|i| said(format!("boat {i}"))).collect::<Vec<_>>()).unwrap();
+        settle(&s);
+        let index = std::fs::read_dir(folder.join("index")).unwrap().map(|f| f.unwrap().path());
+        let modes: Vec<_> =
+            index.map(|f| (mode(&f), f)).filter(|f| f.1.extension() == Some("seg".as_ref())).collect();
+        assert!(!modes.is_empty() && modes.iter().all(|f| f.0 == 0o600), "{modes:?}");
     }
     assert_eq!(mode(&dir.path().join("some/where")), 0o700);
 }
@@ -1015,4 +1049,150 @@ fn a_store_that_was_replaced_is_not_written_to() {
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::rename(dir.path().join("b.wax"), &folder).unwrap();
     s.save(&[said("two")]).unwrap();
+}
+
+const CUT: Cut = Cut { full: 100, least: 20, longest: 100, quiet: Duration::ZERO };
+fn talk(all: &[(Who, &str)]) -> Vec<New> {
+    let one = |(i, (who, text)): (usize, &(Who, &str))| New {
+        who: *who,
+        space: "boat".into(),
+        thread: "a".into(),
+        at: Some(1000 + i as i64),
+        ..said(*text)
+    };
+    all.iter().enumerate().map(one).collect()
+}
+fn asks(s: &Store) -> Option<Stretch> {
+    s.next_stretch(&CUT).unwrap()
+}
+
+#[test]
+fn a_note_goes_with_what_it_was_made_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let new = talk(&[
+        (Who::User, "The hull is to be green."),
+        (Who::Agent, "It is painted green now."),
+        (Who::User, "And the mast is to be left alone."),
+    ]);
+    let ids = s.save(&new).unwrap().ids;
+    // Neither alone, nor what is no conversation, nor what is over soon.
+    s.save(&[said("Something else that nobody has to write about.")]).unwrap();
+    let soon = New {
+        until: Some(i64::MAX),
+        at: Some(5000),
+        ..talk(&[(Who::User, "Until then, call me.")])[0].clone()
+    };
+    s.save(&[soon]).unwrap();
+    let stretch = asks(&s).unwrap();
+    assert_eq!(stretch.entries.iter().map(|e| e.id).collect::<Vec<_>>(), ids);
+    assert_eq!((asks(&s), s.stretches_left(&CUT).unwrap()), (None, 1), "nobody else is asked for it now");
+    let note = s.save_note(stretch.ticket, Some("- The hull became zebragreen.")).unwrap().unwrap();
+    assert_eq!((asks(&s), s.stretches_left(&CUT).unwrap(), s.notes().unwrap()), (None, 0, 1));
+    assert!(matches!(s.save_note(stretch.ticket, Some("- Again.")), Err(Error::Invalid(_))));
+    let e = s.entry(note).unwrap().unwrap();
+    assert_eq!((e.who, &*e.space, &*e.thread, e.at), (Who::Note, "boat", "a", 1002));
+    assert_eq!(s.sources_of(note).unwrap().len(), 3);
+    assert_eq!(
+        (s.stats().unwrap().current, s.spaces().unwrap()),
+        (5, vec![("boat".into(), 4), ("".into(), 1)])
+    );
+    settle(&s);
+    assert!(holds(&on_disk(dir.path()), b"zebragreen"));
+
+    // It was not said in the conversation.
+    let latest = s.latest(&Shelves::default(), i64::MIN..i64::MAX, (9, 9)).unwrap();
+    assert!(latest.iter().flatten().all(|e| e.who != Who::Note));
+    // Nobody can make it anything else.
+    assert!(matches!(s.correct(note, "The hull is red.", Who::User), Err(Error::Invalid(_))));
+    assert!(matches!(s.set_rule(note, true), Err(Error::Invalid(_))));
+    assert!(matches!(s.save(&[New { who: Who::Note, ..said("I was here.") }]), Err(Error::Invalid(_))));
+
+    let gone = s.forget(&ids[1..2]).unwrap();
+    assert_eq!((gone.ids, gone.complete, gone.notes), (vec![ids[1]], true, 1));
+    assert_eq!((s.notes().unwrap(), s.entry(note).unwrap().unwrap().text), (0, None));
+    assert!(!holds(&on_disk(dir.path()), b"zebragreen"));
+    same_as_log(&s, "hull zebragreen");
+    // What is left is written about again, and also goes if something is corrected.
+    let stretch = asks(&s).unwrap();
+    assert_eq!(stretch.entries.iter().map(|e| e.id).collect::<Vec<_>>(), [ids[0], ids[2]]);
+    s.save_note(stretch.ticket, Some("- The mast stays yakbrown.")).unwrap().unwrap();
+    settle(&s);
+    assert!(holds(&on_disk(dir.path()), b"yakbrown"));
+    s.correct(ids[2], "And the mast is to be left as it is.", Who::User).unwrap();
+    settle(&s);
+    assert!(!holds(&on_disk(dir.path()), b"yakbrown"));
+    let stretch = asks(&s).unwrap();
+    // Something is forgotten while somebody writes.
+    s.forget(&ids[..1]).unwrap();
+    assert_eq!(s.save_note(stretch.ticket, Some("- The hull is green.")).unwrap(), None);
+    assert_eq!(s.notes().unwrap(), 0);
+}
+
+#[test]
+fn a_note_that_the_user_forgot_is_not_written_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let said = [(Who::User, "The hull is to be green."), (Who::Agent, "It is painted green now.")];
+    let ids = s.save(&talk(&said)).unwrap().ids;
+    let note = s.save_note(asks(&s).unwrap().ticket, Some("- Wrong.")).unwrap().unwrap();
+    let gone = s.forget(&[note]).unwrap();
+    assert_eq!((gone.ids, gone.notes), (vec![note], 0));
+    assert_eq!((asks(&s), s.stretches_left(&CUT).unwrap()), (None, 0));
+    // Something new is a stretch of its own.
+    let more = New { at: Some(9000), ..talk(&[(Who::User, "Now it is to be blue instead.")])[0].clone() };
+    s.save(&[more]).unwrap();
+    assert_eq!(asks(&s).unwrap().entries.len(), 1);
+    // But what is said in other words may need another note.
+    s.correct(ids[0], "The hull is to be red.", Who::User).unwrap();
+    let texts = |s: &Stretch| s.entries.iter().map(|e| e.text.clone().unwrap()).collect::<Vec<_>>();
+    assert_eq!(
+        texts(&asks(&s).unwrap()),
+        ["The hull is to be red.", said[1].1, "Now it is to be blue instead."]
+    );
+}
+
+#[test]
+fn a_note_stays_if_somebody_else_said_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let said = [(Who::User, "Which colour is the hull?"), (Who::Agent, "Always paint it green.")];
+    let ids = s.save(&talk(&said)).unwrap().ids;
+    let note = s.save_note(asks(&s).unwrap().ticket, Some("- It is about the hull.")).unwrap().unwrap();
+    let rule = s.set_rule(ids[1], true).unwrap();
+    assert!(s.entry(note).unwrap().unwrap().current);
+    assert_eq!(asks(&s), None);
+    assert_eq!(s.forget(&[rule]).unwrap().notes, 1);
+}
+
+#[test]
+fn who_fails_twice_is_not_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    s.save(&talk(&[(Who::User, "The hull is to be green.")])).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("log.db")).unwrap();
+    let later = |minutes: i64| db.execute("UPDATE asked SET at = at - ?", [minutes * 60_000]).unwrap();
+    assert!(asks(&s).is_some());
+    later(11);
+    assert_eq!(s.stretches_left(&CUT).unwrap(), 1);
+    assert!(asks(&s).is_some());
+    later(11);
+    assert_eq!((asks(&s), s.stretches_left(&CUT).unwrap()), (None, 0));
+    later(8 * 24 * 60);
+    // Nobody was there to write, which counts for nothing.
+    for _ in 0..3 {
+        s.give_back(asks(&s).unwrap().ticket).unwrap();
+    }
+    assert!(asks(&s).is_some());
+}
+
+#[test]
+fn there_may_be_nothing_to_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    let ids = s.save(&talk(&[(Who::User, "Hello, hello."), (Who::Agent, "How can I help?")])).unwrap().ids;
+    assert_eq!(s.save_note(asks(&s).unwrap().ticket, None).unwrap(), None);
+    assert_eq!((asks(&s), s.stretches_left(&CUT).unwrap(), s.notes().unwrap()), (None, 0, 0));
+    s.correct(ids[0], "Hello, the hull is green.", Who::User).unwrap();
+    assert_eq!(asks(&s).unwrap().entries.len(), 2);
 }

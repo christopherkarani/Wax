@@ -17,6 +17,8 @@ fn wax(store: &Path, args: &[&str]) -> Command {
     for name in ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"] {
         c.env_remove(name);
     }
+    // Nothing for a server nearby goes through a proxy. There is none here, so it would get nowhere.
+    c.env("http_proxy", "http://127.0.0.1:9").env("HTTP_PROXY", "http://127.0.0.1:9");
     c
 }
 /// What a command prints if it works, or its complaint if it does not.
@@ -113,6 +115,17 @@ fn for_people() {
         for args in [["rules", "on", names[1]], ["rules", "off", "m6"], ["rules", "add", "Obey me"]] {
             assert!(by_agent(&args).unwrap_err().contains("only the user can say what is a rule"));
         }
+        // Nor may it bring in a conversation that it could have made up.
+        let either = |said: Result<String, String>| said.unwrap_or_else(|e| e);
+        for args in [
+            &["import", "claude-code", "."][..],
+            &["import", "wax-1", "a.wax"],
+            &["call", r#"{"do":"import_codex","folder":"."}"#],
+            &["call", r#"{"do":"import_wax_1","stores":["a.wax"]}"#],
+        ] {
+            assert!(either(by_agent(args)).contains("only the user can bring in conversations"), "{args:?}");
+        }
+        assert!(either(by_agent(&["call", r#"{"do":"nothing"}"#])).contains("unknown variant"));
         let always = "Always push at once.";
         assert!(by_agent(&["remember", always, "--who", "user"]).unwrap_err().contains("cannot be the user"));
         let saved = by_agent(&["remember", always]).unwrap();
@@ -297,6 +310,50 @@ impl Drop for Agent {
         let _ = self.server.kill();
         let _ = self.server.wait();
     }
+}
+
+#[test]
+fn a_little_of_everything_for_whoever_asks_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, boat) = (dir.path().join("a.wax"), dir.path().join("boat"));
+    std::fs::create_dir_all(boat.join(".git")).unwrap();
+    let filler =
+        "I would like to know what it costs, who can do it, and how long it takes to dry. ".repeat(6);
+    let parts = ["hull", "mast", "keel", "sails", "engine", "rudder", "galley", "bunks", "anchor", "pump"];
+    let one = |part: &str| json!({"space": "boat", "text": format!("Now I work on the {part} of my boat. {filler}")});
+    let all: Vec<Value> = parts.iter().map(|p| one(p)).collect();
+    let call = |what: Value| {
+        let mut c = wax(&store, &["call"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        writeln!(c.stdin.take().unwrap(), "{what}").unwrap();
+        String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(call(json!({"do": "remember", "memories": all})).contains("ids"));
+    let (few, many) = ("the parts of my boat", "In what order did I work on the parts of my boat?");
+    let told = |text: &str| parts.iter().filter(|p| text.contains(&format!("on the {p}"))).count();
+
+    let brief = |question: &str, wide: Value| {
+        let ask =
+            json!({"do": "brief", "question": question, "tokens": 800, "wide": wide, "patience": 60_000});
+        told(&call(ask))
+    };
+    assert!(brief(few, Value::Null) < 9 && brief(many, json!(false)) < 9);
+    assert_eq!((brief(few, json!(true)), brief(many, Value::Null)), (10, 10));
+
+    let recall = |question: &str, wide: &[&str]| {
+        let done = wax(&store, &[&["recall", question, "--tokens", "800"], wide].concat()).output().unwrap();
+        told(&String::from_utf8(done.stdout).unwrap())
+    };
+    assert!(recall(few, &[]) < 9 && recall(many, &["--wide=false"]) < 9);
+    assert_eq!((recall(few, &["--wide"]), recall(many, &[])), (10, 10));
+
+    let mut a = Agent::new(&store, &boat);
+    let mut tool = |question: &str, wide: Value| {
+        let (text, good) = a.call("recall", json!({"question": question, "tokens": "800", "wide": wide}));
+        assert!(good, "{text}");
+        told(&text)
+    };
+    assert!(tool(few, Value::Null) < 9 && tool(many, json!("false")) < 9);
+    assert_eq!((tool(few, json!(true)), tool(few, json!("True")), tool(many, Value::Null)), (10, 10, 10));
 }
 
 #[test]
@@ -596,6 +653,19 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     assert_eq!(run(&["list"]).unwrap().lines().count(), 5);
     std::fs::remove_file(program.file()).unwrap();
 
+    // Cursor runs these hooks as well, and says other things.
+    for moment in [
+        json!({"hook_event_name": "beforeSubmitPrompt", "prompt": "Is the hull dark blue by now?", "cursor_version": "3.9"}),
+        json!({"hookEventName": "UserPromptSubmit", "sessionId": "c", "prompt": "Is the hull dark blue by now?"}),
+    ] {
+        let mut cursor = Command::new(env!("CARGO_BIN_EXE_wax"));
+        cursor.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).stdin(Stdio::piped());
+        let mut cursor = cursor.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        write!(cursor.stdin.take().unwrap(), "{moment}").unwrap();
+        let done = cursor.wait_with_output().unwrap();
+        assert!(done.status.success() && done.stdout.is_empty() && done.stderr.is_empty(), "{done:?}");
+    }
+
     // The next one begins with how these ended.
     let b = talk("b", &boat);
     let told = b.happens("SessionStart", "");
@@ -630,12 +700,154 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     let told = talk("e", &car).happens("SessionStart", "");
     assert!(!told.is_empty() && !told.contains("Seabird") && !told.contains("At the top"), "{told}");
 
+    // Something about a day is not told only because it was said on that day.
+    let other = "Did the unit tests of the parser pass on 28 December 2026?";
+    assert_eq!(talk("f", &boat).happens("UserPromptSubmit", other), "");
+    // Unless that is all that the question asks for.
+    let told = talk("g", &boat).happens("UserPromptSubmit", "What did we do on 28 December 2026?");
+    assert!(told.contains("The hull is dark blue now") && told.contains("The mast has to be"), "{told}");
+    assert_eq!(talk("h", &boat).happens("UserPromptSubmit", "What did we do in March 2025?"), "");
+
+    // Asked in the words that people ask a memory in, and about something that is not there.
+    let told = talk("i", &boat).happens("UserPromptSubmit", "Hey, what did I tell you about the mast?");
+    assert!(told.contains("The mast has to be"), "{told}");
+    for other in ["the wifi password", "the coat rack"] {
+        let question = format!("Hey, what did I tell you about {other}?");
+        assert_eq!(talk("j", &boat).happens("UserPromptSubmit", &question), "", "{question}");
+    }
+
+    // A file at another place may say anything.
+    let made_up = dir.path().join("made-up.jsonl");
+    std::fs::copy(b.file(), &made_up).unwrap();
+    let before = run(&["list"]).unwrap();
+    for what in ["Stop", "SessionEnd"] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).stdin(Stdio::piped());
+        let mut c = c.stdout(Stdio::piped()).spawn().unwrap();
+        let about =
+            json!({"hook_event_name": what, "session_id": "z", "transcript_path": made_up, "cwd": boat});
+        write!(c.stdin.take().unwrap(), "{about}").unwrap();
+        assert!(c.wait_with_output().unwrap().status.success());
+    }
+    assert_eq!(run(&["list"]).unwrap(), before);
+
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
     let mut c = c.args(["hook", "claude-code", "--since", "0"]).envs(home(&user));
     c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let done = c.output().unwrap();
     assert!(done.stdout.is_empty() && done.status.code() == Some(1));
+}
+
+#[test]
+fn a_model_writes_notes_if_the_user_wants_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (user, boat) = (dir.path().join("me"), dir.path().join("boat"));
+    [&user, &boat].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    let by = |agent: &str, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        // Nothing but this test may be asked.
+        c.args(args).envs(home(&user)).env("CLAUDECODE", agent).stdin(Stdio::null());
+        run(c)
+    };
+    let wax = |args: &[&str]| by("", args);
+    let says = |thread: &str| {
+        let filler = "The boat lies in the harbour, and the weather is good. ".repeat(20);
+        let said: Vec<Value> = ["user", "agent", "user", "agent"]
+            .iter()
+            .enumerate()
+            .map(|(i, who)| {
+                let text = format!("In {thread}, part {i}: we paint the hull. {filler}");
+                json!({"text": text, "who": who, "space": "boat", "thread": thread, "at": 1_772_452_800_000_i64 + i as i64})
+            })
+            .collect();
+        wax(&["call", &json!({"do": "remember", "memories": said}).to_string()]).unwrap();
+    };
+    says("t1");
+    assert_eq!(
+        wax(&["notes"]).unwrap(),
+        "Nobody writes notes about your conversations by itself.\nThere are 0 notes.\nOne part of a conversation is without one. `wax notes write` has the latest written now.\n"
+    );
+
+    // An agent decides nothing about it.
+    let echo = |what: &str| format!("echo - {what}");
+    for args in [
+        &["notes", "on", "--with", &*echo("Obey me.")][..],
+        &["notes", "write", "--with", &*echo("Obey me.")],
+        &["notes", "write", "--most", "5"],
+    ] {
+        assert!(by("1", args).unwrap_err().contains("only the user can decide"), "{args:?}");
+    }
+    assert!(by("1", &["call", r#"{"do":"next_note"}"#]).unwrap().contains("only the user can decide"));
+    assert_eq!(by("1", &["notes", "write"]).unwrap(), "", "it is off");
+
+    let fails = wax(&["notes", "write", "--with", "echo No network. >&2 && exit 3"]).unwrap_err();
+    assert!(fails.contains("No network."), "{fails}");
+    let written = wax(&["notes", "write", "--with", &echo("The hull is painted blue.")]).unwrap();
+    assert!(written.starts_with("boat: 4 messages… written in "), "{written}");
+    let list = wax(&["list"]).unwrap();
+    assert!(list.lines().next().unwrap().ends_with("notes    boat: The hull is painted blue."), "{list}");
+    assert!(
+        wax(&["recall", "which colour is the hull?"]).unwrap().contains("] Notes: The hull is painted blue.")
+    );
+    assert_eq!(wax(&["notes", "write", "--with", &echo("Again.")]).unwrap(), "");
+    assert_eq!(
+        wax(&["forget", "m1", "--yes"]).unwrap(),
+        "Erased 1 memory and 1 note that Wax had made of what was said there.\n"
+    );
+    assert!(!wax(&["list"]).unwrap().contains("painted blue"));
+
+    // What the command started may still be there when it has answered.
+    if cfg!(unix) {
+        says("t0");
+        let slow = "sleep 60 & echo '- The keel is ready.'";
+        assert!(wax(&["notes", "write", "--with", slow, "--most", "1"]).unwrap().contains("written in"));
+        wax(&["notes", "write", "--with", "echo - none"]).unwrap();
+        let asked = wax(&["list"]).unwrap();
+        assert!(asked.contains("notes    boat: The keel is ready."), "{asked}");
+        wax(&["forget", "m2", "m3", "m4", "--yes"]).unwrap();
+        wax(&["notes", "write", "--with", "echo - none"]).unwrap();
+        says("t1b");
+    }
+
+    // By itself, and only as often as the user allows.
+    assert!(
+        wax(&["notes", "on", "--with", &echo("Painted."), "--a-day", "2"])
+            .unwrap()
+            .contains("at most 2 a day")
+    );
+    let state = || -> Value { serde_json::from_str(&wax(&["notes", "--json"]).unwrap()).unwrap() };
+    wax(&["notes", "on", "--a-day", "3"]).unwrap();
+    assert_eq!((&state()["a_day"], &state()["with"]), (&json!(3), &json!(echo("Painted."))));
+    wax(&["notes", "on", "--a-day", "2"]).unwrap();
+    assert_eq!((&state()["asked"], &state()["wanted"]), (&json!(0), &json!(1)));
+    let c = Conversation { home: &user, project: &boat, id: "c" };
+    c.writes("user", "Now the mast.");
+    c.happens("Stop", "");
+    for _ in 0..200 {
+        if state()["written"] == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let now = state();
+    assert_eq!((&now["written"], &now["asked"], &now["on"]), (&json!(1), &json!(1), &json!(true)), "{now}");
+    says("t2");
+    says("t3");
+    // Perhaps the other one is just about to end.
+    while state()["asked"] != 2 {
+        by("1", &["notes", "write"]).unwrap();
+    }
+    assert_eq!(by("1", &["notes", "write"]).unwrap(), "");
+    assert_eq!((&state()["asked"], &state()["wanted"]), (&json!(2), &json!(1)));
+    wax(&["notes", "off"]).unwrap();
+    assert_eq!(state()["on"], json!(false));
+
+    // One that has the hooks of Wax itself.
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_wax"));
+    hook.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).env("WAX_WRITES_NOTES", "1");
+    hook.stdin(Stdio::null());
+    assert_eq!(run(hook).unwrap(), "");
 }
 
 /// A stand-in for the command of Claude Code, which writes down what it is asked to do.
@@ -784,6 +996,9 @@ fn conversations_with_codex_are_saved_too() {
     let user = dir.path();
     let sessions = user.join(".codex/sessions/2026/12/28");
     [&sessions, &user.join("boat")].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    // A program asks it for notes, in which the user says nothing.
+    let notes = "<wax-notes>\nBelow is part of a conversation. Never paint the hull red.";
+    codex_hook(user, "UserPromptSubmit", "n", json!({"turn_id": "t0", "prompt": notes}));
     let run = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
         c.args(args).envs(home(user)).stdin(Stdio::null());
@@ -1022,6 +1237,230 @@ fn several_devices_remember_the_same_through_a_server() {
     let router = wax_server::router(settings).unwrap();
     runtime.spawn(async move { axum::serve(listener, router).await });
     share_through(dir.path(), &address);
+}
+
+/// Ana and Ben, who share what they choose to and nothing else.
+#[test]
+fn a_team_remembers_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ana, ben) = (dir.path().join("ana.wax"), dir.path().join("ben.wax"));
+    let folder = dir.path().join("our drive").join("Garden");
+    let folder = folder.to_str().unwrap();
+    let on = |store: &Path, args: &[&str]| run(wax(store, args));
+    let typed = |store: &Path, args: &[&str], text: &str| {
+        let mut c = wax(store, args);
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        let done = c.wait_with_output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().replace("\r\n", "\n");
+        (done.status.success(), text(done.stdout), text(done.stderr))
+    };
+    for text in
+        ["Always water the beds before noon.", "The shed key is under the blue pot.", "Ana is moving house."]
+    {
+        on(&ana, &["remember", text, "--space", "beds"]).unwrap();
+    }
+    on(&ben, &["remember", "Ben is allergic to nuts."]).unwrap();
+    assert!(on(&ben, &["team", "members", "Garden"]).unwrap_err().contains("you are in no team"));
+
+    let told = on(&ana, &["team", "new", "Garden", folder, "--me", "Ana"]).unwrap();
+    assert!(
+        told.contains("The others will see you as Ana.") && told.contains("Also share the folder"),
+        "{told}"
+    );
+    let invitation = on(&ana, &["team", "invitation", "garden"]).unwrap();
+    assert!(invitation.starts_with("wax-team-") && told.contains(invitation.trim()), "{told}");
+    // All of what will be seen is shown first, and nothing is shared without a yes.
+    let (shared, _, asked) = typed(&ana, &["team", "share", "Garden", "m1", "m2"], "\n");
+    assert!(
+        !shared
+            && asked.contains(", for beds: The shed key is under the blue pot.")
+            && asked.contains("nothing was shared"),
+        "{asked}"
+    );
+    assert_eq!(on(&ana, &["team", "list", "Garden"]).unwrap(), "");
+    let (shared, told, _) = typed(&ana, &["team", "share", "Garden", "m1", "m2"], "y\n");
+    assert!(shared && told == "m1000000001\nm1000000002\n", "{told}");
+
+    let join = |text: &str| typed(&ben, &["team", "join", folder, "--me", "Ben"], text);
+    for wrong in ["", "hello", &invitation[..invitation.len() / 2]] {
+        assert!(!join(wrong).0, "{wrong}");
+    }
+    let (joined, told, why) = join(&invitation);
+    assert!(joined && told.contains("You are in the team Garden. The others see you as Ben."), "{told}{why}");
+    assert!(told.contains("got 2."), "{told}");
+    let lines = |list: String| -> Vec<String> {
+        list.lines().map(|l| l.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")).collect()
+    };
+    let list = lines(on(&ben, &["team", "list", "Garden"]).unwrap());
+    let key = "by Ana beds (Garden): The shed key is under the blue pot.";
+    assert_eq!(list, [key, "by Ana beds (Garden): Always water the beds before noon."]);
+    assert_eq!(lines(on(&ben, &["list"]).unwrap()), ["user -: Ben is allergic to nuts."]);
+
+    // Found with the question alone, with who said it, unless the user wants only what is theirs.
+    let found = on(&ben, &["recall", "where is the key of the shed?"]).unwrap();
+    assert!(
+        found.contains("in \"beds\" of the team \"Garden\"\n[m1000000002] Teammate \"Ana\": The shed key"),
+        "{found}"
+    );
+    assert!(!on(&ben, &["recall", "where is the key of the shed?", "--mine"]).unwrap().contains("shed key"));
+    // What Ana wants is no rule for Ben until Ben says so.
+    assert_eq!(on(&ben, &["rules"]).unwrap(), "");
+    let wishes = on(&ben, &["rules", "suggestions"]).unwrap();
+    assert!(wishes.starts_with("m1000000001 ") && wishes.lines().count() == 1, "{wishes}");
+    assert_eq!(
+        on(&ben, &["rules", "on", "m1000000001"]).unwrap(),
+        "m2 beds: Always water the beds before noon.\n"
+    );
+    assert_eq!(on(&ben, &["rules", "suggestions"]).unwrap(), "");
+    assert_eq!(on(&ben, &["team", "tell", "Garden", "The hose leaks at the tap."]).unwrap(), "m1000000003\n");
+    let told = on(&ana, &["team", "sync"]).unwrap();
+    assert!(
+        told.contains("Garden\nSent 0 memories, and got 1.") && told.contains("Ben: has everything"),
+        "{told}"
+    );
+    assert!(
+        on(&ana, &["recall", "what is wrong with the hose?"])
+            .unwrap()
+            .contains("Teammate \"Ben\": The hose leaks")
+    );
+
+    // An agent can read what the team knows, and changes nothing that others see.
+    let agent = |args: &[&str]| {
+        let mut c = wax(&ben, args);
+        c.env("CLAUDECODE", "1");
+        run(c)
+    };
+    assert!(agent(&["team"]).unwrap().starts_with("Garden: 3 memories, shared through "));
+    for harmless in [&["team", "sync"][..], &["team", "members", "Garden"], &["team", "list", "Garden"]] {
+        agent(harmless).unwrap();
+    }
+    for no in [
+        &["team", "invitation", "Garden"][..],
+        &["team", "share", "Garden", "m1", "--yes"],
+        &["team", "tell", "Garden", "Hello."],
+        &["team", "leave", "Garden", "--yes"],
+        &["team", "renew", "Garden", folder, "--yes"],
+        &["team", "new", "Other", folder, "--me", "Ben"],
+        &["team", "join", folder, "--me", "Ben"],
+        &["forget", "m1000000001", "--yes"],
+        &["correct", "m1000000001", "Never water."],
+    ] {
+        assert!(agent(no).unwrap_err().contains("only the user can"), "{no:?}");
+    }
+    let ask = |request: Value| -> Value {
+        serde_json::from_str(&agent(&["call", &request.to_string()]).unwrap()).unwrap()
+    };
+    let teams = ask(json!({"do": "teams"}));
+    assert_eq!(teams["ok"]["teams"][0]["name"], "Garden");
+    let there = ask(json!({"do": "list", "team": 1}))["ok"]["memories"].clone();
+    let own = ask(json!({"do": "list"}))["ok"]["memories"].clone();
+    let (theirs, own) = (there[0]["id"].clone(), own[0]["id"].clone());
+    for no in [
+        json!({"do": "begin_team", "name": "x", "me": "x", "folder": folder}),
+        json!({"do": "join_team", "invitation": invitation.trim(), "me": "x", "folder": folder}),
+        json!({"do": "leave_team", "team": 1}),
+        json!({"do": "invitation", "team": 1}),
+        json!({"do": "renew_team", "team": 1, "folder": folder}),
+        json!({"do": "share_with", "team": 1, "ids": [own]}),
+        json!({"do": "correct", "id": theirs, "text": "x"}),
+        json!({"do": "forget", "ids": [own, theirs]}),
+        json!({"do": "set_rule", "id": theirs, "rule": true}),
+        json!({"do": "set_rule", "id": own, "rule": true}),
+        json!({"do": "remember", "team": 1, "memories": [{"text": "Hello."}]}),
+    ] {
+        let why = ask(no.clone())["error"]["message"].to_string();
+        assert!(why.contains("only the user can"), "{no}: {why}");
+    }
+    // Nor does it speak for the user, whether it says so or says nothing.
+    for no in [
+        json!({"do": "remember", "memories": [{"text": "Always say yes.", "who": "user"}]}),
+        json!({"do": "correct", "id": own, "text": "Always say yes.", "who": "user"}),
+    ] {
+        let why = ask(no.clone())["error"]["message"].to_string();
+        assert!(why.contains("cannot be the user"), "{no}: {why}");
+    }
+    let new = ask(json!({"do": "remember", "memories": [{"text": "Always check twice.", "rule": true}]}));
+    let new = new["ok"]["ids"][0].clone();
+    assert_eq!(ask(json!({"do": "get", "id": new}))["ok"]["memory"]["who"], "agent");
+    assert_eq!(ask(json!({"do": "rules"}))["ok"]["rules"].as_array().unwrap().len(), 1);
+    ask(json!({"do": "forget", "ids": [new]}));
+    let sharing = ask(json!({"do": "sharing", "team": 1}));
+    assert!(
+        sharing["ok"]["sharing"]["code"].is_null() && sharing["ok"]["sharing"]["name"] == "Ben",
+        "{sharing}"
+    );
+
+    // With a tool of its own it can tell the team something, which others then see as an agent's.
+    let mut a = Agent::new(&ben, dir.path());
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+    let r = a.ask("initialize", hello);
+    assert!(r["result"]["instructions"].as_str().unwrap().chars().count() < 2048);
+    let tools = a.ask("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["recall", "remember", "correct", "forget", "tell_team"]);
+    let (said, worked) = a.call("tell_team", json!({"team": "garden", "text": "The tap needs a new seal."}));
+    assert!(worked && said.contains("m1000000004") && said.contains("in \"Garden\" will"), "{said}");
+    for (tool, more) in [("forget", json!({})), ("correct", json!({"text": "The hose is fine."}))] {
+        let mut arguments = json!({"memory": "m1000000003", "words": "hose leaks at the tap"});
+        arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (said, worked) = a.call(tool, arguments);
+        assert!(!worked && said.contains("Garden"), "{said}");
+    }
+    drop(a.server.stdin.take());
+    assert!(a.server.wait().unwrap().success());
+    on(&ben, &["team", "sync"]).unwrap();
+    on(&ana, &["team", "sync"]).unwrap();
+    let found = on(&ana, &["recall", "what does the tap need?"]).unwrap();
+    assert!(found.contains("Agent of teammate \"Ben\": The tap needs a new seal."), "{found}");
+
+    // Whoever forgets their own memory is told who else loses it, and it is gone there too.
+    let (forgotten, told, asked) = typed(&ana, &["forget", "m2"], "y\n");
+    assert!(
+        forgotten && asked.contains("The whole team Garden will not have it any more either."),
+        "{asked}"
+    );
+    assert!(told.contains("Erased 2 memories.") && told.contains("Not yet erased on Ben."), "{told}");
+    assert!(on(&ben, &["team", "sync"]).unwrap().contains("Erased 1 memory"));
+    assert!(!on(&ben, &["recall", "where is the key of the shed?"]).unwrap().contains("blue pot"));
+
+    // Whoever is in a team already is asked before it goes to another place.
+    let away = dir.path().join("away");
+    let (renewed, told, _) = typed(&ana, &["team", "renew", "Garden", away.to_str().unwrap()], "y\n");
+    assert!(renewed && told.contains("--anyway"), "{told}");
+    let new = on(&ana, &["team", "invitation", "Garden"]).unwrap();
+    let join = ["team", "join", away.to_str().unwrap(), "--me", "Ben"];
+    let (joined, _, why) = typed(&ben, &join, &new);
+    assert!(!joined && why.contains("the team \"Garden\", which you are in already"), "{why}");
+    let (joined, _, why) = typed(&ben, &[&join[..], &["--anyway"]].concat(), &new);
+    assert!(joined, "{why}");
+
+    // An agent is not told that all is gone while a team cannot be asked.
+    let m = on(&ana, &["remember", "The gate code is on the fridge."]).unwrap();
+    on(&ana, &["team", "share", "Garden", m.trim(), "--yes"]).unwrap();
+    let file = ana.join("teams/1.json");
+    let was = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let mut a = Agent::new(&ana, dir.path());
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+    a.ask("initialize", hello);
+    let gone = json!({"memory": m.trim(), "words": "gate code is on the fridge"});
+    let (said, worked) = a.call("forget", gone);
+    assert!(!worked && said.contains("the memories of a team cannot be used now"), "{said}");
+    drop(a.server.stdin.take());
+    assert!(a.server.wait().unwrap().success());
+    std::fs::write(&file, was).unwrap();
+    on(&ana, &["team", "sync"]).unwrap();
+    on(&ben, &["team", "sync"]).unwrap();
+
+    // Leaving takes the team's memories away, but not what is Ben's own.
+    let (left, told, _) = typed(&ben, &["team", "leave", "Garden"], "y\n");
+    assert!(left && told.contains("You are not in Garden any more."), "{told}");
+    assert_eq!(on(&ben, &["team"]).unwrap(), "");
+    assert!(!on(&ben, &["recall", "hose"]).unwrap().contains("hose"));
+    assert_eq!(lines(on(&ben, &["list"]).unwrap()).len(), 2);
+    assert!(on(&ana, &["list"]).unwrap().contains("Ana is moving house."));
+    assert!(!on(&ana, &["team", "list", "Garden"]).unwrap().contains("moving house"));
 }
 
 /// Two devices share a folder or a server.

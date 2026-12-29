@@ -3,7 +3,7 @@
 //! The answer depends only on what is saved, not on how it is cut into segments or on what was
 //! there before, so it does not change when segments are merged.
 
-pub use crate::company::{in_company, together};
+pub use crate::company::in_company;
 use crate::{
     code::{self, BITS, Code, Probe},
     segment::{BLOCK, Segment, count_ones},
@@ -190,18 +190,23 @@ impl Asked {
         })
     }
 
+    /// How much all of its words say about what is wanted.
+    pub fn weight(&self) -> f32 {
+        self.weights.iter().sum()
+    }
+
     /// How well a passage fits, given the distance from each probe to the word nearest to it.
     fn score(&self, near: impl Iterator<Item = u32>) -> f32 {
         let sum: f32 =
             self.probes.iter().zip(near).zip(&self.weights).map(|((p, d), w)| p.similarity(d) * w).sum();
-        sum / self.weights.iter().sum::<f32>()
+        sum / self.weight()
     }
 
     /// For each piece of the question, the piece of a passage closest to it, how close it is from 0
     /// to 1, and its share of the score.
     pub fn explain(&self, segment: &Segment, passage: usize) -> Vec<Match> {
         let (codes, coded) = (segment.codes(passage), segment.coded(passage));
-        let whole: f32 = self.weights.iter().sum();
+        let whole = self.weight();
         let one = |(p, w): (&Probe, &f32)| {
             let (d, piece) = codes.iter().zip(coded).map(|(c, &i)| (p.distance(c), i)).min()?;
             let piece = piece as usize;
@@ -269,8 +274,17 @@ pub struct Found {
     /// 1 would be every word of the question found with exactly its meaning. Below about 0.2 there
     /// is nothing in common.
     pub score: f32,
+    /// How much it counts besides that it was said at a time that the question names, or soon after. No search knows
+    /// of times, so this is for whoever does.
+    pub timely: f32,
     /// Whether it fits by itself, and is not only there because something next to it does.
     pub by_itself: bool,
+}
+impl Found {
+    /// What goes first has more of this.
+    pub fn rank(&self) -> f32 {
+        self.score + self.timely
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -312,7 +326,7 @@ pub(crate) fn ranked(parts: &[Part], q: &Asked, places: &[Place], near: &[u16]) 
         let (part, passage) = ((at >> 32) as u32, at as u32);
         let score = q.score(near.iter().map(|&d| d as u32));
         let entry = parts[part as usize].segment.entries()[passage as usize];
-        Found { entry, part, passage, score, by_itself: true }
+        Found { entry, part, passage, score, timely: 0.0, by_itself: true }
     };
     let mut found: Vec<Found> = places.iter().zip(near.chunks_exact(q.probes.len())).map(one).collect();
     found.sort_unstable_by(best_first);

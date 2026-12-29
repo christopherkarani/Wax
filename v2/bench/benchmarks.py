@@ -5,6 +5,7 @@ can be compared with others."""
 import ast
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -20,6 +21,8 @@ class Question:
     evidence: list
     # What the judge needs.
     gold: dict = field(default_factory=dict)
+    # When it is asked, in milliseconds since 1970, if that is known.
+    now: int | None = None
 
 
 @dataclass
@@ -27,6 +30,11 @@ class Prompt:
     id: str
     text: str
     system: str = "You are a helpful assistant."
+
+
+def the_day_after(memories):
+    """When questions are asked that do not say when: the day after the last of what was said."""
+    return max(m["at"] for m in memories) + 86_400_000
 
 
 def milliseconds(time):
@@ -82,14 +90,17 @@ Just return the label CORRECT or WRONG in a json format with the key as "label".
 
     def questions(self):
         for c, talk in enumerate(self.talks):
-            known = {m["key"] for m in self.memories(f"conv{c}")}
+            memories = list(self.memories(f"conv{c}"))
+            known, now = {m["key"] for m in memories}, the_day_after(memories)
             for i, q in enumerate(talk["qa"]):
                 if q["category"] == 5:
                     continue
                 turns = re.findall(r"D\d+:\d+", " ".join(q["evidence"]))
                 evidence = [k for k in (f"conv{c}|{t}" for t in turns) if k in known]
                 gold = {"answer": str(q["answer"])}
-                yield Question(f"conv{c}_q{i}", f"conv{c}", q["question"], self.KINDS[q["category"]], evidence, gold)
+                yield Question(
+                    f"conv{c}_q{i}", f"conv{c}", q["question"], self.KINDS[q["category"]], evidence, gold, now
+                )
 
     def memories(self, space):
         talk = self.talks[int(space.removeprefix("conv"))]["conversation"]
@@ -180,6 +191,11 @@ class LongMemEval:
     def __init__(self, folder):
         self.all = {q["question_id"]: q for q in json.loads((folder / self.file).read_text())}
 
+    @staticmethod
+    def time(text):
+        # Such as 2023/05/30 (Tue) 23:40.
+        return milliseconds(datetime.strptime(re.sub(r" \(\w+\)", "", text), "%Y/%m/%d %H:%M"))
+
     def questions(self):
         for id, q in self.all.items():
             evidence = [
@@ -190,12 +206,12 @@ class LongMemEval:
             ]
             kind = "no answer" if "_abs" in id else q["question_type"]
             gold = {"answer": q["answer"], "today": q["question_date"]}
-            yield Question(id, id, q["question"], kind, evidence, gold)
+            yield Question(id, id, q["question"], kind, evidence, gold, self.time(q["question_date"]))
 
     def memories(self, space):
         q = self.all[space]
         for s, date, turns in zip(q["haystack_session_ids"], q["haystack_dates"], q["haystack_sessions"]):
-            begun = milliseconds(datetime.strptime(re.sub(r" \(\w+\)", "", date), "%Y/%m/%d %H:%M"))
+            begun = self.time(date)
             for i, turn in enumerate(turns):
                 if turn["content"].strip():
                     yield {
@@ -215,7 +231,7 @@ class LongMemEval:
         yield Prompt("", judge.format(q.text, q.gold["answer"], answer))
 
     def score(self, q, answer, said):
-        return float("yes" in said[""].lower())
+        return float(is_yes(said[""]))
 
     def total(self, scores):
         return mean([s for all in scores.values() for s in all])
@@ -251,7 +267,8 @@ class Beam:
 
     def questions(self):
         for space, folder in sorted(self.talks.items(), key=lambda t: int(t[0])):
-            known = {m["key"] for m in self.memories(space)}
+            memories = list(self.memories(space))
+            known, now = {m["key"] for m in memories}, the_day_after(memories)
             all = json.loads((folder / "probing_questions/probing_questions.json").read_text())
             for kind, some in all.items():
                 for i, q in enumerate(some):
@@ -259,12 +276,14 @@ class Beam:
                     # Where one is not there, the numbers are of another version of the conversation.
                     evidence = evidence if set(evidence) <= known else []
                     gold = {"rubric": q["rubric"]}
-                    yield Question(f"100K-{space}-{kind}-{i}", space, q["question"], kind, evidence, gold)
+                    yield Question(f"100K-{space}-{kind}-{i}", space, q["question"], kind, evidence, gold, now)
 
     def memories(self, space):
-        # Only the days are known, and only for some. A minute for each message keeps them in order.
+        # Only the day of the first message of each part is known. A minute for each keeps the others in order.
         begun = milliseconds(datetime(2024, 1, 1))
         for n, (batch, m) in enumerate(self.messages(space)):
+            if day := m.get("time_anchor"):
+                begun = milliseconds(datetime.strptime(day, "%B-%d-%Y")) - n * 60_000
             if m["content"].strip():
                 yield {
                     "text": m["content"],
@@ -303,7 +322,7 @@ class Beam:
         # Each line stands for the first event that it is about and that no other line stands for.
         found = []
         for l, line in enumerate(answer.split("\n")):
-            same = (i for i, item in enumerate(rubric) if item not in found and "yes" in said[f"{l}|{i}"].lower())
+            same = (i for i, item in enumerate(rubric) if item not in found and is_yes(said[f"{l}|{i}"]))
             i = next(same, None)
             found.append(line if i is None else rubric[i])
         all = list(dict.fromkeys(rubric + found))
@@ -329,6 +348,19 @@ def numbers(value):
     if isinstance(value, list):
         return [n for v in value for n in numbers(v)]
     return [int(value)] if isinstance(value, int) or isinstance(value, str) and value.isdigit() else []
+
+
+def is_yes(said):
+    """Whether a judge says yes. Most only say that or no. Of what others say, their verdict counts."""
+    said = said.lower().replace("_", " ").replace("yes or no", "")
+    verdict = re.findall(r"\b(?:answer|label|judge?ment|verdict|conclusion)\b\W*(?:is\b)?\W*(yes|no)\b", said)
+    begins = re.match(r"\W*(yes|no)\b(?! doubt)", said)
+    # Such as "It does not contain it. No."
+    ends = re.search(r"\b(yes|no)\W*$", said)
+    found = verdict[-1] if verdict else begins[1] if begins else ends[1] if ends else None
+    if found is None:
+        print(f"  taken for a no, because it says neither: {said.strip()[-200:]}", file=sys.stderr)
+    return found == "yes"
 
 
 def points(said):

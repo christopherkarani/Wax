@@ -16,3 +16,5 @@ for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
 done
 rm -rf target/CWax.xcframework
 xcodebuild -create-xcframework "$@" -output target/CWax.xcframework
+cp ../LICENSE target/CWax.xcframework/
+python3 release/licenses.py aarch64-apple-ios target/CWax.xcframework/LICENSE-THIRD-PARTY.txt

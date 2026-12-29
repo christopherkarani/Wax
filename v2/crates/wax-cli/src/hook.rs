@@ -4,16 +4,18 @@
 //! Nothing that goes wrong here may get in the way of the conversation, so all of it ends up on
 //! standard error, which they only show to those who look for it.
 
-use crate::{connect::Agent, mcp::here};
+use crate::{connect::Agent, mcp::here, notes};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
-use wax::{Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked};
+use wax::{
+    Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked, only_asking, only_names_a_time,
+};
 
 /// Tokens for what was said last, and for what fits the first question. An agent can ask for more.
 const LATELY: usize = 1000;
@@ -25,6 +27,9 @@ const LONGEST: usize = 9_500;
 /// Asked in the conversation they are about, 90 and 96 in 100 questions of two benchmarks do, and asked
 /// in another one, 13 and 47. How far the best stands out from the rest tells much less.
 const FITS: f32 = 0.36;
+/// The same for "What did I say about the car?", where only the car counts, and so everything scores more. Asked
+/// about something in a store, about 90 in 100 such questions do, and about something else, 0 to 15.
+const FITS_SUBJECT: f32 = 0.45;
 /// How long someone waits who only wants to go on, if another program is writing to the store. What
 /// is not saved because of it is saved with the answer, or by the next conversation.
 const SHORT: Duration = Duration::from_secs(1);
@@ -57,7 +62,17 @@ struct Moment {
 pub fn run(agent: Agent, folder: &Path, since: i64, out: &mut impl Write) -> Result<(), String> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
-    let now: Moment = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // The user has said nothing of what is asked here.
+    if std::env::var_os(notes::WRITES).is_some() {
+        return Ok(());
+    }
+    let now: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // Cursor, by now called Grok Build, also runs the hooks of Claude Code. It says other things about the moment, and
+    // some of them by other names.
+    if now.get("cursor_version").is_some() || now.get("hook_event_name").is_none() {
+        return Ok(());
+    }
+    let now: Moment = serde_json::from_value(now).map_err(|e| e.to_string())?;
     let said = match agent {
         Agent::ClaudeCode => claude_code(folder, &now, since),
         Agent::Codex => codex(folder, &now, since),
@@ -65,6 +80,9 @@ pub fn run(agent: Agent, folder: &Path, since: i64, out: &mut impl Write) -> Res
     if let Some(context) = said.map_err(|e| e.to_string())? {
         let output = json!({"hookEventName": now.hook_event_name, "additionalContext": context});
         writeln!(out, "{}", json!({ "hookSpecificOutput": output })).map_err(|e| e.to_string())?;
+    }
+    if now.hook_event_name == "Stop" && folder.exists() {
+        notes::begin(folder)?;
     }
     Ok(())
 }
@@ -87,6 +105,8 @@ fn claude_code(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<St
             let wax = quick(folder)?;
             fitting(&wax, now, &here(&wax)?, length)
         }
+        // Somebody may have made up what the user says in a file at another place.
+        "Stop" | "SessionEnd" if !is_in(transcript, Agent::ClaudeCode.conversations()) => Ok(None),
         "Stop" => {
             // Claude Code writes the last answer down at about the same time as it runs this.
             std::thread::sleep(Duration::from_millis(500));
@@ -97,7 +117,7 @@ fn claude_code(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<St
             Ok(None)
         }
         // It is about to end, and does not wait for long.
-        "SessionEnd" if transcript.exists() => {
+        "SessionEnd" => {
             quick(folder)?.follow_claude_code(transcript, since)?;
             Ok(None)
         }
@@ -133,7 +153,7 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
             let wax = Wax::open(folder, Reader::bundled())?;
             wax.save_answer(heard, now.last_assistant_message.as_deref().unwrap_or(""), since)?;
             // Once in each conversation is enough.
-            if !heard.asked_before(|_| true) {
+            if !heard.asked_before(|_| true) && is_in(transcript, Agent::Codex.conversations()) {
                 wax.follow_codex(heard, since)?;
             }
             share(&wax, LONG);
@@ -151,9 +171,15 @@ fn share(wax: &Wax, most: Duration) {
         Ok(None) => wax.tell_servers(most).map(|_| ()),
         Err(e) => Err(e),
     };
-    if let Err(e) = done {
-        let _ = writeln!(io::stderr(), "wax: {e}");
-    }
+    let say = |e: wax::Error| _ = writeln!(io::stderr(), "wax: {e}");
+    done.unwrap_or_else(say);
+    // At the same time, because one that is out of reach must not take the time of the others.
+    let teams = wax.teams().unwrap_or_default();
+    std::thread::scope(|all| {
+        for team in teams.iter().filter_map(|t| wax.team(t.number).ok()) {
+            all.spawn(move || team.sync(most, most < LONG).map_or_else(say, |_| ()));
+        }
+    });
 }
 
 fn quick(folder: &Path) -> wax::Result<Wax> {
@@ -209,7 +235,10 @@ fn fitting(
     let head = "This was said in earlier conversations on this computer and may bear on the question, from the memory of Wax.";
     shorter(head, FITTING, length, |tokens| {
         let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
-        let fits = b.sources.iter().any(|s| s.score >= FITS);
+        // "What did we do yesterday?" has no words that anything could fit.
+        let of_then = only_names_a_time(&now.prompt);
+        let enough = if only_asking(&now.prompt).is_empty() { FITS } else { FITS_SUBJECT };
+        let fits = b.sources.iter().any(|s| if of_then { s.timely } else { s.score >= enough });
         Ok(if fits { b } else { Brief::default() })
     })
 }
@@ -241,6 +270,13 @@ fn shorter(
         }
         tokens = tokens * 3 / 4;
     }
+}
+
+/// Whether a file is in this folder, wherever links lead.
+fn is_in(file: &Path, folder: Result<PathBuf, String>) -> bool {
+    let whole = |f: &Path| f.canonicalize().ok();
+    let folder = folder.ok().and_then(|f| whole(&f));
+    whole(file).zip(folder).is_some_and(|(file, folder)| file.starts_with(folder))
 }
 
 /// Whether a text is long enough to look something up for.

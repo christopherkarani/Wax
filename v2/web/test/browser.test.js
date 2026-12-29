@@ -59,6 +59,15 @@ async function tab(context, name = "test", options = {}) {
   return page;
 }
 
+/** Waits until something is true in a page, for as long as sharing by itself may take. */
+async function until(page, isTrue, given) {
+  // `page.waitForFunction` takes a promise for true, whatever comes of it.
+  for (const end = Date.now() + 40_000; !(await page.evaluate(isTrue, given)); ) {
+    assert.ok(Date.now() < end, `this is still not true: ${isTrue}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
 test("remembers and finds", async (t) => {
   const page = await tab(await context(t));
   const found = await page.evaluate(async () => {
@@ -389,13 +398,13 @@ test("shares with another browser through a server", async (t) => {
   const both = JSON.stringify(["Bruno is a dog.", "The boat is red."]);
   const alike = (both) => wax.memories().then((all) => JSON.stringify(all.map((m) => m.text).toSorted()) === both);
   for (const page of [one, two]) {
-    await page.waitForFunction(alike, both, { polling: 200, timeout: 40_000 });
+    await until(page, alike, both);
   }
   const knows = async () => {
     const { devices, trouble } = await wax.sharing();
     return devices.length === 2 && devices.some((d) => d.name === "Phone") && trouble === null;
   };
-  await one.waitForFunction(knows, null, { polling: 200, timeout: 40_000 });
+  await until(one, knows, null);
   // The last one takes everything away.
   await one.evaluate(() => wax.stopSharing());
   await two.evaluate(() => wax.stopSharing());
@@ -404,6 +413,47 @@ test("shares with another browser through a server", async (t) => {
     { address, code },
   );
   assert.match(three, /nothing is shared through this server/);
+});
+
+test("a team remembers together", async (t) => {
+  const address = await server(t);
+  const contexts = [await context(t), await context(t)];
+  const [ana, ben] = [await tab(contexts[0]), await tab(contexts[1])];
+  const invitation = await ana.evaluate(async (address) => {
+    const key = await wax.remember("The shed key is under the blue pot.", { space: "beds" });
+    await wax.remember("Ana is moving house.");
+    globalThis.garden = await wax.beginTeam("Garden", "Ana", address);
+    await wax.shareWith(garden, key);
+    globalThis.key = key;
+    return garden.invitation();
+  }, address);
+  await ben.evaluate(async (invitation) => {
+    globalThis.garden = await wax.joinTeam(invitation, "Ben");
+    await garden.remember("The hose leaks at the tap.");
+  }, invitation);
+  // From now on by themselves.
+  const have = (many) => garden.memories().then((all) => all.length === many);
+  for (const page of [ana, ben]) await until(page, have, 2);
+  const ask = async () => {
+    await wax.settle();
+    await garden.settle();
+    const { hits } = await wax.recall("where is the key of the shed?");
+    return hits.map(({ memory: { text, who, by, team } }) => [text, who, by, team]);
+  };
+  const [first] = await ben.evaluate(ask);
+  assert.deepEqual(first, ["The shed key is under the blue pot.", "member", "Ana", "Garden"]);
+  // The next time, the team is there again.
+  await ben.close();
+  const again = await tab(contexts[1]);
+  assert.equal((await again.evaluate(() => wax.recall("where is the key of the shed?"))).hits[0].memory.by, "Ana");
+  await ana.evaluate(() => wax.forget(key));
+  await again.evaluate(async () => void ([globalThis.garden] = await wax.teams()));
+  await until(again, have, 1);
+  const left = await again.evaluate(async () => {
+    const told = await wax.leaveTeam(garden);
+    return [told, (await wax.teams()).length, (await wax.recall("what is wrong with the hose?")).hits.length];
+  });
+  assert.deepEqual(left, [true, 0, 0]);
 });
 
 test("nobody waits for a server that does not answer", async (t) => {
