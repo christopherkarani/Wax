@@ -1024,6 +1024,183 @@ fn several_devices_remember_the_same_through_a_server() {
     share_through(dir.path(), &address);
 }
 
+/// Ana and Ben, who share what they choose to and nothing else.
+#[test]
+fn a_team_remembers_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ana, ben) = (dir.path().join("ana.wax"), dir.path().join("ben.wax"));
+    let folder = dir.path().join("our drive").join("Garden");
+    let folder = folder.to_str().unwrap();
+    let on = |store: &Path, args: &[&str]| run(wax(store, args));
+    let typed = |store: &Path, args: &[&str], text: &str| {
+        let mut c = wax(store, args);
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        let done = c.wait_with_output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().replace("\r\n", "\n");
+        (done.status.success(), text(done.stdout), text(done.stderr))
+    };
+    for text in
+        ["Always water the beds before noon.", "The shed key is under the blue pot.", "Ana is moving house."]
+    {
+        on(&ana, &["remember", text, "--space", "beds"]).unwrap();
+    }
+    on(&ben, &["remember", "Ben is allergic to nuts."]).unwrap();
+    assert!(on(&ben, &["team", "members", "Garden"]).unwrap_err().contains("you are in no team"));
+
+    let told = on(&ana, &["team", "new", "Garden", folder, "--me", "Ana"]).unwrap();
+    assert!(
+        told.contains("The others will see you as Ana.") && told.contains("Also share the folder"),
+        "{told}"
+    );
+    let invitation = on(&ana, &["team", "invitation", "garden"]).unwrap();
+    assert!(invitation.starts_with("wax-team-") && told.contains(invitation.trim()), "{told}");
+    // All of what will be seen is shown first, and nothing is shared without a yes.
+    let (shared, _, asked) = typed(&ana, &["team", "share", "Garden", "m1", "m2"], "\n");
+    assert!(
+        !shared && asked.contains("under the blue pot.") && asked.contains("nothing was shared"),
+        "{asked}"
+    );
+    assert_eq!(on(&ana, &["team", "list", "Garden"]).unwrap(), "");
+    let (shared, told, _) = typed(&ana, &["team", "share", "Garden", "m1", "m2"], "y\n");
+    assert!(shared && told == "m1000000001\nm1000000002\n", "{told}");
+
+    let join = |text: &str| typed(&ben, &["team", "join", folder, "--me", "Ben"], text);
+    for wrong in ["", "hello", &invitation[..invitation.len() / 2]] {
+        assert!(!join(wrong).0, "{wrong}");
+    }
+    let (joined, told, why) = join(&invitation);
+    assert!(joined && told.contains("You are in the team Garden. The others see you as Ben."), "{told}{why}");
+    assert!(told.contains("got 2."), "{told}");
+    let lines = |list: String| -> Vec<String> {
+        list.lines().map(|l| l.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")).collect()
+    };
+    let list = lines(on(&ben, &["team", "list", "Garden"]).unwrap());
+    let key = "Ana beds (Garden): The shed key is under the blue pot.";
+    assert_eq!(list, [key, "Ana beds (Garden): Always water the beds before noon."]);
+    assert_eq!(lines(on(&ben, &["list"]).unwrap()), ["user -: Ben is allergic to nuts."]);
+
+    // Found with the question alone, with who said it, unless the user wants only what is theirs.
+    let found = on(&ben, &["recall", "where is the key of the shed?"]).unwrap();
+    assert!(
+        found.contains("in beds of the team Garden\n[m1000000002] Teammate Ana: The shed key"),
+        "{found}"
+    );
+    assert!(!on(&ben, &["recall", "where is the key of the shed?", "--mine"]).unwrap().contains("shed key"));
+    // What Ana wants is no rule for Ben until Ben says so.
+    assert_eq!(on(&ben, &["rules"]).unwrap(), "");
+    let wishes = on(&ben, &["rules", "suggestions"]).unwrap();
+    assert!(wishes.starts_with("m1000000001 ") && wishes.lines().count() == 1, "{wishes}");
+    assert_eq!(
+        on(&ben, &["rules", "on", "m1000000001"]).unwrap(),
+        "m2: Always water the beds before noon.\n"
+    );
+    assert_eq!(on(&ben, &["rules", "suggestions"]).unwrap(), "");
+    assert_eq!(on(&ben, &["team", "tell", "Garden", "The hose leaks at the tap."]).unwrap(), "m1000000003\n");
+    let told = on(&ana, &["team", "sync"]).unwrap();
+    assert!(
+        told.contains("Garden\nSent 0 memories, and got 1.") && told.contains("Ben: has everything"),
+        "{told}"
+    );
+    assert!(
+        on(&ana, &["recall", "what is wrong with the hose?"])
+            .unwrap()
+            .contains("Teammate Ben: The hose leaks")
+    );
+
+    // An agent can read what the team knows, and changes nothing that others see.
+    let agent = |args: &[&str]| {
+        let mut c = wax(&ben, args);
+        c.env("CLAUDECODE", "1");
+        run(c)
+    };
+    assert!(agent(&["team"]).unwrap().starts_with("Garden: 3 memories, shared through "));
+    for harmless in [&["team", "sync"][..], &["team", "members", "Garden"], &["team", "list", "Garden"]] {
+        agent(harmless).unwrap();
+    }
+    for no in [
+        &["team", "invitation", "Garden"][..],
+        &["team", "share", "Garden", "m1", "--yes"],
+        &["team", "tell", "Garden", "Hello."],
+        &["team", "leave", "Garden", "--yes"],
+        &["team", "renew", "Garden", folder, "--yes"],
+        &["team", "new", "Other", folder, "--me", "Ben"],
+        &["team", "join", folder, "--me", "Ben"],
+        &["forget", "m1000000001", "--yes"],
+        &["correct", "m1000000001", "Never water."],
+    ] {
+        assert!(agent(no).unwrap_err().contains("only the user can"), "{no:?}");
+    }
+    let ask = |request: Value| -> Value {
+        serde_json::from_str(&agent(&["call", &request.to_string()]).unwrap()).unwrap()
+    };
+    let teams = ask(json!({"do": "teams"}));
+    assert_eq!(teams["ok"]["teams"][0]["name"], "Garden");
+    let there = ask(json!({"do": "list", "team": 1}))["ok"]["memories"].clone();
+    let own = ask(json!({"do": "list"}))["ok"]["memories"].clone();
+    let (theirs, own) = (there[0]["id"].clone(), own[0]["id"].clone());
+    for no in [
+        json!({"do": "begin_team", "name": "x", "me": "x", "folder": folder}),
+        json!({"do": "join_team", "invitation": invitation.trim(), "me": "x", "folder": folder}),
+        json!({"do": "leave_team", "team": 1}),
+        json!({"do": "invitation", "team": 1}),
+        json!({"do": "renew_team", "team": 1, "folder": folder}),
+        json!({"do": "share_with", "team": 1, "ids": [own]}),
+        json!({"do": "correct", "id": theirs, "text": "x"}),
+        json!({"do": "forget", "ids": [own, theirs]}),
+    ] {
+        let why = ask(no.clone())["error"]["message"].to_string();
+        assert!(why.contains("only the user can"), "{no}: {why}");
+    }
+    let sharing = ask(json!({"do": "sharing", "team": 1}));
+    assert!(
+        sharing["ok"]["sharing"]["code"].is_null() && sharing["ok"]["sharing"]["name"] == "Ben",
+        "{sharing}"
+    );
+
+    // With a tool of its own it can tell the team something, which others then see as an agent's.
+    let mut a = Agent::new(&ben, dir.path());
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+    let r = a.ask("initialize", hello);
+    assert!(r["result"]["instructions"].as_str().unwrap().chars().count() < 2048);
+    let tools = a.ask("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["recall", "remember", "correct", "forget", "tell_team"]);
+    let (said, worked) = a.call("tell_team", json!({"team": "garden", "text": "The tap needs a new seal."}));
+    assert!(worked && said.contains("m1000000004"), "{said}");
+    for (tool, more) in [("forget", json!({})), ("correct", json!({"text": "The hose is fine."}))] {
+        let mut arguments = json!({"memory": "m1000000003", "words": "hose leaks at the tap"});
+        arguments.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (said, worked) = a.call(tool, arguments);
+        assert!(!worked && said.contains("Garden"), "{said}");
+    }
+    drop(a.server.stdin.take());
+    assert!(a.server.wait().unwrap().success());
+    on(&ben, &["team", "sync"]).unwrap();
+    on(&ana, &["team", "sync"]).unwrap();
+    let found = on(&ana, &["recall", "what does the tap need?"]).unwrap();
+    assert!(found.contains("Agent of teammate Ben: The tap needs a new seal."), "{found}");
+
+    // Whoever forgets their own memory is told who else loses it, and it is gone there too.
+    let (forgotten, told, asked) = typed(&ana, &["forget", "m2"], "y\n");
+    assert!(
+        forgotten && asked.contains("The whole team Garden will not have it any more either."),
+        "{asked}"
+    );
+    assert!(told.contains("Erased 2 memories.") && told.contains("Not yet erased on Ben."), "{told}");
+    assert!(on(&ben, &["team", "sync"]).unwrap().contains("Erased 1 memory"));
+    assert!(!on(&ben, &["recall", "where is the key of the shed?"]).unwrap().contains("blue pot"));
+
+    // Leaving takes the team's memories away, but not what is Ben's own.
+    let (left, told, _) = typed(&ben, &["team", "leave", "Garden"], "y\n");
+    assert!(left && told.contains("You are not in Garden any more."), "{told}");
+    assert_eq!(on(&ben, &["team"]).unwrap(), "");
+    assert!(!on(&ben, &["recall", "hose"]).unwrap().contains("hose"));
+    assert_eq!(lines(on(&ben, &["list"]).unwrap()).len(), 2);
+    assert!(on(&ana, &["list"]).unwrap().contains("Ana is moving house."));
+    assert!(!on(&ana, &["team", "list", "Garden"]).unwrap().contains("moving house"));
+}
+
 /// Two devices share a folder or a server.
 fn share_through(dir: &Path, at: &str) {
     let (mac, phone) = (dir.join("mac.wax"), dir.join("phone.wax"));

@@ -9,7 +9,7 @@ import Glibc
 
 extension Check {
     public static let all: [Check] = [
-        meaning, briefs, agents, talks, both, rules, wax1, devices, server, sameEverywhere, killed, together, forgets, repairs,
+        meaning, briefs, agents, talks, both, rules, wax1, devices, server, team, sameEverywhere, killed, together, forgets, repairs,
         speed(10_000),
     ]
     /// These take minutes, so they run only when asked for.
@@ -521,6 +521,59 @@ extension Check {
         server.stop()
         let alone = try await ContinuousClock().measure { try await mac.remember("The mooring costs 90 euros a month.") }
         await bench.expect(alone.seconds < 1, "Without the server, saving still takes only \(milliseconds(alone.seconds)).")
+    }
+
+    static let team = Check(
+        id: "team", title: "Shares with a team only what you choose",
+        about: "Two stores stand for two people, Ana and Ben, who begin a team. Ben has to find what Ana puts there, with "
+            + "her name on it, and nothing else of hers. What she wants from agents must not become a rule for his. Once "
+            + "she forgets something, it has to be gone for him too, and once he leaves, all of the team's."
+    ) { bench in
+        let folder = bench.folder.appending(path: "team")
+        let stores = (bench.folder.appending(path: "ana.wax"), bench.folder.appending(path: "ben.wax"))
+        let (ana, ben) = (try await WaxStore.open(at: stores.0), try await WaxStore.open(at: stores.1))
+        let berth = try await ana.remember("The berth in Kotor is number 14.", in: "boat")
+        let wish = try await ana.remember("Never sail after dark.", in: "boat")
+        try await ana.remember("The surprise party for Ben is on Saturday.")
+        let anas = try await ana.beginTeam("Crew", as: "Ana", through: folder)
+        try await ana.share([berth, wish], with: anas)
+        try await anas.sync()
+
+        let invitation = try await anas.invitation()
+        var refused = false
+        do { _ = try await ben.joinTeam(String(invitation.dropLast(8)), as: "Ben", folder: folder) } catch { refused = true }
+        await bench.expect(refused, "A damaged invitation is refused.")
+        let bens = try await ben.joinTeam(invitation, as: "Ben", folder: folder)
+        try await bens.sync()
+        try await bens.settle()
+        let found = try await ben.recall("where do we moor in Montenegro?", limit: 1).hits.first?.memory
+        await bench.expect(
+            found?.text == "The berth in Kotor is number 14." && found?.by == "Ana" && found?.team == "Crew",
+            "Ben finds what Ana put there, with her name on it.")
+        let party = try await ben.brief("when is the surprise party?", tokens: 1000).text
+        let isPrivate = try files(in: stores.1, holding: ["surprise"]).isEmpty
+        await bench.expect(!party.contains("surprise") && isPrivate, "Ben has nothing of what she kept to herself.")
+        let (rules, wishes) = (try await ben.rules().count, try await ben.suggestions())
+        await bench.expect(rules == 0 && wishes.map(\.text) == ["Never sail after dark."], "What Ana wants is only suggested to Ben.")
+        if let wish = wishes.first {
+            try await ben.setRule(true, for: wish.id)
+            let told = try await ben.brief("may I sail tonight?", tokens: 1000).text
+            await bench.expect(told.components(separatedBy: "after dark").count == 2, "Once he agrees, his agents are told, and only once.")
+        }
+        let readable = try files(in: folder, holding: ["Kotor", "Ana", "Crew"])
+        await bench.expect(readable.isEmpty, "None of it can be read in the folder.")
+
+        try await ana.forget(berth)
+        try await anas.sync()
+        try await bens.sync()
+        let left = try files(in: bench.folder, holding: ["Kotor"])
+        await bench.expect(left.isEmpty, "Ana forgets the berth, and no file of hers or his has it any more.")
+        try await bens.remember("The crew meets at the fuel dock.")
+        try await ben.leave(bens)
+        let gone = try files(in: stores.1, holding: ["fuel dock"])
+        try await anas.sync()
+        let kept = try await anas.memories().map(\.text)
+        await bench.expect(gone.isEmpty && kept.contains("The crew meets at the fuel dock."), "Ben leaves, and only Ana still has what the team knows.")
     }
 
     /// Looks again and again until something is true, or the time is up.

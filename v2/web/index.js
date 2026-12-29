@@ -1,7 +1,7 @@
-import { Calls, WaxError, json } from "./dist/calls.js";
+import { Calls, Team, WaxError, json } from "./dist/calls.js";
 import { called } from "./name.js";
 
-export { WaxError };
+export { Team, WaxError };
 
 // Written out one by one, so that tools that pack a page find them.
 const FILES = {

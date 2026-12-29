@@ -37,7 +37,134 @@ from ._types import (
 T = TypeVar("T")
 
 
-class Wax:
+class _Memories:
+    """What can be done with a store of the user as well as with that of a team."""
+
+    def _call(self, do: str, **request: Any) -> dict[str, Any]:
+        raise NotImplementedError
+
+    # Saving
+
+    def remember(
+        self,
+        text: str,
+        *,
+        who: Who = "user",
+        space: str = "",
+        thread: str = "",
+        at: datetime | None = None,
+        key: str | None = None,
+        meta: Any = None,
+        until: datetime | None = None,
+        rule: bool = False,
+    ) -> str:
+        """Saves a text, and gives back its id. It is on disk when this returns."""
+        new = NewMemory(
+            text=text, who=who, space=space, thread=thread, at=at, key=key, meta=meta, until=until, rule=rule
+        )
+        return self.remember_all([new]).ids[0]
+
+    def remember_all(self, memories: Iterable[NewMemory | str]) -> Saved:
+        """Saves many texts at once, all or none. Much quicker than one by one."""
+        new = [(NewMemory(text=m) if isinstance(m, str) else m)._json() for m in memories]
+        return _read(Saved, self._call("remember", memories=new))
+
+    # Finding
+
+    def recall(
+        self,
+        question: str,
+        *,
+        limit: int = 10,
+        spaces: Iterable[str] = (),
+        who: Iterable[Who] = (),
+        thread: str | None = None,
+        not_thread: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        patience: float | None = None,
+        explain: bool = False,
+        only_own: bool = False,
+    ) -> Answer:
+        """Finds the memories that fit a question.
+
+        Looks everywhere, or only in some `spaces`, at what some of them said, in one `thread` or in all
+        but one, and from the time `since` up to the time `until`. `patience` is how many seconds to
+        wait for the model to read what was only just saved. What the user's teams have is found as well, unless
+        you want `only_own`."""
+        where = _where(spaces, who, thread, not_thread, since, until, patience) | {"only_own": only_own}
+        return Answer._from(self._call("recall", question=question, limit=limit, explain=explain, **where), question)
+
+    def brief(
+        self,
+        question: str = "",
+        *,
+        tokens: int = 2000,
+        spaces: Iterable[str] = (),
+        who: Iterable[Who] = (),
+        thread: str | None = None,
+        not_thread: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        patience: float | None = None,
+        rules: Iterable[str] | None = None,
+        ahead: int | None = None,
+        only_own: bool = False,
+    ) -> Brief:
+        """Packs what fits a question into about so many tokens, for a language model to read. Without a
+        question, it says how the latest conversations ended.
+
+        It begins with what the user asked for from now on, in all spaces where the question looks, or
+        only in those that `rules` names. Dates are those of this computer, or of a clock so many
+        minutes `ahead` of UTC. What the user's teams have is in it as well, unless you want `only_own`."""
+        where = _where(spaces, who, thread, not_thread, since, until, patience) | {"only_own": only_own}
+        rules = None if rules is None else _names(rules)
+        return Brief._from(self._call("brief", question=question, tokens=tokens, rules=rules, ahead=ahead, **where))
+
+    # Looking around
+
+    def memories(
+        self, space: str | None = None, *, before: Memory | None = None, ended: bool = False, limit: int = 50
+    ) -> list[Memory]:
+        """The memories, the newest first. For the next page, pass the last one as `before`. With `ended`,
+        also those that were replaced or are no longer true."""
+        seq = None if before is None else before.seq
+        return [Memory._from(m) for m in self._call("list", space=space, before=seq, ended=ended, limit=limit)["memories"]]
+
+    def spaces(self) -> list[Space]:
+        return [_read(Space, s) for s in self._call("spaces")["spaces"]]
+
+    def stats(self) -> Stats:
+        return _read(Stats, self._call("stats"))
+
+    # Sharing
+
+    def sharing(self) -> Sharing | None:
+        """How the store is shared, if it is."""
+        sharing = self._call("sharing")["sharing"]
+        return None if sharing is None else Sharing._from(sharing)
+
+    def sync(self, patience: float = 60) -> Synced | None:
+        """Shares what is new now. None if that takes more than so many seconds. Then the next time goes
+        on from there."""
+        done = self._call("sync", patience=_ms(patience))
+        if not done["done"]:
+            return None
+        return _read(Synced, done | {"devices": [Device._from(d) for d in done["devices"]]})
+
+    def remove_device(self, id: str) -> None:
+        """Takes a device off the list, such as one that is lost. It keeps its memories and the code."""
+        self._call("remove_device", id=id)
+
+    # Upkeep
+
+    def settle(self, patience: float = 60) -> bool:
+        """Waits until everything that was saved can be found. False if that takes more than so many
+        seconds."""
+        return bool(self._call("settle", patience=_ms(patience))["settled"])
+
+
+class Wax(_Memories):
     """A store of memories, in a folder on this computer. It is made if there is none.
 
     Any number of threads may use it at once, and several programs may have the same store open. In
@@ -101,30 +228,6 @@ class Wax:
 
     # Saving
 
-    def remember(
-        self,
-        text: str,
-        *,
-        who: Who = "user",
-        space: str = "",
-        thread: str = "",
-        at: datetime | None = None,
-        key: str | None = None,
-        meta: Any = None,
-        until: datetime | None = None,
-        rule: bool = False,
-    ) -> str:
-        """Saves a text, and gives back its id. It is on disk when this returns."""
-        new = NewMemory(
-            text=text, who=who, space=space, thread=thread, at=at, key=key, meta=meta, until=until, rule=rule
-        )
-        return self.remember_all([new]).ids[0]
-
-    def remember_all(self, memories: Iterable[NewMemory | str]) -> Saved:
-        """Saves many texts at once, all or none. Much quicker than one by one."""
-        new = [(NewMemory(text=m) if isinstance(m, str) else m)._json() for m in memories]
-        return _read(Saved, self._call("remember", memories=new))
-
     def correct(self, id: str, text: str, *, who: Who = "user") -> str:
         """Replaces the text of a memory, and gives back the new id. The old text stays in its history,
         but is no longer found."""
@@ -133,55 +236,6 @@ class Wax:
     def forget(self, *ids: str) -> Forgotten:
         """Erases memories and every version of them, for good."""
         return _read(Forgotten, self._call("forget", ids=list(ids)))
-
-    # Finding
-
-    def recall(
-        self,
-        question: str,
-        *,
-        limit: int = 10,
-        spaces: Iterable[str] = (),
-        who: Iterable[Who] = (),
-        thread: str | None = None,
-        not_thread: str | None = None,
-        since: datetime | None = None,
-        until: datetime | None = None,
-        patience: float | None = None,
-        explain: bool = False,
-    ) -> Answer:
-        """Finds the memories that fit a question.
-
-        Looks everywhere, or only in some `spaces`, at what some of them said, in one `thread` or in all
-        but one, and from the time `since` up to the time `until`. `patience` is how many seconds to
-        wait for the model to read what was only just saved."""
-        where = _where(spaces, who, thread, not_thread, since, until, patience)
-        return Answer._from(self._call("recall", question=question, limit=limit, explain=explain, **where), question)
-
-    def brief(
-        self,
-        question: str = "",
-        *,
-        tokens: int = 2000,
-        spaces: Iterable[str] = (),
-        who: Iterable[Who] = (),
-        thread: str | None = None,
-        not_thread: str | None = None,
-        since: datetime | None = None,
-        until: datetime | None = None,
-        patience: float | None = None,
-        rules: Iterable[str] | None = None,
-        ahead: int | None = None,
-    ) -> Brief:
-        """Packs what fits a question into about so many tokens, for a language model to read. Without a
-        question, it says how the latest conversations ended.
-
-        It begins with what the user asked for from now on, in all spaces where the question looks, or
-        only in those that `rules` names. Dates are those of this computer, or of a clock so many
-        minutes `ahead` of UTC."""
-        where = _where(spaces, who, thread, not_thread, since, until, patience)
-        rules = None if rules is None else _names(rules)
-        return Brief._from(self._call("brief", question=question, tokens=tokens, rules=rules, ahead=ahead, **where))
 
     # Rules
 
@@ -210,20 +264,6 @@ class Wax:
     def history(self, id: str) -> list[Memory]:
         """Every version of a memory, the oldest first."""
         return [Memory._from(m) for m in self._call("history", id=id)["memories"]]
-
-    def memories(
-        self, space: str | None = None, *, before: Memory | None = None, ended: bool = False, limit: int = 50
-    ) -> list[Memory]:
-        """The memories, the newest first. For the next page, pass the last one as `before`. With `ended`,
-        also those that were replaced or are no longer true."""
-        seq = None if before is None else before.seq
-        return [Memory._from(m) for m in self._call("list", space=space, before=seq, ended=ended, limit=limit)["memories"]]
-
-    def spaces(self) -> list[Space]:
-        return [_read(Space, s) for s in self._call("spaces")["spaces"]]
-
-    def stats(self) -> Stats:
-        return _read(Stats, self._call("stats"))
 
     # Bringing in what is already there
 
@@ -260,39 +300,83 @@ class Wax:
         """Makes this store and one that another device shares the same. Both keep all they have."""
         return Sharing._from(self._call("join_sharing", **_through(where), code=code, name=name))
 
-    def sharing(self) -> Sharing | None:
-        """How the store is shared, if it is."""
-        sharing = self._call("sharing")["sharing"]
-        return None if sharing is None else Sharing._from(sharing)
-
-    def sync(self, patience: float = 60) -> Synced | None:
-        """Shares what is new now. None if that takes more than so many seconds. Then the next time goes
-        on from there."""
-        done = self._call("sync", patience=_ms(patience))
-        if not done["done"]:
-            return None
-        return _read(Synced, done | {"devices": [Device._from(d) for d in done["devices"]]})
-
-    def remove_device(self, id: str) -> None:
-        """Takes a device off the list, such as one that is lost. It keeps its memories and the code."""
-        self._call("remove_device", id=id)
-
     def stop_sharing(self) -> bool:
         """The memories stay here, in the folder and on the other devices. A server deletes what it has if there
         is no other device. False if it is out of reach now, and hears of this later while the store is open."""
         return bool(self._call("stop_sharing")["told"])
 
-    # Upkeep
+    # Teams
 
-    def settle(self, patience: float = 60) -> bool:
-        """Waits until everything that was saved can be found. False if that takes more than so many
-        seconds."""
-        return bool(self._call("settle", patience=_ms(patience))["settled"])
+    def teams(self) -> list[Team]:
+        """The teams that the user is in."""
+        return [Team(self, t) for t in self._call("teams")["teams"]]
+
+    def begin_team(self, name: str, me: str, where: str | os.PathLike[str]) -> Team:
+        """Begins a team, whose members share memories. `me` is what the others call the user, and `where` is a
+        Wax server or a folder of the team's own, as for :meth:`share`.
+
+        Nothing of the user's is in it until :meth:`share_with` puts it there. Whoever is to join needs
+        the :meth:`Team.invitation`."""
+        return Team(self, self._call("begin_team", name=name, me=me, **_through(where))["team"])
+
+    def join_team(self, invitation: str, me: str, folder: str | os.PathLike[str] | None = None) -> Team:
+        """Only a team that shares through a folder needs one here: where that folder is on this computer."""
+        folder = None if folder is None else _path(folder)
+        return Team(self, self._call("join_team", invitation=invitation, me=me, folder=folder)["team"])
+
+    def leave_team(self, team: Team) -> bool:
+        """Erases what the team has on this computer. The others keep it. False if its server is out of reach now,
+        and still has this device on its list."""
+        return bool(self._call("leave_team", team=team.number)["told"])
+
+    def share_with(self, team: Team, *ids: str, space: str | None = None) -> Saved:
+        """Gives a team a copy of some of the user's own memories. They have the name of their space there too, or
+        another one if you give it. Once the user forgets one of them, it goes away for the whole team."""
+        return _read(Saved, self._call("share_with", team=team.number, ids=list(ids), space=space))
+
+    def shared_with(self, id: str) -> list[Memory]:
+        """The copies that teams have of one of the user's own memories."""
+        return [Memory._from(m) for m in self._call("shared_with", id=id)["memories"]]
+
+    # Upkeep
 
     def check(self) -> int:
         """Looks for damage in the index, and says in how many files there is some. They are made
         again."""
         return int(self._call("check")["damaged"])
+
+
+class Team(_Memories):
+    """Some people who share memories. This finds and changes only what the team has, while :class:`Wax` finds
+    that along with what is the user's own.
+
+    What the members save is `who` "member" to each other, and `by` says which one. To correct or forget one of
+    these memories, use :class:`Wax`. That is then so for everybody in the team."""
+
+    number: int
+    name: str
+    me: str
+    """What the others call the user."""
+
+    def __init__(self, wax: Wax, team: dict[str, Any]):
+        self._wax = wax
+        self.number, self.name, self.me = team["number"], team["name"], team["me"]
+
+    def __repr__(self) -> str:
+        return f"Team({self.name!r}, me={self.me!r})"
+
+    def _call(self, do: str, **request: Any) -> dict[str, Any]:
+        return self._wax._call(do, team=self.number, **request)
+
+    def invitation(self) -> str:
+        """What someone needs to join. Whoever has it can read all that is in the team."""
+        return str(self._call("invitation")["invitation"])
+
+    def renew(self, where: str | os.PathLike[str]) -> str:
+        """Has the team go on without some of its members: in another folder, or on a server, which can be the same
+        one. Everybody who is to stay needs the new invitation that this gives back. The others keep what they
+        have, but get nothing new."""
+        return str(self._call("renew_team", **_through(where))["invitation"])
 
 
 def _close(store: ctypes.c_void_p, process: int) -> None:

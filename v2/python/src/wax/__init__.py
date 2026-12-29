@@ -7,7 +7,7 @@
         print(wax.recall("when do I have to pay for the flat?").hits[0].text)
 """
 
-from ._store import Wax
+from ._store import Team, Wax
 from ._types import (
     Answer,
     Brief,
@@ -49,6 +49,7 @@ __all__ = [
     "Space",
     "Stats",
     "Synced",
+    "Team",
     "Took",
     "Wax",
     "WaxError",

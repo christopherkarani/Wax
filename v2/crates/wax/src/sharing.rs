@@ -263,6 +263,10 @@ impl Wax {
     /// Shares by itself, if it is time for that, or in a `hurry`. A page has to call this every few seconds.
     #[cfg(target_family = "wasm")]
     pub async fn share_if_due(&self, hurry: bool) -> Result<()> {
+        for t in self.shared.teams() {
+            // One that is out of reach must not keep the others from sharing. It has its own trouble.
+            let _ = t.shared.share_if_due(hurry).await;
+        }
         self.shared.share_if_due(hurry).await
     }
 

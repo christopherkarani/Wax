@@ -3,6 +3,7 @@
 use crate::{
     Ask, Brief, Room, Wax, Who,
     brief::{LABEL, RULES_LATELY, Rules, Told},
+    everywhere::in_team,
 };
 use std::{cmp::Reverse, collections::HashMap, ops::Range};
 use wax_core::brief::tokens;
@@ -10,6 +11,8 @@ use wax_store::{Entry, Result};
 
 /// The most conversations to look at, and the last messages of each.
 const MOST: (usize, usize) = (12, 400);
+/// The most of what others saved for each project of a team.
+const NEWS: usize = 12;
 /// Something shorter that the user said, such as "yes, go on", says nothing without the rest.
 const SHORT: usize = 16;
 /// The least of a long message that is worth having, in tokens.
@@ -35,8 +38,11 @@ impl Wax {
     fn lately_with(&self, rules: &Rules, ask: &Ask, how: Room) -> Result<Brief> {
         let (s, room) = (&self.shared, how.tokens);
         let time = ask.since.unwrap_or(i64::MIN)..ask.until.unwrap_or(i64::MAX);
-        let all = s.store()?.latest(&ask.shelves, time, MOST)?;
+        let all = s.store()?.latest(&ask.shelves, time.clone(), MOST)?;
+        let all: Vec<Vec<Entry>> = all.into_iter().map(|c| s.all_dressed(c)).collect();
         let (notes, talks): (Vec<_>, Vec<_>) = all.iter().partition(|c| c[0].thread.is_empty());
+        let mut news = self.news_of_teams(ask, time)?;
+        news.retain(|e| !rules.all.iter().any(|(r, _)| r.entry.text == e.text));
         let untold = |e: &&Entry| !rules.are(e.seq);
 
         let mut chosen: Vec<(&Entry, Range<usize>)> = Vec::new();
@@ -53,8 +59,8 @@ impl Wax {
             })
         };
         let mut left = room.saturating_sub(rules.tokens + 4 * LABEL);
-        let mut notes: Vec<&Entry> = notes.into_iter().flatten().filter(untold).collect();
-        notes.sort_unstable_by_key(|e| Reverse(e.seq));
+        let mut notes: Vec<&Entry> = notes.into_iter().flatten().chain(&news).filter(untold).collect();
+        notes.sort_unstable_by_key(|e| Reverse((e.saved, e.seq)));
         let mut share = left / 3;
         left -= share;
         for e in notes {
@@ -66,7 +72,8 @@ impl Wax {
             let mut share = if i + 1 == talks.len() { left } else { left / 2 };
             left -= share;
             let long = |e: &&Entry| e.text.as_deref().is_some_and(|t| t.len() >= SHORT);
-            let mut asked = talk.iter().filter(|e| e.who == Who::User).filter(long).filter(untold);
+            let mut asked =
+                talk.iter().filter(|e| matches!(e.who, Who::User | Who::Member)).filter(long).filter(untold);
             let answer = talk.iter().find(|e| e.who == Who::Agent);
             // The answer may be long, but should leave some of the room to what it was about.
             let first = asked.next().map(|e| (e, room / 8));
@@ -94,6 +101,20 @@ impl Wax {
             chosen.pop();
         }
         Ok(brief)
+    }
+
+    /// What others in the user's teams saved last.
+    fn news_of_teams(&self, ask: &Ask, time: Range<i64>) -> Result<Vec<Entry>> {
+        let mut news = Vec::new();
+        let teams = if ask.only_own { Vec::new() } else { self.shared.teams() };
+        for t in teams {
+            let (own, store) = (self.shared.store()?, t.shared.store()?);
+            let Some(look) = in_team(&ask.shelves, &own, &store)? else { continue };
+            let me = t.shared.team.as_ref().map(|t| &t.me);
+            let all = store.latest(&look, time.clone(), (MOST.0, NEWS))?.into_iter().flatten();
+            news.extend(all.map(|e| t.shared.dressed(e)).filter(|e| e.by.as_ref() != me));
+        }
+        Ok(news)
     }
 
     /// Where to end a text so that it takes no more than so many tokens, between two words if there

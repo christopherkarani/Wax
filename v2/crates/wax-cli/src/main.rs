@@ -6,6 +6,7 @@ mod hook;
 mod mcp;
 mod name;
 mod sync;
+mod team;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use connect::{Agent, Hooks, Setup, State, Tools};
@@ -14,6 +15,7 @@ use std::{
     io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
     path::PathBuf,
     process::ExitCode,
+    sync::Arc,
     time::Duration,
 };
 use wax::{Ask, Entry, Imported, Moment, New, Page, Reader, Room, Shelves, Wax, Who, wax_1_stores};
@@ -53,6 +55,9 @@ enum What {
         /// About how many tokens to print at most
         #[arg(long, default_value_t = 2000)]
         tokens: usize,
+        /// Leave out what your teams remember
+        #[arg(long)]
+        mine: bool,
     },
     /// List what you want agents to do from now on, such as "always run the tests first"
     ///
@@ -137,6 +142,15 @@ enum What {
         #[command(subcommand)]
         what: Option<Share>,
     },
+    /// Remember things together with other people
+    ///
+    /// A team has a memory of its own, which reaches its members through a shared folder or a Wax server. Nothing of
+    /// yours gets into it unless you put it there. What the team remembers is found along with your own memories, with
+    /// the name of whoever saved it. Without a subcommand, you get the teams that you are in.
+    Team {
+        #[command(subcommand)]
+        what: Option<Together>,
+    },
     /// What an agent runs by itself once it is connected
     #[command(hide = true)]
     Hook {
@@ -220,6 +234,87 @@ enum Share {
     },
     /// Stop sharing on this device. The memories stay here and on the other devices
     Stop,
+}
+
+#[derive(Subcommand)]
+enum Together {
+    /// Begin a team, and get the invitation that others need to join
+    New {
+        /// What to call it
+        name: String,
+        /// A folder of its own, which you then share with the others, such as in iCloud Drive or Dropbox, or the
+        /// address of a Wax server
+        #[arg(value_name = "FOLDER OR SERVER")]
+        place: PathBuf,
+        /// What the others should call you [default: your name on this computer]
+        #[arg(long)]
+        me: Option<String>,
+    },
+    /// Join a team. It asks for the invitation
+    Join {
+        /// The folder that somebody in the team shared with you. Not if the team uses a server
+        folder: Option<PathBuf>,
+        /// What the others should call you [default: your name on this computer]
+        #[arg(long)]
+        me: Option<String>,
+    },
+    /// Print the invitation again
+    Invitation { team: String },
+    /// Give a team a copy of memories of yours. What it has of them already is brought up to date
+    Share {
+        team: String,
+        /// Their names, such as m12
+        #[arg(required = true)]
+        memories: Vec<String>,
+        /// The project that it is for [default: the one that the memory belongs to]
+        #[arg(long)]
+        space: Option<String>,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Save something that only the team remembers
+    Tell {
+        team: String,
+        text: String,
+        /// The project that it is for [default: every project]
+        #[arg(long, default_value = "", hide_default_value = true)]
+        space: String,
+        /// Suggest it to the others as a rule. Each of them decides
+        #[arg(long)]
+        rule: bool,
+        /// Who says it
+        #[arg(long, value_enum)]
+        who: Option<Speaker>,
+    },
+    /// List what a team remembers, the newest first
+    List {
+        team: String,
+        /// How many
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List who is in a team, and what each still has to get or to forget
+    Members { team: String },
+    /// Exchange what is new now. Otherwise this happens by itself while the Wax app is open or an agent works
+    Sync { team: Option<String> },
+    /// Go on with a new invitation, so that somebody who does not get it hears nothing new from the team
+    Renew {
+        team: String,
+        /// Where to go on: an empty folder, or a Wax server [default: the same server]
+        #[arg(value_name = "FOLDER OR SERVER")]
+        place: Option<PathBuf>,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Leave a team. What it remembers is erased here, and the others keep it
+    Leave {
+        team: String,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -462,6 +557,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             | What::Call { .. }
             | What::Rules { change: Some(Change::Add { .. }), .. }
             | What::Sync { what: Some(Share::Start { .. } | Share::Join { .. }) }
+            | What::Team { what: Some(Together::New { .. } | Together::Join { .. }) }
     );
     if !saves && !folder.exists() {
         return Err(format!("there is no store in {} yet", folder.display()).into());
@@ -487,11 +583,11 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             wax.settle(Duration::from_secs(1))?;
             writeln!(out, "{}", name::of(&wax, id)?)?;
         }
-        What::Recall { question, filter, tokens } => {
+        What::Recall { question, filter, tokens, mine } => {
             let since = filter.since.map(|d| wax.day(&d)).transpose()?.map(|d| d.start);
             let until = filter.until.map(|d| wax.day(&d)).transpose()?.map(|d| d.end);
             let shelves = Shelves { spaces: filter.space, ..Shelves::default() };
-            let ask = Ask { shelves, since, until, ..Ask::new(question) };
+            let ask = Ask { shelves, since, until, only_own: mine, ..Ask::new(question) };
             let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
             if b.text.is_empty() {
                 tell("Nothing was found.\n");
@@ -513,8 +609,8 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             }
             match wax.suggestions(&shelves)?.len() {
                 0 => {}
-                1 => tell("An agent suggests one. See it with `wax rules suggestions`.\n"),
-                n => tell(&format!("Agents suggest {n}. See them with `wax rules suggestions`.\n")),
+                1 => tell("One is suggested to you. See it with `wax rules suggestions`.\n"),
+                n => tell(&format!("{n} are suggested to you. See them with `wax rules suggestions`.\n")),
             }
         }
         What::Rules { change: Some(Change::Suggestions { space }), .. } => {
@@ -523,7 +619,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             for (e, m) in all.iter().zip(moments) {
                 // All of it, because the user has to know what becomes a rule.
                 let (name, text) = (name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), ALL));
-                writeln!(out, "{name:<8} {}  {}: {text}", Time(m), space_of(e))?;
+                writeln!(out, "{name:<8} {}  {:<8} {}: {text}", Time(m), who(e), space_of(e))?;
             }
             if all.is_empty() {
                 tell("There are no suggestions.\n");
@@ -551,12 +647,7 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
         What::List { space, limit, before } => {
             let before = before.map(|b| name::find(&wax, &b)).transpose()?.map(|e| e.seq);
             let page = Page { space: space.as_deref(), before, most: limit, ended: false };
-            let all = wax.list(page)?;
-            let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
-            for (e, m) in all.iter().zip(moments) {
-                let text = line(e.text.as_deref().unwrap_or(""), 100);
-                writeln!(out, "{:<8} {}  {:<8} {}: {text}", name::Name(e.seq), Time(m), who(e), space_of(e))?;
-            }
+            list(&wax, &wax.list(page)?, out)?;
         }
         What::Show { memory } => {
             let e = name::find(&wax, &memory)?;
@@ -580,21 +671,42 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
         }
         What::Correct { memory, text, who } => {
             let old = name::current(&wax, &memory)?;
+            for_the_user(&old)?;
             let id = wax.correct(old.id, &text, speaker(who)?)?;
             wax.settle(Duration::from_secs(1))?;
             writeln!(out, "{}", name::of(&wax, id)?)?;
+            for copy in wax.shared_with(id)? {
+                let (team, new) = (copy.team.as_deref().unwrap_or(""), name::of(&wax, id)?);
+                let (team, again) = (line(team, 40), sync::quoted(&line(team, 40)));
+                tell(&format!(
+                    "The team {team} still has what it said before. `wax team share {again} {new}` changes that.\n"
+                ));
+            }
         }
         What::Forget { memories, yes } => {
             let all: Vec<Entry> =
                 memories.iter().map(|m| name::current(&wax, m)).collect::<Result<_, _>>()?;
+            all.iter().try_for_each(for_the_user)?;
+            // Where it is erased for others too.
+            let mut teams = Vec::new();
+            for e in &all {
+                let copies = if e.team.is_some() { vec![e.clone()] } else { wax.shared_with(e.id)? };
+                for c in copies {
+                    let Some(team) = wax.team_of(&c)? else { continue };
+                    if !teams.iter().any(|(_, t)| Arc::ptr_eq(t, &team)) {
+                        teams.push((line(c.team.as_deref().unwrap_or(""), 40), team));
+                    }
+                }
+            }
             if !yes {
                 for e in &all {
                     tell(&format!("{}: {}\n", name::Name(e.seq), line(e.text.as_deref().unwrap_or(""), 200)));
                 }
+                for (name, _) in &teams {
+                    tell(&format!("The whole team {name} will not have it any more either.\n"));
+                }
                 tell("Erase this for good, and everything it said before? [y/N] ");
-                let mut answer = String::new();
-                io::stdin().lock().read_line(&mut answer)?;
-                if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+                if !agrees()? {
                     return Err("nothing was erased".to_owned().into());
                 }
             }
@@ -608,8 +720,12 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             }
             out.flush()?;
             sync::after_forgetting(&wax, out)?;
+            for (_, team) in &teams {
+                sync::after_forgetting(team, out)?;
+            }
         }
         What::Sync { what } => sync::run(&wax, what, out)?,
+        What::Team { what } => team::run(&wax, what, out)?,
         What::Spaces => {
             for (space, n) in wax.spaces()? {
                 let space = if space.is_empty() { "(none)".to_owned() } else { line(&space, 100) };
@@ -726,17 +842,59 @@ fn count(n: usize, one: &str, several: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { several })
 }
 
-fn who(e: &Entry) -> &'static str {
-    match e.who {
+fn who(e: &Entry) -> String {
+    let who = match e.who {
         Who::User => "user",
         Who::Agent => "agent",
         Who::Tool => "tool",
         Who::Document => "document",
+        Who::Member => "",
+    };
+    let by = e.by.as_deref().map(|b| line(b, 40)).filter(|b| !b.is_empty());
+    match (who, by) {
+        ("", by) => by.unwrap_or_else(|| "somebody".into()),
+        (who, None) => who.into(),
+        (who, Some(by)) => format!("{who} of {by}"),
     }
 }
 
 fn space_of(e: &Entry) -> String {
-    if e.space.is_empty() { "-".into() } else { line(&e.space, 60) }
+    let space = line(&e.space, 60);
+    match e.team.as_deref().map(|t| line(t, 40)) {
+        None if space.is_empty() => "-".into(),
+        None => space,
+        Some(team) if space.is_empty() => format!("({team})"),
+        Some(team) => format!("{space} ({team})"),
+    }
+}
+
+/// One line for each.
+fn list(wax: &Wax, all: &[Entry], out: &mut impl Write) -> Outcome {
+    let moments = wax.moments(&all.iter().map(|e| e.at).collect::<Vec<_>>())?;
+    for (e, m) in all.iter().zip(moments) {
+        let text = line(e.text.as_deref().unwrap_or(""), 100);
+        writeln!(out, "{:<8} {}  {:<8} {}: {text}", name::Name(e.seq), Time(m), who(e), space_of(e))?;
+    }
+    Ok(())
+}
+
+/// Whether the user says yes.
+fn agrees() -> io::Result<bool> {
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
+}
+
+/// What others in a team rely on is not for an agent to change.
+fn for_the_user(e: &Entry) -> Result<(), String> {
+    match &e.team {
+        Some(team) if is_agent() => Err(format!(
+            "{} belongs to the team {}, so only the user can change it, in a terminal where no agent runs commands or in the Wax app",
+            name::Name(e.seq),
+            line(team, 40)
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether an agent runs this command, as far as that can be known. Whoever wants to can hide it.

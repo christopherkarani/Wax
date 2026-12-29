@@ -151,9 +151,15 @@ fn share(wax: &Wax, most: Duration) {
         Ok(None) => wax.tell_servers(most).map(|_| ()),
         Err(e) => Err(e),
     };
-    if let Err(e) = done {
-        let _ = writeln!(io::stderr(), "wax: {e}");
-    }
+    let say = |e: wax::Error| _ = writeln!(io::stderr(), "wax: {e}");
+    done.unwrap_or_else(say);
+    // At the same time, because one that is out of reach must not take the time of the others.
+    let teams = wax.teams().unwrap_or_default();
+    std::thread::scope(|all| {
+        for team in teams.iter().filter_map(|t| wax.team(t.number).ok()) {
+            all.spawn(move || team.sync(most, most < LONG).map_or_else(say, |_| ()));
+        }
+    });
 }
 
 fn quick(folder: &Path) -> wax::Result<Wax> {

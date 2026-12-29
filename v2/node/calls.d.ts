@@ -1,5 +1,7 @@
-/** Who said something. */
-export type Who = "user" | "agent" | "tool" | "document";
+/**
+ * Who said something. A member is somebody else in a team of the user, and nothing can be saved as said by one.
+ */
+export type Who = "user" | "agent" | "tool" | "document" | "member";
 
 /** Something to save. */
 export interface NewMemory {
@@ -44,6 +46,10 @@ export interface Memory {
   until: Date | null;
   /** Its place in the store, which goes up with everything that is saved. */
   seq: number;
+  /** The team that it belongs to, or null if it is the user's own. */
+  team: string | null;
+  /** Which member of the team saved it. */
+  by: string | null;
 }
 
 /** Where to look. Everywhere, if nothing is given. */
@@ -59,6 +65,8 @@ export interface Where {
   until?: Date | number;
   /** How many milliseconds to wait for the model to read what was only just saved. */
   patience?: number;
+  /** Leave out what the user's teams have, which is found as well otherwise. */
+  onlyOwn?: boolean;
 }
 
 /** Where the time went, in milliseconds. */
@@ -201,21 +209,14 @@ export interface Synced {
   devices: Device[];
 }
 
-/** What can be asked of a store, wherever it is. */
-export class Calls {
+/** What can be done with a store of the user as well as with that of a team. */
+declare class Memories {
   protected constructor();
 
   /** Saves a text, and gives back its id. It is on disk by then. */
   remember(text: string, options?: Omit<NewMemory, "text">): Promise<string>;
   /** Saves many texts at once, all or none. Much quicker than one by one. */
   rememberAll(memories: Iterable<NewMemory | string>): Promise<{ ids: string[]; new: number }>;
-  /** Replaces the text of a memory, and gives back the new id. The old text stays in its history. */
-  correct(id: string, text: string, options?: { who?: Who }): Promise<string>;
-  /**
-   * Erases memories and every version of them, for good. `complete` is false if another program is
-   * still using files with codes of these texts in them, which go as soon as nothing uses them.
-   */
-  forget(...ids: string[]): Promise<{ ids: string[]; complete: boolean }>;
 
   /** Finds the memories that fit a question. */
   recall(question: string, options?: Where & { limit?: number; explain?: boolean }): Promise<Answer>;
@@ -231,6 +232,34 @@ export class Calls {
     question?: string,
     options?: Where & { tokens?: number; rules?: string[]; ahead?: number },
   ): Promise<Brief>;
+
+  /** The memories, the newest first. For the next page, pass the last one as `before`. */
+  memories(options?: { space?: string; before?: Memory; ended?: boolean; limit?: number }): Promise<Memory[]>;
+  spaces(): Promise<{ name: string; current: number }[]>;
+  stats(): Promise<Stats>;
+
+  /** Waits until everything that was saved can be found. False if that takes more milliseconds. */
+  settle(patience?: number): Promise<boolean>;
+
+  /** How the store is shared, or null if it is not. */
+  sharing(): Promise<Sharing | null>;
+  /** Shares what is new now. Null if that takes more milliseconds. Then the next time goes on from there. */
+  sync(patience?: number): Promise<Synced | null>;
+  /** Takes a device off the list, such as one that is lost. It keeps its memories and the code. */
+  removeDevice(id: string): Promise<void>;
+}
+
+/** What can be asked of a store, wherever it is. */
+export class Calls extends Memories {
+  protected constructor();
+
+  /** Replaces the text of a memory, and gives back the new id. The old text stays in its history. */
+  correct(id: string, text: string, options?: { who?: Who }): Promise<string>;
+  /**
+   * Erases memories and every version of them, for good. `complete` is false if another program is
+   * still using files with codes of these texts in them, which go as soon as nothing uses them.
+   */
+  forget(...ids: string[]): Promise<{ ids: string[]; complete: boolean }>;
 
   /**
    * What the user asked for from now on, such as "always run the tests first", the newest first. Wax
@@ -252,13 +281,6 @@ export class Calls {
   get(id: string): Promise<Memory | null>;
   /** Every version of a memory, the oldest first. */
   history(id: string): Promise<Memory[]>;
-  /** The memories, the newest first. For the next page, pass the last one as `before`. */
-  memories(options?: { space?: string; before?: Memory; ended?: boolean; limit?: number }): Promise<Memory[]>;
-  spaces(): Promise<{ name: string; current: number }[]>;
-  stats(): Promise<Stats>;
-
-  /** Waits until everything that was saved can be found. False if that takes more milliseconds. */
-  settle(patience?: number): Promise<boolean>;
   /** Looks for damage in the index, and says in how many files there is some. They are made again. */
   check(): Promise<number>;
 
@@ -276,15 +298,64 @@ export class Calls {
   share(where: string, name: string): Promise<Sharing>;
   /** Makes this store and one that another device shares the same. Both keep all they have. */
   join(where: string, code: string, name: string): Promise<Sharing>;
-  /** How the store is shared, or null if it is not. */
-  sharing(): Promise<Sharing | null>;
-  /** Shares what is new now. Null if that takes more milliseconds. Then the next time goes on from there. */
-  sync(patience?: number): Promise<Synced | null>;
-  /** Takes a device off the list, such as one that is lost. It keeps its memories and the code. */
-  removeDevice(id: string): Promise<void>;
   /**
    * The memories stay here, in the folder and on the other devices. A server deletes what it has if there is no
    * other device. False if it is out of reach now, and hears of this later while the store is open.
    */
   stopSharing(): Promise<boolean>;
+  /** The teams that the user is in. */
+  teams(): Promise<Team[]>;
+  /**
+   * Begins a team, whose members share memories. `me` is what the others call the user, and `where` is a Wax server
+   * or a folder of the team's own, as for `share`.
+   *
+   * Nothing of the user's is in it until `shareWith` puts it there. Whoever is to join needs the `invitation` of the
+   * team.
+   */
+  beginTeam(name: string, me: string, where: string): Promise<Team>;
+  /** Only a team that shares through a folder needs one here: where that folder is on this computer. */
+  joinTeam(invitation: string, me: string, folder?: string | null): Promise<Team>;
+  /**
+   * Erases what the team has on this device. The others keep it. False if its server is out of reach now, and still
+   * has this device on its list.
+   */
+  leaveTeam(team: Team): Promise<boolean>;
+  /**
+   * Gives a team a copy of some of the user's own memories. They have the name of their space there too, or another
+   * one if you give it. Once the user forgets one of them, it goes away for the whole team.
+   */
+  shareWith(
+    team: Team,
+    ids: string | string[],
+    options?: { space?: string },
+  ): Promise<{ ids: string[]; new: number }>;
+  /** The copies that teams have of one of the user's own memories. */
+  sharedWith(id: string): Promise<Memory[]>;
+}
+
+/**
+ * Some people who share memories. This finds and changes only what the team has, while the store finds that along with
+ * what is the user's own.
+ *
+ * What the members save is `who` "member" to each other, and `by` says which one. To correct or forget one of these
+ * memories, use the store. That is then so for everybody in the team.
+ */
+export class Team extends Memories {
+  private constructor();
+  readonly number: number;
+  readonly name: string;
+  /** What the others call the user. */
+  readonly me: string;
+
+  /**
+   * What someone needs to join. Whoever has it can read all that is in the team. Refused if Claude Code or Codex runs
+   * this program: only the user can decide who joins.
+   */
+  invitation(): Promise<string>;
+  /**
+   * Has the team go on without some of its members: in another folder, or on a server, which can be the same one.
+   * Everybody who is to stay needs the new invitation that this gives back. The others keep what they have, but get
+   * nothing new.
+   */
+  renew(where: string): Promise<string>;
 }

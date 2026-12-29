@@ -3,6 +3,8 @@ import Foundation
 /// Who said or wrote something.
 public enum Speaker: String, Codable, Sendable, CaseIterable {
     case user, agent, tool, document
+    /// Somebody else in a team of the user. Nothing can be saved as said by one.
+    case member
 }
 
 /// Something to save.
@@ -81,9 +83,13 @@ public struct Memory: Identifiable, Hashable, Sendable, Decodable {
     public let isCurrent: Bool
     /// When it is over and forgotten by itself.
     public let until: Date?
+    /// The name of the team that it belongs to. Nil if it is the user's own.
+    public let team: String?
+    /// Which member of the team saved it.
+    public let by: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, text, who, space, thread, at, saved, key, meta, replaces, until
+        case id, text, who, space, thread, at, saved, key, meta, replaces, until, team, by
         case sequence = "seq"
         case isCurrent = "current"
     }
@@ -103,6 +109,8 @@ public struct Memory: Identifiable, Hashable, Sendable, Decodable {
         replaces = try c.decodeIfPresent(UUID.self, forKey: .replaces)
         isCurrent = try c.decode(Bool.self, forKey: .isCurrent)
         until = try c.decodeIfPresent(Int64.self, forKey: .until).map(Date.init(wax:))
+        team = try c.decodeIfPresent(String.self, forKey: .team)
+        by = try c.decodeIfPresent(String.self, forKey: .by)
     }
 }
 
@@ -124,6 +132,8 @@ public struct Question: Encodable, Sendable {
     public var patience: Duration = .seconds(2)
     /// Say why each memory was found.
     public var explain: Bool
+    /// Not in what the user's teams have, which is found as well otherwise.
+    public var onlyOwn = false
 
     public init(_ question: String, limit: Int = 10, explain: Bool = false) {
         self.question = question
@@ -134,6 +144,7 @@ public struct Question: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, rules, ahead
         case notThread = "not_thread"
+        case onlyOwn = "only_own"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -154,6 +165,7 @@ public struct Question: Encodable, Sendable {
         try c.encodeIfPresent(since?.wax, forKey: .since)
         try c.encodeIfPresent(until?.wax, forKey: .until)
         try c.encode(patience.milliseconds, forKey: .patience)
+        try c.encode(onlyOwn, forKey: .onlyOwn)
     }
 }
 

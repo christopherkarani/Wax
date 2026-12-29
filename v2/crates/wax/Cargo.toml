@@ -13,6 +13,7 @@ default = ["bundled-model"]
 bundled-model = []
 
 [dependencies]
+base64 = "0.22"
 regex = "1.13.2"
 serde = { version = "1", features = ["derive"] }
 # What a user saves with a memory comes back as it was: in the same order, and with the same numbers.

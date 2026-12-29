@@ -264,6 +264,9 @@ pub enum Who {
     Agent = 1,
     Tool = 2,
     Document = 3,
+    /// Somebody else in a team, in their own words. Wax says this of what comes from a team's store. In
+    /// that store, whoever saves something is the user.
+    Member = 4,
 }
 impl Who {
     pub(crate) fn from_number(n: i64) -> Self {
@@ -319,6 +322,9 @@ pub struct Entry {
     pub current: bool,
     /// When it is over and forgotten by itself.
     pub until: Option<i64>,
+    /// The team whose memory it is, unless it is the user's own, and who of them saved it.
+    pub team: Option<String>,
+    pub by: Option<String>,
 }
 
 /// Something that the user asked for from now on.
@@ -512,6 +518,8 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
         replaces: if r.get::<_, i64>(10)? == 1 { r.get(11)? } else { None },
         current: r.get::<_, Option<i64>>(12)?.is_none() && !over,
         until: r.get(13)?,
+        team: None,
+        by: None,
     })
 }
 
@@ -830,6 +838,13 @@ pub(crate) fn sound(text: &str) -> Result<()> {
     }
 }
 
+fn savable(who: Who) -> Result<()> {
+    match who {
+        Who::Member => Err(Error::Invalid("what somebody else says is for them to save")),
+        _ => Ok(()),
+    }
+}
+
 impl Store {
     /// What is written to a file that was deleted is lost, and nothing else would say so.
     pub(crate) fn same_file(&self) -> Result<()> {
@@ -845,6 +860,7 @@ impl Store {
         let now = now();
         let (mut ids, mut new) = (Vec::with_capacity(all.len()), 0);
         for n in all {
+            savable(n.who)?;
             if n.rule && n.who != Who::User && n.text.len() > LONGEST_SUGGESTION {
                 return Err(Error::Invalid("a rule that is suggested can have at most 1000 bytes"));
             }
@@ -903,7 +919,12 @@ impl Store {
 
     /// Replaces the text of a memory. The old one stays in the log, but is no longer found.
     pub fn correct(&self, id: Id, text: &str, who: Who) -> Result<Id> {
+        self.correct_with(id, text, who, None)
+    }
+    /// The same, and replaces its [`meta`](New::meta) too, if there is another.
+    pub fn correct_with(&self, id: Id, text: &str, who: Who, meta: Option<&str>) -> Result<Id> {
         sound(text)?;
+        savable(who)?;
         self.same_file()?;
         let c = self.writer();
         let t = begin(&c, self.patience)?;
@@ -920,17 +941,17 @@ impl Store {
         };
         drop(is_rule);
         let what = what.filter(|w| *w != SUGGESTED || text.len() <= LONGEST_SUGGESTION);
-        let new = self.put_instead(&t, id, Some(text), who, what)?;
+        let new = self.put_instead(&t, id, Some((text, meta)), who, what)?;
         done(t)?;
         Ok(new)
     }
 
-    /// Replaces an entry with another one, which has the same text if there is no new one.
+    /// Replaces an entry with another one, which has the same text and notes if there are no new ones.
     fn put_instead(
         &self,
         t: &Transaction,
         id: Id,
-        text: Option<&str>,
+        new: Option<(&str, Option<&str>)>,
         who: Who,
         what: Option<&str>,
     ) -> Result<Id> {
@@ -944,15 +965,16 @@ impl Store {
         let old: Option<Old> = t.query_row(&find, [id], row).optional()?;
         let (seq, space, thread, meta, until, same) = old.ok_or(Error::NotFound(id))?;
         let shelf = shelf(t, &space, &thread, who)?;
+        let (text, other) = new.unwrap_or((&same, None));
         let r = Record {
             kind: 1,
             target: Some(id),
             shelf,
             at: now,
             key: None,
-            meta: meta.as_deref(),
+            meta: other.or(meta.as_deref()),
             until,
-            text: Some(text.unwrap_or(&same)),
+            text: Some(text),
         };
         let (new, new_id) = write(t, &self.this, now, r)?;
         t.execute("UPDATE log SET ended = ? WHERE seq = ?", [new, seq])?;
@@ -988,6 +1010,24 @@ impl Store {
         };
         done(t)?;
         Ok(id)
+    }
+
+    /// The user says that something which is not in this store, but in that of a team, is no rule here.
+    pub fn turn_down(&self, id: Id) -> Result<()> {
+        self.same_file()?;
+        let c = self.writer();
+        let t = begin(&c, self.patience)?;
+        let shelf = shelf(&t, "", "", Who::User)?;
+        mark(&t, &self.this, now(), id, shelf, NO_RULE)?;
+        done(t)
+    }
+    /// Whether the user did that.
+    pub fn is_turned_down(&self, id: Id) -> Result<bool> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM log WHERE target = ? AND kind = 3 AND json_type(meta, '$.rule') = 'false')",
+        )?;
+        Ok(q.query_row([id], |r| r.get(0))?)
     }
 
     /// What others say that the user wants from now on, such as an agent that heard it, the newest first
@@ -1375,6 +1415,19 @@ impl Store {
         // Samoa went from the 29th to the 31st of December 2011.
         let first = start(day)?.ok_or(Error::Invalid("there was no such day here"))?;
         Ok(first..start(&next)?.unwrap_or(first + 86_400_000))
+    }
+
+    /// Every space that something was ever saved in, in no particular order.
+    pub fn all_spaces(&self) -> Result<Vec<String>> {
+        let r = self.reader();
+        let mut q = r.db.prepare_cached(
+            // Goes from one to the next in the index, as there may be very many conversations in each.
+            "WITH RECURSIVE s(space) AS (
+               SELECT min(space) FROM shelf
+               UNION ALL SELECT (SELECT min(space) FROM shelf WHERE space > s.space) FROM s WHERE s.space IS NOT NULL)
+             SELECT space FROM s WHERE space IS NOT NULL",
+        )?;
+        Ok(q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The spaces in use and how many memories each holds, the largest first.

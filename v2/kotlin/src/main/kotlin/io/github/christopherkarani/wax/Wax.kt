@@ -19,7 +19,7 @@ import java.time.Instant
  * only one of these, which it can keep for as long as it runs. Every function waits until it is done, so do not
  * call them on the main thread of an app. In a coroutine, use `withContext(Dispatchers.IO) { ... }`.
  */
-class Wax private constructor(val folder: File, private val store: Store) : Closeable {
+class Wax private constructor(val folder: File, private val store: Store) : Memories(), Closeable {
     @Volatile
     private var isUsed = false
 
@@ -40,7 +40,7 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
     /** Waits for what other threads are doing with the store, and closes it. What is saved is on disk anyway. */
     override fun close() = store.close()
 
-    private fun call(what: String, vararg more: Pair<String, Any?>): Map<String, Any?> {
+    override fun call(what: String, vararg more: Pair<String, Any?>): Map<String, Any?> {
         val request = Json.write(mapOf("do" to what) + more.filter { it.second != null })
         return result(store.call(request)).also {
             // So that nobody can think before this that the store is left behind.
@@ -48,39 +48,7 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
         }
     }
 
-    // Saving
-
-    /** Saves a text, and gives back its id. It is on disk when this returns. */
-    @JvmOverloads
-    fun remember(
-        text: String,
-        who: Who = Who.USER,
-        space: String = "",
-        thread: String = "",
-        at: Instant? = null,
-        key: String? = null,
-        meta: Any? = null,
-        until: Instant? = null,
-        isRule: Boolean = false,
-    ): String = rememberAll(listOf(NewMemory(text, who, space, thread, at, key, meta, until, isRule))).ids[0]
-
-    /** Saves many texts at once, all or none. Much quicker than one by one. */
-    fun rememberAll(memories: Iterable<NewMemory>): Saved {
-        val new = memories.map {
-            mapOf(
-                "text" to it.text,
-                "who" to it.who.word,
-                "space" to it.space,
-                "thread" to it.thread,
-                "at" to it.at?.ms(),
-                "key" to it.key,
-                "meta" to it.meta,
-                "until" to it.until?.ms(),
-                "rule" to it.isRule,
-            ).filterValues { value -> value != null }
-        }
-        return call("remember", "memories" to new).run { Saved(texts("ids"), number("new").toInt()) }
-    }
+    // Changing
 
     /**
      * Replaces the text of a memory, and gives back the new id. The old text stays in its history, but is no
@@ -93,34 +61,6 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
     /** Erases memories and every version of them, for good. */
     fun forget(vararg ids: String): Forgotten =
         call("forget", "ids" to ids.asList()).run { Forgotten(texts("ids"), flag("complete")) }
-
-    // Finding
-
-    /** Finds the memories that fit a question. */
-    @JvmOverloads
-    fun recall(question: String, limit: Int = 10, where: Where = Where(), explain: Boolean = false): Answer {
-        val limits = arrayOf("question" to question, "limit" to limit, "explain" to explain)
-        return call("recall", *limits, *where.asked()).answer(question)
-    }
-
-    /**
-     * Packs what fits a question into about so many tokens, for a language model to read. Without a question,
-     * it says how the latest conversations ended.
-     *
-     * It begins with what the user asked for from now on, in all spaces where the question looks, or only in
-     * those that [rulesIn] names. Dates are those of this device, or of a clock so many minutes [ahead] of UTC.
-     */
-    @JvmOverloads
-    fun brief(
-        question: String = "",
-        tokens: Int = 2000,
-        where: Where = Where(),
-        rulesIn: List<String>? = null,
-        ahead: Int? = null,
-    ): Brief {
-        val more = arrayOf("question" to question, "tokens" to tokens, "rules" to rulesIn, "ahead" to ahead)
-        return call("brief", *more, *where.asked()).brief()
-    }
 
     // Rules
 
@@ -153,30 +93,6 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
 
     /** Every version of a memory, the oldest first. */
     fun history(id: String): List<Memory> = call("history", "id" to id).maps("memories").map { it.memory() }
-
-    /**
-     * The memories, the newest first. For the next page, pass the last one as [before]. With [ended], also those
-     * that were replaced or are no longer true.
-     */
-    @JvmOverloads
-    fun memories(space: String? = null, before: Memory? = null, ended: Boolean = false, limit: Int = 50): List<Memory> =
-        call("list", "space" to space, "before" to before?.seq, "ended" to ended, "limit" to limit)
-            .maps("memories").map { it.memory() }
-
-    fun spaces(): List<Space> = call("spaces").maps("spaces").map { Space(it.text("name"), it.number("current")) }
-
-    fun stats(): Stats = call("stats").run {
-        Stats(
-            number("current"),
-            number("ever"),
-            number("spaces"),
-            number("unread"),
-            number("segments"),
-            number("log_bytes"),
-            number("index_bytes"),
-            textOrNull("trouble"),
-        )
-    }
 
     // Bringing in what is already there
 
@@ -235,52 +151,59 @@ class Wax private constructor(val folder: File, private val store: Store) : Clos
     fun join(folder: File, code: String, name: String): Sharing =
         call("join_sharing", "folder" to folder.absolutePath, "code" to code, "name" to name).sharing()
 
-    /** How the store is shared, if it is. */
-    fun sharing(): Sharing? = call("sharing").mapOrNull("sharing")?.sharing()
-
-    /**
-     * Shares what is new now. `null` if that takes longer than [patience]. Then the next time goes on from
-     * there.
-     */
-    @JvmOverloads
-    fun sync(patience: Duration = MINUTE): Synced? {
-        val done = call("sync", "patience" to patience.ms())
-        if (!done.flag("done")) return null
-        return done.run {
-            Synced(
-                number("new"),
-                number("sent"),
-                number("erased"),
-                number("waiting"),
-                number("unreadable"),
-                texts("damaged").map { File(it) },
-                flag("clean"),
-                maps("devices").map { it.device() },
-            )
-        }
-    }
-
-    /** Takes a device off the list, such as one that is lost. It keeps its memories and the code. */
-    fun removeDevice(id: String) {
-        call("remove_device", "id" to id)
-    }
-
     /**
      * The memories stay here, in the folder and on the other devices. A server deletes what it has if there is no
      * other device. False if it is out of reach now, and hears of this later while the store is open.
      */
     fun stopSharing(): Boolean = call("stop_sharing").flag("told")
 
-    // Upkeep
+    // Teams
 
-    /** Waits until everything that was saved can be found. False if that takes longer than [patience]. */
+    /** The teams that the user is in. */
+    fun teams(): List<Team> = call("teams").maps("teams").map { team(it) }
+
+    /**
+     * Begins a team, whose members share memories through a Wax server, which gets an address as for [share]. [me]
+     * is what the others call the user.
+     *
+     * Nothing of the user's is in it until [shareWith] puts it there. Whoever is to join needs the
+     * [invitation][Team.invitation].
+     */
+    fun beginTeam(name: String, me: String, server: String): Team =
+        team(call("begin_team", "name" to name, "me" to me, "server" to server).map("team"))
+
+    /** The same, through a folder of the team's own that a service brings to the devices of all members. */
+    fun beginTeam(name: String, me: String, folder: File): Team =
+        team(call("begin_team", "name" to name, "me" to me, "folder" to folder.absolutePath).map("team"))
+
+    /** Only a team that shares through a [folder] needs one here: where that is on this device. */
     @JvmOverloads
-    fun settle(patience: Duration = MINUTE): Boolean = call("settle", "patience" to patience.ms()).flag("settled")
+    fun joinTeam(invitation: String, me: String, folder: File? = null): Team =
+        team(call("join_team", "invitation" to invitation, "me" to me, "folder" to folder?.absolutePath).map("team"))
+
+    /**
+     * Erases what the team has on this device. The others keep it. False if its server is out of reach now, and
+     * still has this device on its list.
+     */
+    fun leaveTeam(team: Team): Boolean = call("leave_team", "team" to team.number).flag("told")
+
+    /**
+     * Gives a team a copy of some of the user's own memories. They have the name of their space there too, or another
+     * one if you give it. Once the user forgets one of them, it goes away for the whole team.
+     */
+    @JvmOverloads
+    fun shareWith(team: Team, ids: List<String>, space: String? = null): Saved =
+        call("share_with", "team" to team.number, "ids" to ids, "space" to space).saved()
+
+    /** The copies that teams have of one of the user's own memories. */
+    fun sharedWith(id: String): List<Memory> = call("shared_with", "id" to id).maps("memories").map { it.memory() }
+
+    private fun team(it: Map<String, Any?>) = Team(this, it.number("number"), it.text("name"), it.text("me"))
+
+    // Upkeep
 
     /** Looks for damage in the index, and says in how many files there is some. They are made again. */
     fun check(): Int = call("check").number("damaged").toInt()
 }
-
-private val MINUTE = Duration.ofMinutes(1)
 
 private fun home(inside: String) = File(System.getProperty("user.home") ?: "", inside)

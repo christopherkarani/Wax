@@ -20,6 +20,14 @@ conversations, and shares with other devices only through a [Wax server](../crat
 const { code } = await wax.share("https://wax.example.com", "Phone");
 ```
 
+The same goes for teams, in which several people share some of their memories:
+
+```js
+const garden = await wax.beginTeam("Garden shop", "Ana", "https://wax.example.com");
+await wax.shareWith(garden, id);
+console.log(await garden.invitation()); // for wax.joinTeam(invitation, "Ben")
+```
+
 ## Good to know
 
 - The page loads 1.8 MB of program (packed) and 34 MB of model, once. `Wax.open` takes a `progress`

@@ -4,7 +4,7 @@ import Wax
 
 struct RecallView: View {
     @Environment(Model.self) private var model
-    @State private var space: String?
+    @State private var place = Place.everywhere
     @State private var who: Speaker?
     @State private var answer: Answer?
     @FocusState private var isFocused: Bool
@@ -12,13 +12,13 @@ struct RecallView: View {
     /// Everything that a new search depends on.
     private struct Search: Equatable {
         let question: String
-        let space: String?
+        let place: Place
         let who: Speaker?
         let isOpen: Bool
     }
     private var search: Search {
         Search(
-            question: model.toRecall.trimmingCharacters(in: .whitespacesAndNewlines), space: space, who: who,
+            question: model.toRecall.trimmingCharacters(in: .whitespacesAndNewlines), place: place, who: who,
             isOpen: model.wax != nil)
     }
 
@@ -35,10 +35,10 @@ struct RecallView: View {
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                 }
                 Group {
-                    SpacePicker(space: $space)
+                    PlaceMenu(place: $place)
                     Picker("Said by", selection: $who) {
                         Text("Anyone").tag(Speaker?.none)
-                        ForEach(Speaker.allCases, id: \.self) { Text($0.name).tag(Speaker?.some($0)) }
+                        ForEach(Speaker.allCases.filter { $0 != .member || !model.teams.isEmpty }, id: \.self) { Text($0.name).tag(Speaker?.some($0)) }
                     }
                     .labelsHidden().fixedSize()
                     .help("Who said it")
@@ -48,7 +48,7 @@ struct RecallView: View {
             .font(.title2)
             .padding(16)
             Divider()
-            if model.stats?.ever == 0 {
+            if model.stats?.ever == 0 && model.teams.isEmpty {
                 EmptyStoreView()
             } else if search.question.isEmpty {
                 suggestions
@@ -71,7 +71,12 @@ struct RecallView: View {
             return
         }
         var question = Question(search.question, limit: 30, explain: true)
-        question.spaces = search.space.map { [$0] } ?? []
+        var team: Team?
+        switch search.place {
+        case .everywhere: break
+        case .space(let space): question.spaces = [space]
+        case .team(let one): team = one
+        }
         question.who = search.who.map { [$0] } ?? []
         // While much is being imported, show what can be found so far.
         question.patience = .milliseconds(200)
@@ -80,7 +85,7 @@ struct RecallView: View {
             try await Task.sleep(for: .milliseconds(30))
             while true {
                 let changes = model.changes
-                let found = try await wax.recall(question)
+                let found = if let team { try await team.recall(question) } else { try await wax.recall(question) }
                 try Task.checkCancellation()
                 answer = found
                 repeat { try await Task.sleep(for: .seconds(1)) } while model.changes == changes

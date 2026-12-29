@@ -96,6 +96,30 @@ devices that have yet to do so. Two things it cannot do: a service may keep old 
 while (a Wax server does not), which are encrypted too, and a device that is lost keeps its memories and the code. In that case,
 stop sharing on the others, delete the folder and start again with a new code.
 
+People who work together can share some of what they remember in a team. It is a store of its own, which goes
+through a folder that all of them can open, or through a Wax server, and is encrypted in the same way:
+
+```sh
+target/release/wax team new "Garden shop" ~/Dropbox/Garden   # prints an invitation for the others
+target/release/wax team join ~/Dropbox/Garden                # each of them; it asks for the invitation
+target/release/wax team share "Garden shop" m12              # gives the team one of your memories
+target/release/wax team tell "Garden shop" "The van is at the garage until Friday."
+```
+
+Nothing of yours is in a team until you put it there. What the team knows is found along with your own memories, by
+you and by your agents, with the name of whoever saved it, and `--mine` leaves it out. An agent can tell the team
+something if you ask it to, and that is marked as said by an agent. It can neither share your memories, nor invite
+anybody, nor correct or forget what the team has.
+
+What others in a team want is never a rule for your agents. `wax rules suggestions` lists it, and you decide. If you
+forget a memory that you shared, the whole team loses it. Three things to know before you invite somebody:
+
+- Everybody in a team can read, correct and forget all that is in it.
+- All members use the same code, so names are only what people call themselves. A member who wants to deceive the
+  others can save something under another name.
+- `wax team renew` keeps somebody out of what comes next, by going on with a new code. What that person has already
+  cannot be taken back.
+
 For other agents, `wax mcp` is a server for the Model Context Protocol, over standard input and
 output.
 

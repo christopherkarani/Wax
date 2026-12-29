@@ -12,6 +12,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -146,6 +147,42 @@ class WaxTest {
             assertEquals(listOf("The boat is red."), other.memories().map { it.text })
             assertEquals(listOf("Tablet", "Phone"), other.sharing()!!.devices.map { it.name })
             other.stopSharing()
+        }
+    }
+
+    @Test
+    fun remembersTogetherInATeam() {
+        val place = File(top, "garden")
+        val question = "where is the key of the shed?"
+        val shed = wax.remember("The shed key is under the blue pot.", space = "beds")
+        wax.remember("Ana is moving house.")
+        val garden = wax.beginTeam("Garden", "Ana", place)
+        assertEquals(emptyList<Memory>(), garden.memories())
+        val copies = wax.shareWith(garden, listOf(shed)).ids
+        assertEquals(copies, wax.sharedWith(shed).map { it.id })
+        assertNotNull(garden.sync())
+        Wax.open(File(top, "ben.wax")).use { ben ->
+            assertEquals("invalid", kind { ben.joinTeam("hello", "Ben", place) })
+            val theirs = ben.joinTeam(garden.invitation(), "Ben", place)
+            theirs.remember("The hose leaks at the tap.")
+            assertNotNull(theirs.sync())
+            assertNotNull(garden.sync())
+            assertTrue(ben.settle() && theirs.settle())
+            assertEquals(listOf("Garden" to "Ben"), ben.teams().map { it.name to it.me })
+            val found = ben.recall(question, limit = 1).hits.single().memory
+            assertEquals(listOf(Who.MEMBER, "Ana", "Garden", "beds"), listOf(found.who, found.by, found.team, found.space))
+            assertEquals(emptyList<Hit>(), ben.recall(question, where = Where(onlyOwn = true)).hits)
+            assertTrue("Teammate Ana: The shed key" in ben.brief(question).text)
+            assertEquals(listOf("Ben", "Ana"), garden.memories().map { it.by })
+            assertEquals(listOf("Ana", "Ben"), garden.sharing()!!.devices.map { it.name })
+
+            wax.forget(shed)
+            assertNotNull(garden.sync())
+            assertEquals(1L, theirs.sync()!!.erased)
+            assertNotEquals(garden.renew(File(top, "again")), theirs.invitation())
+            assertTrue(ben.leaveTeam(theirs))
+            assertEquals(emptyList<Team>(), ben.teams())
+            assertEquals("invalid", kind { theirs.memories() })
         }
     }
 

@@ -1,6 +1,10 @@
 //! Packing what fits a question into a limited number of tokens, for a language model to read.
 
-use crate::{Ask, NOWHERE, Rule, Took, Wax, Who, recall::Laps};
+use crate::{
+    Ask, NOWHERE, Rule, Took, Wax, Who,
+    everywhere::{At, Everywhere, On},
+    recall::Laps,
+};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
@@ -8,7 +12,7 @@ use std::{
 };
 use wax_core::{
     brief::{BEGINNING, Item, choose, tokens},
-    index::{Asked, Filter, Found, Limits, in_company},
+    index::{Asked, Found, Limits},
     segment::Passage,
 };
 use wax_store::{Entry, Moment, Result};
@@ -130,6 +134,9 @@ impl Wax {
     /// What the user asked for from now on, where a question looks: what fits it best, or else what
     /// the user made a rule and then the newest, in no more than `room` tokens.
     pub(crate) fn rules_for(&self, ask: &Ask, room: usize, scores: &HashMap<u64, f32>) -> Result<Rules> {
+        if self.shared.team.is_some() {
+            return Ok(Rules::default());
+        }
         let mut look = ask.shelves.clone();
         if let Some(own) = &ask.rules {
             let all = look.spaces.is_empty();
@@ -240,15 +247,13 @@ impl Wax {
         let s = &self.shared;
         let mut laps = Laps::start();
         let mut took = Took::default();
-        let complete = s.catch_up(1 << 16, ask.patience)?;
+        let complete = s.catch_up_everywhere(1 << 16, ask)?;
         took.waiting = laps.lap();
         let (_, question) = s.reader.question(&ask.question);
         took.reading = laps.lap();
 
-        let view = s.store()?.view()?;
-        let parts = view.parts();
-        let shelves = s.store()?.shelves(&ask.shelves)?;
-        let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
+        let every = s.everywhere(ask)?;
+        let parts = every.parts();
         let of = |f: &Found| parts[f.part as usize].segment.passage(f.passage as usize);
         let (mut found, mut same) = (Vec::new(), Vec::new());
         if let Some(asked) = Asked::new(&parts, &question) {
@@ -257,8 +262,8 @@ impl Wax {
             let mut most = enough;
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = in_company(&parts, &asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
-                same = self.same(&results.found, &of)?;
+                let results = every.search(&parts, &asked, ask, limits)?;
+                same = same_as(&every, &results.found, &of)?;
                 found = results.found;
                 // Copies of one text may have taken the places of others. What is only next to them
                 // does not make up for that.
@@ -284,11 +289,15 @@ impl Wax {
         }
         let rules = self.rules_for(ask, share, &scores)?;
         let before = found.len();
-        found.retain(|f| !rules.tell(f.entry));
+        // Also not what a team has as well, in the same words.
+        let told: HashSet<usize> =
+            found.iter().zip(&same).filter(|(f, _)| rules.tell(f.entry)).map(|(_, &same)| same).collect();
+        let mut all = same.iter();
+        found.retain(|_| !all.next().is_some_and(|same| told.contains(same)));
         if found.len() < before {
-            same = self.same(&found, &of)?;
+            same = same_as(&every, &found, &of)?;
         }
-        let items = self.items(&found, &of, same)?;
+        let items = self.items(&every, &found, &of, same)?;
         let mut entries: HashMap<u64, Entry> = HashMap::new();
         let mut brief = Brief::default();
         // The choice goes by an estimate, so see what comes of it and try again with a better aim.
@@ -303,7 +312,7 @@ impl Wax {
                 .filter(|e| !entries.contains_key(e))
                 .collect();
             let missing: Vec<u64> = missing.into_iter().collect();
-            entries.extend(s.store()?.entries(&missing)?.into_iter().map(|e| (e.seq, e)));
+            entries.extend(every.entries(&missing)?.into_iter().map(|e| (e.seq, e)));
             let mut sources: Vec<Told> = Vec::new();
             let mut at: HashMap<u64, usize> = HashMap::new();
             for &i in &chosen.items {
@@ -323,7 +332,8 @@ impl Wax {
                 let Some(entry) = entries.get(&f.entry).filter(|e| e.current) else { continue };
                 // Someone who asks says at once what it is about. In an answer or a document, what
                 // fits may be far from the beginning.
-                let start = if entry.who == Who::User { 0 } else { of(f).start as usize };
+                let start =
+                    if matches!(entry.who, Who::User | Who::Member) { 0 } else { of(f).start as usize };
                 let text = entry.text.as_deref().and_then(|t| t.get(start..)).unwrap_or("");
                 let (end, _) = self.beginning(text, BEGINNING);
                 sources.push(Told { entry, score: f.score, parts: vec![start..start + end] });
@@ -344,62 +354,33 @@ impl Wax {
             };
         }
         took.fetching = laps.lap();
-        (brief.complete, brief.passages, brief.took) = (complete, view.passages(), took);
+        (brief.complete, brief.passages, brief.took) = (complete, every.passages(), took);
         Ok(brief)
-    }
-
-    /// For each passage, the first one with the same text.
-    fn same<'a>(&self, found: &[Found], of: &impl Fn(&Found) -> Passage<'a>) -> Result<Vec<usize>> {
-        let mut same: Vec<usize> = (0..found.len()).collect();
-        let mut alike: HashMap<&[u16], Vec<usize>> = HashMap::new();
-        found.iter().enumerate().for_each(|(i, f)| alike.entry(of(f).pieces).or_default().push(i));
-        // The model does not see every difference, such as between two emoji.
-        let mut groups: Vec<Vec<usize>> = alike.into_values().filter(|g| g.len() > 1).collect();
-        // Each text only once and one at a time, because it can be long and full of the same.
-        let mut all: Vec<usize> = groups.iter().flatten().copied().collect();
-        all.sort_unstable_by_key(|&i| found[i].entry);
-        let mut texts: HashMap<usize, String> = HashMap::new();
-        let mut next = all.chunk_by(|&a, &b| found[a].entry == found[b].entry);
-        let entries: Vec<u64> = next.clone().map(|same| found[same[0]].entry).collect();
-        self.shared.store()?.each_text(entries, |text| {
-            for &i in next.next().unwrap_or(&[]) {
-                let p = of(&found[i]);
-                let part = text.and_then(|t| t.get(p.start as usize..p.end as usize));
-                texts.insert(i, part.unwrap_or("").to_owned());
-            }
-        })?;
-        for group in &mut groups {
-            group.sort_unstable();
-            let mut first: HashMap<&str, usize> = HashMap::new();
-            for &i in group.iter() {
-                same[i] = *first.entry(&texts[&i]).or_insert(i);
-            }
-        }
-        Ok(same)
     }
 
     /// What is known about each passage without its text.
     fn items<'a>(
         &self,
+        every: &Everywhere,
         found: &[Found],
         of: &impl Fn(&Found) -> Passage<'a>,
         same: Vec<usize>,
     ) -> Result<Vec<Item>> {
         // Shelves differ in who said it, but what was said in one conversation belongs together.
-        let shelves: BTreeSet<u32> = found.iter().map(|f| of(f).shelf).collect();
-        let threads = self.shared.store()?.threads(shelves.iter().copied())?;
-        let shelves: HashMap<u32, &(String, String, Who)> = shelves.into_iter().zip(&threads).collect();
-        let mut numbers: HashMap<(&str, &str), u64> = HashMap::new();
-        for (space, thread, _) in &threads {
+        let at = |f: &Found| (every.store_of(f.part), of(f).shelf);
+        let shelves: Vec<At> = found.iter().map(at).collect::<BTreeSet<_>>().into_iter().collect();
+        let on = every.on(&shelves)?;
+        let shelves: HashMap<At, &On> = shelves.into_iter().zip(&on).collect();
+        let mut numbers: HashMap<(Place, &str), u64> = HashMap::new();
+        for o in &on {
             let next = numbers.len() as u64;
-            numbers.entry((space, thread)).or_insert(next);
+            numbers.entry((o.place(), &o.thread)).or_insert(next);
         }
-        let several = threads.iter().any(|t| t.0 != threads[0].0);
-        let mut names: HashMap<&str, usize> = HashMap::new();
-        if several {
-            for (space, ..) in &threads {
-                names.entry(space).or_insert_with(|| {
-                    let name = name(space);
+        let mut names: HashMap<Place, usize> = HashMap::new();
+        if are_named(on.iter().map(On::place)) {
+            for o in &on {
+                names.entry(o.place()).or_insert_with(|| {
+                    let name = o.place().name();
                     tokens(self.shared.reader.pieces(&name).len() + 2, name.len())
                 });
             }
@@ -408,28 +389,107 @@ impl Wax {
         let day = |p: &Passage| p.at.div_euclid(86_400_000);
         let mut on_day: HashMap<i64, Option<u64>> = HashMap::new();
         for f in found {
-            let p = of(f);
-            let (space, thread, _) = shelves[&p.shelf];
-            let n = numbers[&(&**space, &**thread)];
-            on_day.entry(day(&p)).and_modify(|d| *d = d.filter(|d| *d == n)).or_insert(Some(n));
+            let o = shelves[&at(f)];
+            let n = numbers[&(o.place(), &*o.thread)];
+            on_day.entry(day(&of(f))).and_modify(|d| *d = d.filter(|d| *d == n)).or_insert(Some(n));
         }
         let one = |(f, same): (&Found, usize)| {
             let p = of(f);
-            let (space, thread, who) = shelves[&p.shelf];
-            let number = numbers[&(&**space, &**thread)];
-            let time = !thread.is_empty() && on_day[&day(&p)].is_none();
+            let o = shelves[&at(f)];
+            let number = numbers[&(o.place(), &*o.thread)];
+            let time = !o.thread.is_empty() && on_day[&day(&p)].is_none();
             Item {
                 score: f.score,
                 tokens: LABEL + tokens(p.pieces.len(), (p.end - p.start) as usize),
                 same,
                 entry: f.entry,
-                user: *who == Who::User,
+                user: o.who == Who::User,
                 heading: number << 32 ^ day(&p) as u64,
-                heading_tokens: DATE + if time { TIME } else { 0 } + names.get(&**space).unwrap_or(&0),
+                heading_tokens: DATE + if time { TIME } else { 0 } + names.get(&o.place()).unwrap_or(&0),
             }
         };
         Ok(found.iter().zip(same).map(one).collect())
     }
+}
+
+/// Where something was said: the team whose memory it is, if it is one, and the space.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Place<'a>(Option<&'a str>, &'a str);
+impl On {
+    fn place(&self) -> Place<'_> {
+        Place(self.team.as_deref(), &self.space)
+    }
+}
+impl Place<'_> {
+    fn of(e: &Entry) -> Place<'_> {
+        Place(e.team.as_deref(), &e.space)
+    }
+    /// The way that a heading shows it.
+    fn name(&self) -> String {
+        match (self.0, self.1) {
+            (None, space) => name(space),
+            (Some(team), "") => format!("the team {}", name(team)),
+            (Some(team), space) => format!("{} of the team {}", name(space), name(team)),
+        }
+    }
+}
+/// Whether the headings have to say where something was said: if it was not all said in one place that everybody
+/// can take for granted.
+fn are_named<'a>(mut places: impl Iterator<Item = Place<'a>>) -> bool {
+    let first = places.next();
+    first.is_some_and(|p| p.0.is_some()) || places.any(|p| Some(p) != first)
+}
+
+/// Who said something, the way that a language model is told.
+fn speaker(e: &Entry) -> String {
+    let who = match e.who {
+        Who::User => "User",
+        Who::Member => "Teammate",
+        Who::Agent => "Agent",
+        Who::Tool => "Tool",
+        Who::Document => "Document",
+    };
+    if e.team.is_none() {
+        return who.into();
+    }
+    // They chose the name themselves, so it must not look like anything else.
+    let by = name(&e.by.as_deref().unwrap_or("").replace(':', " "));
+    let by = if by.is_empty() { "without a name" } else { &by };
+    if e.who == Who::Member { format!("{who} {by}") } else { format!("{who} of teammate {by}") }
+}
+
+/// For each passage, the first one with the same text.
+fn same_as<'a>(
+    every: &Everywhere,
+    found: &[Found],
+    of: &impl Fn(&Found) -> Passage<'a>,
+) -> Result<Vec<usize>> {
+    let mut same: Vec<usize> = (0..found.len()).collect();
+    let mut alike: HashMap<&[u16], Vec<usize>> = HashMap::new();
+    found.iter().enumerate().for_each(|(i, f)| alike.entry(of(f).pieces).or_default().push(i));
+    // The model does not see every difference, such as between two emoji.
+    let mut groups: Vec<Vec<usize>> = alike.into_values().filter(|g| g.len() > 1).collect();
+    // Each text only once and one at a time, because it can be long and full of the same.
+    let mut all: Vec<usize> = groups.iter().flatten().copied().collect();
+    all.sort_unstable_by_key(|&i| found[i].entry);
+    let mut texts: HashMap<usize, String> = HashMap::new();
+    let mut next = all.chunk_by(|&a, &b| found[a].entry == found[b].entry);
+    let entries: Vec<u64> = next.clone().map(|same| found[same[0]].entry).collect();
+    every.each_text(&entries, |text| {
+        for &i in next.next().unwrap_or(&[]) {
+            let p = of(&found[i]);
+            let part = text.and_then(|t| t.get(p.start as usize..p.end as usize));
+            texts.insert(i, part.unwrap_or("").to_owned());
+        }
+    })?;
+    for group in &mut groups {
+        group.sort_unstable();
+        let mut first: HashMap<&str, usize> = HashMap::new();
+        for &i in group.iter() {
+            same[i] = *first.entry(&texts[&i]).or_insert(i);
+        }
+    }
+    Ok(same)
 }
 
 /// A source that is being written down.
@@ -478,9 +538,7 @@ fn write<'a>(
 ) -> (String, Vec<Told<'a>>) {
     let mut out = String::new();
     let sources = told.split_off(rules.all.len());
-    let mut spaces = sources.iter().map(|(t, _)| &t.entry.space);
-    let first = spaces.next();
-    let several = spaces.any(|s| Some(s) != first);
+    let several = are_named(sources.iter().map(|(t, _)| Place::of(t.entry)));
     if !told.is_empty() {
         out.push_str(RULES_HEAD);
     }
@@ -488,7 +546,7 @@ fn write<'a>(
         let _ = write!(out, "[m{}] ", r.number(i, lasting));
         date(&mut out, moment);
         if rules.named && !r.entry.space.is_empty() {
-            place(&mut out, &r.entry.space);
+            place(&mut out, Place::of(r.entry));
         }
         out.push_str(": ");
         r.write(&mut out);
@@ -506,7 +564,7 @@ fn write<'a>(
     // A conversation stays in one piece, even if others were going on at the same time.
     let when = |s: &Told| (s.entry.at, s.entry.seq);
     let key = |(s, m): &(Told<'a>, Option<Moment>)| {
-        (&*s.entry.space, &*s.entry.thread, m.map(|m| (m.year, m.month, m.day)))
+        (Place::of(s.entry), &*s.entry.thread, m.map(|m| (m.year, m.month, m.day)))
     };
     let mut first = HashMap::new();
     for x in &all {
@@ -527,29 +585,23 @@ fn write<'a>(
                 out.push('\n');
             }
             let time = on_day[&k.2] > 1 && !s.entry.thread.is_empty();
-            heading(&mut out, *moment, time, several.then_some(&s.entry.space));
+            heading(&mut out, *moment, time, several.then(|| Place::of(s.entry)));
             last = Some(k);
         }
-        let who = match s.entry.who {
-            Who::User => "User",
-            Who::Agent => "Agent",
-            Who::Tool => "Tool",
-            Who::Document => "Document",
-        };
-        let _ = write!(out, "[m{}] {who}: ", s.number(told.len() + i, lasting));
+        let _ = write!(out, "[m{}] {}: ", s.number(told.len() + i, lasting), speaker(s.entry));
         s.write(&mut out);
     }
     told.extend(all.into_iter().map(|x| x.0));
     (out, told)
 }
 
-fn heading(out: &mut String, moment: Option<Moment>, time: bool, space: Option<&String>) {
+fn heading(out: &mut String, moment: Option<Moment>, time: bool, at: Option<Place>) {
     date(out, moment);
     if let (Some(m), true) = (moment, time) {
         let _ = write!(out, ", {:02}:{:02}", m.hour, m.minute);
     }
-    if let Some(space) = space {
-        place(out, space);
+    if let Some(at) = at {
+        place(out, at);
     }
     out.push('\n');
 }
@@ -568,11 +620,11 @@ fn date(out: &mut String, moment: Option<Moment>) {
 }
 
 /// Where something was said, unless it was in no space in particular.
-fn place(out: &mut String, space: &str) {
-    if space == NOWHERE {
+fn place(out: &mut String, at: Place) {
+    if at == Place(None, NOWHERE) {
         out.push_str(", outside of any project");
-    } else if !name(space).is_empty() {
-        let _ = write!(out, ", in {}", name(space));
+    } else if !at.name().is_empty() {
+        let _ = write!(out, ", in {}", at.name());
     }
 }
 
@@ -693,6 +745,8 @@ mod tests {
             replaces: None,
             current: true,
             until: None,
+            team: None,
+            by: None,
         }
     }
     fn told<'a>(entry: &'a Entry, parts: &[Range<usize>]) -> Told<'a> {

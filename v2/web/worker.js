@@ -20,12 +20,15 @@ const PATIENCE = 20_000;
 const LONG = 600_000;
 
 /** What may need a server. Only one of these is done at a time. */
-const SHARES = new Set(["share", "join_sharing", "sync", "stop_sharing"]);
+const SHARES = new Set(
+  ["share", "join_sharing", "sync", "stop_sharing", "begin_team", "join_team", "leave_team", "renew_team"],
+);
 
 /** What can be asked again if nobody knows whether it was done, because it changes nothing. */
-const HARMLESS = new Set(
-  ["recall", "brief", "rules", "suggestions", "get", "history", "list", "spaces", "stats", "settle", "check", "sharing", "sync"],
-);
+const HARMLESS = new Set([
+  ...["recall", "brief", "rules", "suggestions", "get", "history", "list", "spaces", "stats", "settle", "check"],
+  ...["sharing", "sync", "teams", "invitation", "shared_with"],
+]);
 
 const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
 

@@ -140,6 +140,47 @@ private func temporary() -> URL {
     #expect(try await phone.sharing() == nil)
 }
 
+@Test func aTeamRemembersTogether() async throws {
+    let top = temporary()
+    defer { try? FileManager.default.removeItem(at: top) }
+    let ana = try await WaxStore.open(at: top.appending(path: "ana"))
+    let ben = try await WaxStore.open(at: top.appending(path: "ben"))
+    let place = top.appending(path: "garden")
+    let shed = try await ana.remember("The shed key is under the blue pot.", in: "beds")
+    try await ana.remember("Ana is moving house.")
+    let garden = try await ana.beginTeam("Garden", as: "Ana", through: place)
+    #expect(try await garden.memories().isEmpty)
+    let copies = try await ana.share([shed], with: garden)
+    #expect(try await ana.copies(of: shed).map(\.id) == copies)
+    try await garden.sync()
+
+    await #expect(throws: WaxError.self) { try await ben.joinTeam("hello", as: "Ben", folder: place) }
+    let theirs = try await ben.joinTeam(garden.invitation(), as: "Ben", folder: place)
+    try await theirs.remember("The hose leaks at the tap.")
+    try await theirs.sync()
+    try await garden.sync()
+    try await ben.settle()
+    try await theirs.settle()
+    #expect(try await ben.teams() == [theirs])
+    var question = Question("where is the key of the shed?", limit: 1)
+    let found = try #require(try await ben.recall(question).hits.first?.memory)
+    #expect((found.who, found.by, found.team, found.space) == (.member, "Ana", "Garden", "beds"))
+    #expect(try await ben.brief(question).text.contains("Teammate Ana: The shed key"))
+    question.onlyOwn = true
+    #expect(try await ben.recall(question).hits.isEmpty)
+    #expect(try await garden.memories().map(\.by) == ["Ben", "Ana"])
+    #expect(try await garden.sharing()?.devices.map(\.name) == ["Ana", "Ben"])
+
+    try await ana.forget(shed)
+    try await garden.sync()
+    #expect(try await theirs.sync()?.erased == 1)
+    let new = try await garden.renew(through: top.appending(path: "again"))
+    #expect(try await theirs.invitation() != new)
+    #expect(try await ben.leave(theirs))
+    #expect(try await ben.teams().isEmpty)
+    await #expect(throws: WaxError.self) { try await theirs.memories() }
+}
+
 @Test func manyTasksAtOnce() async throws {
     let folder = temporary()
     defer { try? FileManager.default.removeItem(at: folder) }

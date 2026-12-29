@@ -7,7 +7,7 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use wax::{Device, Sharing, Synced, Wax};
+use wax::{Device, Sharing, Synced, Through, Wax};
 
 pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
     // Where the memories go, and who can read them, is for the user to say.
@@ -18,9 +18,9 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
         Some(Share::Start { place, name }) => {
             check_not_shared(wax)?;
             let name = name.unwrap_or_else(this_computer);
-            let (s, has_key) = match Place::new(place)? {
-                Place::Folder(folder) => (wax.share(&folder, &name)?, false),
-                Place::Server(address) => (wax.share_on(&address, &name)?, address.contains('@')),
+            let (s, has_key) = match place_of(place)? {
+                Through::Folder(folder) => (wax.share(&folder, &name)?, false),
+                Through::Server(address) => (wax.share_on(&address, &name)?, address.contains('@')),
             };
             writeln!(out, "Your memories are now shared through {}", through(&s))?;
             writeln!(out, "\n  {}\n", s.code)?;
@@ -47,7 +47,7 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
         }
         Some(Share::Join { place, name }) => {
             check_not_shared(wax)?;
-            let place = Place::new(place)?;
+            let place = place_of(place)?;
             if io::stdin().is_terminal() {
                 tell("The code that the other device gave you: ");
             }
@@ -55,8 +55,8 @@ pub fn run(wax: &Wax, what: Option<Share>, out: &mut impl Write) -> Outcome {
             io::stdin().lock().read_line(&mut code)?;
             let name = name.unwrap_or_else(this_computer);
             match place {
-                Place::Folder(folder) => wax.join(&folder, &code, &name)?,
-                Place::Server(address) => wax.join_on(&address, &code, &name)?,
+                Through::Folder(folder) => wax.join(&folder, &code, &name)?,
+                Through::Server(address) => wax.join_on(&address, &code, &name)?,
             };
             now(wax, out)?;
             read_all(wax)
@@ -135,7 +135,7 @@ fn check_not_shared(wax: &Wax) -> Outcome {
     }
 }
 
-fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
+pub fn now(wax: &Wax, out: &mut impl Write) -> Outcome {
     // It may be a lot the first time, and stops only when it is done.
     let done = loop {
         if let Some(done) = wax.sync(Duration::from_secs(3600), false)? {
@@ -192,7 +192,7 @@ fn called(d: &Device, all: &[Device]) -> String {
     line(&d.name, 40) + if same { " (another copy)" } else { "" }
 }
 
-fn list(wax: &Wax, devices: &[Device], out: &mut impl Write) -> Outcome {
+pub fn list(wax: &Wax, devices: &[Device], out: &mut impl Write) -> Outcome {
     let moments = wax.moments(&devices.iter().map(|d| d.at).collect::<Vec<_>>())?;
     for (d, at) in devices.iter().zip(moments) {
         let name = called(d, devices);
@@ -214,7 +214,7 @@ fn list(wax: &Wax, devices: &[Device], out: &mut impl Write) -> Outcome {
 }
 
 /// The address of the server, or the folder.
-fn through(s: &Sharing) -> String {
+pub fn through(s: &Sharing) -> String {
     s.address().unwrap_or_else(|| s.folder.display().to_string())
 }
 
@@ -224,44 +224,50 @@ fn there(wax: &Wax) -> Result<&'static str, wax::Error> {
 }
 
 /// For a shell.
-fn quoted(place: &str) -> String {
+pub fn quoted(place: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/._-~\\:".contains(c);
     if place.chars().all(plain) { place.into() } else { format!("\"{place}\"") }
 }
 
-enum Place {
-    Folder(PathBuf),
-    Server(String),
-}
-impl Place {
-    fn new(given: Option<PathBuf>) -> Result<Self, String> {
-        if let Some(p) = given {
-            let is_address = |p: &&str| {
-                let p = p.to_ascii_lowercase();
-                p.starts_with("https://") || p.starts_with("http://")
-            };
-            return Ok(match p.to_str().filter(is_address) {
-                Some(address) => Self::Server(address.into()),
-                None => Self::Folder(p),
-            });
-        }
-        let drive = std::env::home_dir().map(|h| h.join("Library/Mobile Documents/com~apple~CloudDocs"));
-        match drive.filter(|d| cfg!(target_vendor = "apple") && d.is_dir()) {
-            Some(d) => Ok(Self::Folder(d.join("Wax"))),
-            None => {
-                Err("say which folder, such as one in your Dropbox, or the address of a Wax server".into())
-            }
-        }
+/// A folder, or the address of a server.
+pub fn given(place: PathBuf) -> Through {
+    let is_address = |p: &&str| {
+        let p = p.to_ascii_lowercase();
+        p.starts_with("https://") || p.starts_with("http://")
+    };
+    match place.to_str().filter(is_address) {
+        Some(address) => Through::Server(address.into()),
+        None => Through::Folder(place),
     }
+}
+
+/// The place that the user said, or the one that most have.
+fn place_of(said: Option<PathBuf>) -> Result<Through, String> {
+    if let Some(p) = said {
+        return Ok(given(p));
+    }
+    let drive = std::env::home_dir().map(|h| h.join("Library/Mobile Documents/com~apple~CloudDocs"));
+    match drive.filter(|d| cfg!(target_vendor = "apple") && d.is_dir()) {
+        Some(d) => Ok(Through::Folder(d.join("Wax"))),
+        None => Err("say which folder, such as one in your Dropbox, or the address of a Wax server".into()),
+    }
+}
+
+/// What another program says, if it says anything.
+fn ask(program: &str, with: &[&str]) -> Option<String> {
+    let done = Command::new(program).args(with).stderr(Stdio::null()).output().ok()?;
+    let name = String::from_utf8(done.stdout).ok()?.trim().to_owned();
+    (done.status.success() && !name.is_empty()).then_some(name)
+}
+
+/// What the user is called.
+pub fn this_user() -> Option<String> {
+    let whole = if cfg!(target_vendor = "apple") { ask("/usr/bin/id", &["-F"]) } else { None };
+    whole.or_else(|| std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok())
 }
 
 /// What the user calls this computer.
 fn this_computer() -> String {
-    let ask = |program: &str, with: &[&str]| {
-        let done = Command::new(program).args(with).stderr(Stdio::null()).output().ok()?;
-        let name = String::from_utf8(done.stdout).ok()?.trim().to_owned();
-        (done.status.success() && !name.is_empty()).then_some(name)
-    };
     let name = if cfg!(target_vendor = "apple") {
         ask("/usr/sbin/scutil", &["--get", "ComputerName"])
     } else {

@@ -4,11 +4,14 @@
 //! A request is an object whose `do` says what to do: see [`Request`]. The reply is
 //! `{"ok": {...}}` or `{"error": {"kind", "message"}}`. More may be added to the objects in a reply
 //! later, so pass over what you do not know. Times are milliseconds since 1970, places in a text are
-//! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`.
+//! counted in bytes, and `who` is `user`, `agent`, `tool` or `document`, or `member` for somebody else in a team.
+//!
+//! What can be done with the store of a [team](Wax::team) is done there if the request has its number as `team`:
+//! `{"do": "list", "team": 1}`.
 
 use crate::{
-    Ask, Device, Entry, Error, Hit, Id, Imported, New, Page, Room, Rule, Sharing, Shelves, Source, Took, Wax,
-    Who, wax_1_stores,
+    Ask, Device, Entry, Error, Hit, Id, Imported, New, Page, Room, Rule, Sharing, Shelves, Source, Team,
+    Through, Took, Wax, Who, wax_1_stores,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
@@ -22,6 +25,7 @@ enum Speaker {
     Agent,
     Tool,
     Document,
+    Member,
 }
 impl From<Speaker> for Who {
     fn from(s: Speaker) -> Self {
@@ -30,6 +34,7 @@ impl From<Speaker> for Who {
             Speaker::Agent => Who::Agent,
             Speaker::Tool => Who::Tool,
             Speaker::Document => Who::Document,
+            Speaker::Member => Who::Member,
         }
     }
 }
@@ -40,6 +45,7 @@ impl From<Who> for Speaker {
             Who::Agent => Speaker::Agent,
             Who::Tool => Speaker::Tool,
             Who::Document => Speaker::Document,
+            Who::Member => Speaker::Member,
         }
     }
 }
@@ -98,6 +104,9 @@ enum Request {
         patience: Option<u64>,
         #[serde(default)]
         explain: bool,
+        /// Look only in this store, and not in those of the teams.
+        #[serde(default)]
+        only_own: bool,
     },
     /// Packs what fits a question into about so many `tokens` for a language model. Replies with
     /// the `text` and its `sources`. Without a question, it says how the latest conversations ended.
@@ -122,6 +131,9 @@ enum Request {
         lasting: bool,
         /// In milliseconds.
         patience: Option<u64>,
+        /// Look only in this store, and not in those of the teams.
+        #[serde(default)]
+        only_own: bool,
     },
     /// Replies with the `rules` that the user gave, the newest first: the `entry` and which `parts`
     /// of its text are one, and whether the user has `marked` it.
@@ -206,6 +218,46 @@ enum Request {
         id: String,
     },
     StopSharing {},
+    /// Replies with the `teams` that the user is in: the `number` and the `name` of each, and what the user is called
+    /// in it, `me`.
+    Teams {},
+    /// Begins a team whose members reach each other through a `folder` of its own or a Wax `server`, like the devices of
+    /// one user. Replies with the `team` and the `invitation` that others need to join.
+    BeginTeam {
+        name: String,
+        me: String,
+        folder: Option<std::path::PathBuf>,
+        server: Option<String>,
+    },
+    /// Replies with the `team`. Only a team that shares through a folder needs one here.
+    JoinTeam {
+        invitation: String,
+        me: String,
+        folder: Option<std::path::PathBuf>,
+    },
+    /// Erases what the team has on this device. Replies whether a server was `told`.
+    LeaveTeam {
+        team: u64,
+    },
+    /// Replies with the `invitation` to the `team`.
+    Invitation {},
+    /// Has the `team` go on in another place with another code. Replies with the new `invitation`, which everybody needs
+    /// who is to stay in it.
+    RenewTeam {
+        folder: Option<std::path::PathBuf>,
+        server: Option<String>,
+    },
+    /// Gives a team a copy of some of the user's own memories, with the name of the `space` they are in, or another one.
+    /// Replies like `remember`, with the ids that they have there.
+    ShareWith {
+        team: u64,
+        ids: Vec<String>,
+        space: Option<String>,
+    },
+    /// Replies with the `memories` in teams that are copies of one of the user's own.
+    SharedWith {
+        id: String,
+    },
     /// Replies how many index files were `damaged`. They are made again.
     Check {},
     /// Closes all files. Until `resume`, all else is refused. Replies whether it is `paused`: not if
@@ -221,6 +273,34 @@ enum Request {
 
 fn yes() -> bool {
     true
+}
+
+/// What can be done with the store of a team.
+const IN_A_TEAM: [&str; 12] = [
+    "remember",
+    "recall",
+    "brief",
+    "list",
+    "spaces",
+    "stats",
+    "settle",
+    "sharing",
+    "sync",
+    "remove_device",
+    "invitation",
+    "renew_team",
+];
+
+fn through(folder: Option<std::path::PathBuf>, server: Option<String>) -> crate::Result<Through> {
+    match (folder, server) {
+        (Some(folder), None) => Ok(Through::Folder(folder)),
+        (None, Some(address)) => Ok(Through::Server(address)),
+        _ => Err(ONE_OF_THEM),
+    }
+}
+
+fn team(t: &Team) -> Value {
+    json!({"number": t.number, "name": t.name, "me": t.me})
 }
 
 const ONE_OF_THEM: Error = Error::Invalid("it can be shared through a folder or a server");
@@ -239,10 +319,26 @@ impl Wax {
     /// Does what `request` says. This waits only if it needs a server.
     pub async fn reply(&self, request: &str) -> Value {
         // Not from a list, which would make the order of the fields matter.
-        match object(request).and_then(|r| Request::deserialize(Value::Object(r))) {
-            Ok(r) => self.answer(r).await.unwrap_or_else(|e| failure(&e)),
-            Err(e) => error("invalid", &format!("the request cannot be read: {e}")),
-        }
+        let wrong = |e| error("invalid", &format!("the request cannot be read: {e}"));
+        let mut r = match object(request) {
+            Ok(r) => r,
+            Err(e) => return wrong(e),
+        };
+        let is_for_team = r.get("do").and_then(Value::as_str).is_some_and(|d| IN_A_TEAM.contains(&d));
+        let number = if is_for_team { r.remove("team").filter(|t| !t.is_null()) } else { None };
+        let r = match Request::deserialize(Value::Object(r)) {
+            Ok(r) => r,
+            Err(e) => return wrong(e),
+        };
+        let done = match number {
+            None => self.answer(r).await,
+            // Never above what a team can have, so that it is just not there.
+            Some(n) => match self.team(n.as_u64().unwrap_or(0)) {
+                Ok(team) => team.answer(r).await,
+                Err(e) => Err(e),
+            },
+        };
+        done.unwrap_or_else(|e| failure(&e))
     }
 
     async fn answer(&self, r: Request) -> crate::Result<Value> {
@@ -281,6 +377,7 @@ impl Wax {
                 limit,
                 patience,
                 explain,
+                only_own,
             } => {
                 let or = Ask::new(question);
                 let who = who.into_iter().map(Who::from).collect();
@@ -291,6 +388,7 @@ impl Wax {
                     limit: limit.unwrap_or(or.limit),
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     explain,
+                    only_own,
                     ..or
                 })?;
                 json!({
@@ -313,6 +411,7 @@ impl Wax {
                 rules,
                 lasting,
                 patience,
+                only_own,
             } => {
                 let or = Ask::new(question);
                 let who = who.into_iter().map(Who::from).collect();
@@ -322,6 +421,7 @@ impl Wax {
                     until,
                     rules,
                     patience: patience.map_or(or.patience, Duration::from_millis),
+                    only_own,
                     ..or
                 };
                 let b = self.brief(&ask, Room { tokens, ahead, lasting })?;
@@ -451,6 +551,26 @@ impl Wax {
             Request::StopSharing {} => {
                 json!({"told": self.leave().await?})
             }
+            Request::Teams {} => json!({"teams": self.teams()?.iter().map(team).collect::<Vec<_>>()}),
+            Request::BeginTeam { name, me, folder, server } => {
+                let t = self.new_team(&name, &me, &through(folder, server)?).await?;
+                json!({"team": team(&t), "invitation": self.team(t.number)?.invitation()?})
+            }
+            Request::JoinTeam { invitation, me, folder } => {
+                json!({"team": team(&self.enter_team(&invitation, &me, folder.as_deref()).await?)})
+            }
+            Request::LeaveTeam { team } => json!({"told": self.quit_team(team).await?}),
+            Request::Invitation {} => json!({"invitation": self.invitation()?}),
+            Request::RenewTeam { folder, server } => {
+                self.begin_again(&through(folder, server)?).await?;
+                json!({"invitation": self.invitation()?})
+            }
+            Request::ShareWith { team, ids, space } => {
+                let ids: Vec<Id> = ids.iter().map(|i| i.parse()).collect::<crate::Result<_>>()?;
+                let saved = self.share_with(team, &ids, space.as_deref())?;
+                json!({"ids": names(&saved.ids), "new": saved.new})
+            }
+            Request::SharedWith { id } => json!({"memories": entries(&self.shared_with(id.parse()?)?)}),
             Request::Check {} => json!({"damaged": self.check()?}),
             Request::Pause { wait } => {
                 self.begin_pause();
@@ -557,6 +677,8 @@ fn entry(e: &Entry) -> Value {
         "replaces": e.replaces.map(|r| r.to_string()),
         "current": e.current,
         "until": e.until,
+        "team": e.team,
+        "by": e.by,
     })
 }
 

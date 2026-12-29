@@ -6,7 +6,7 @@ use std::{
     ops::Range,
     time::{Duration, Instant},
 };
-use wax_core::index::{Asked, Filter, Limits, in_company};
+use wax_core::index::{Asked, Limits};
 use wax_store::{Entry, Result, Shelves};
 
 /// A question, and where to look for what it is about.
@@ -21,6 +21,9 @@ pub struct Ask {
     /// where the question looks, that is. What is asked for in others is told like anything else.
     /// `None` means all of them.
     pub rules: Option<Vec<String>>,
+    /// Look only in this store, and not in those of the user's teams. If a question looks only in some spaces, what
+    /// a team has for a project that the user does not have counts as if it were for every project.
+    pub only_own: bool,
     /// The most memories to give back.
     pub limit: usize,
     /// How long to wait for the model to read what was only just saved. If it has far more to read
@@ -37,6 +40,7 @@ impl Ask {
             since: None,
             until: None,
             rules: None,
+            only_own: false,
             limit: 10,
             patience: Duration::from_secs(2),
             explain: false,
@@ -119,22 +123,20 @@ impl Wax {
         let mut took = Took::default();
         let mut laps = Laps::start();
         // Nobody waits for very long texts.
-        let complete = s.catch_up(1 << 16, ask.patience)?;
+        let complete = s.catch_up_everywhere(1 << 16, ask)?;
         took.waiting = laps.lap();
         let (pieces, question) = s.reader.question(&ask.question);
         took.reading = laps.lap();
 
-        let view = s.store()?.view()?;
-        let parts = view.parts();
-        let shelves = s.store()?.shelves(&ask.shelves)?;
-        let filter = Filter { shelves: shelves.as_deref(), since: ask.since, until: ask.until };
+        let every = s.everywhere(ask)?;
+        let parts = every.parts();
         let asked = Asked::new(&parts, &question);
         let mut found = Vec::new();
         if let Some(asked) = &asked {
             let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = in_company(&parts, asked, &filter, limits, |shelf| s.store()?.talk(shelf))?;
+                let results = every.search(&parts, asked, ask, limits)?;
                 found = results.found;
                 let mut told = HashSet::new();
                 found.retain(|f| told.insert(f.entry));
@@ -149,7 +151,7 @@ impl Wax {
 
         // A little more than asked for, in case some are forgotten at this very moment.
         found.truncate(ask.limit.saturating_add(8));
-        let entries = s.store()?.entries(&found.iter().map(|f| f.entry).collect::<Vec<_>>())?;
+        let entries = every.entries(&found.iter().map(|f| f.entry).collect::<Vec<_>>())?;
         let mut entries = entries.into_iter().filter(|e| e.current).peekable();
         let mut hits = Vec::new();
         for f in found {
@@ -157,10 +159,14 @@ impl Wax {
             if hits.len() == ask.limit {
                 break;
             }
+            // What the user shared with a team is found twice.
+            if every.is_copy(&entry)? {
+                continue;
+            }
             let segment = parts[f.part as usize].segment;
             let p = segment.passage(f.passage as usize);
             let long = entry.text.as_ref().map_or(0, |t| t.len());
-            let alone = segment.find(f.entry).len() == 1;
+            let alone = segment.find(p.entry).len() == 1;
             let passage = if alone { 0..long } else { p.start as usize..p.end as usize };
             let why = match &asked {
                 Some(a) if ask.explain => {
@@ -184,6 +190,6 @@ impl Wax {
             hits.push(Hit { entry, score: f.score, passage, why });
         }
         took.fetching = laps.lap();
-        Ok(Answer { hits, complete, passages: view.passages(), took })
+        Ok(Answer { hits, complete, passages: every.passages(), took })
     }
 }

@@ -8,7 +8,15 @@ import java.time.Instant
 class WaxException(val kind: String, message: String) : RuntimeException(message)
 
 /** Who said something. */
-enum class Who { USER, AGENT, TOOL, DOCUMENT }
+enum class Who {
+    USER,
+    AGENT,
+    TOOL,
+    DOCUMENT,
+
+    /** Somebody else in a team of the user. Nothing can be saved as said by one. */
+    MEMBER,
+}
 
 /** Something to save. */
 data class NewMemory @JvmOverloads constructor(
@@ -52,6 +60,10 @@ data class Memory(
     val until: Instant?,
     /** Its place in the store, which goes up with everything that is saved. */
     val seq: Long,
+    /** The team that it belongs to, if it is not the user's own. */
+    val team: String?,
+    /** Which member of the team saved it. */
+    val by: String?,
 )
 
 data class Saved(
@@ -85,6 +97,8 @@ data class Where @JvmOverloads constructor(
     val until: Instant? = null,
     /** How long to wait for the model to read what was only just saved. */
     val patience: Duration? = null,
+    /** Not in what the user's teams have, which is found as well otherwise. */
+    val onlyOwn: Boolean = false,
 )
 
 /** Where the time went, in milliseconds. */

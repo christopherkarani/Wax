@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-Who = Literal["user", "agent", "tool", "document"]
-"""Who said something."""
+Who = Literal["user", "agent", "tool", "document", "member"]
+"""Who said something. A member is somebody else in a team of the user, and nothing can be saved as said by one."""
 
 _START = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -95,6 +95,10 @@ class Memory:
     until: datetime | None
     seq: int
     """Its place in the store, which goes up with everything that is saved."""
+    team: str | None = None
+    """The team that it belongs to, if it is not the user's own."""
+    by: str | None = None
+    """Which member of the team saved it."""
 
     @staticmethod
     def _from(m: dict[str, Any]) -> Memory:
@@ -114,6 +118,8 @@ class Memory:
             current=m["current"],
             until=from_ms(m["until"]),
             seq=m["seq"],
+            team=m["team"],
+            by=m["by"],
         )
 
 

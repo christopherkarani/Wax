@@ -48,7 +48,7 @@ struct DevicesView: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(name(of: device, in: sharing))
-                        Text(state(of: device)).font(.caption).foregroundStyle(.secondary)
+                        Text(device.state).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if !device.isHere {
@@ -112,29 +112,13 @@ struct DevicesView: View {
         do { (sharing, isKnown) = (try await wax.sharing(), true) } catch {}
     }
 
-    private func state(of device: Device) -> String {
-        if device.isHere { return "This Mac" }
-        let left = [
-            device.behind > 0 ? "\(device.behind.formatted()) to get" : nil,
-            device.toForget > 0 ? "\(device.toForget.formatted()) to forget" : nil,
-        ].compactMap(\.self)
-        let heard = device.at.formatted(.relative(presentation: .named))
-        return (left.isEmpty ? "Has everything" : left.joined(separator: ", ")) + ", last heard of \(heard)"
-    }
-
     private func share() {
         isBusy = true
         news = nil
         Task {
             // Nil if it did not work, which the window says, and also if there was no time for all of it.
             if let done = await model.attempt({ try await $0.sync() }) {
-                news = done.map {
-                    "Sent \($0.sent.formatted()), got \($0.new.formatted())"
-                        + ($0.erased > 0 ? ", erased \($0.erased.formatted())" : "")
-                        + ($0.waiting > 0 ? ". \($0.waiting.formatted()) files are still on their way" : "")
-                        + ($0.damaged.isEmpty ? "" : ". Damaged files, which you can delete: " + $0.damaged.map(\.lastPathComponent).formatted())
-                        + ($0.isClean ? "" : ". Something that you had it forget may still be where it is shared")
-                } ?? "There is more to share. It goes on by itself."
+                news = done?.news ?? "There is more to share. It goes on by itself."
             }
             await look()
             isBusy = false
@@ -165,7 +149,7 @@ private struct StartView: View {
     @Environment(Model.self) private var model
     @Binding var isBusy: Bool
     let done: (Sharing) -> Void
-    @State private var place = usualFolder
+    @State private var place = iCloudFolder
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -191,7 +175,7 @@ private struct JoinView: View {
     @Environment(Model.self) private var model
     @Binding var isBusy: Bool
     let done: (Sharing) -> Void
-    @State private var place = usualFolder
+    @State private var place = iCloudFolder
     @State private var code = ""
 
     var body: some View {
@@ -216,68 +200,4 @@ private struct JoinView: View {
             isBusy = false
         }
     }
-}
-
-/// A folder, or the address of a server.
-private struct PlacePicker: View {
-    @Binding var place: URL?
-    let prompt: String
-    @State private var isServer = false
-    @State private var folder = usualFolder
-    @State private var address = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("Through", selection: $isServer) {
-                Text("A Folder").tag(false)
-                Text("A Wax Server").tag(true)
-            }
-            .pickerStyle(.segmented).fixedSize()
-            if isServer {
-                TextField("Address", text: $address, prompt: Text("https://wax.example.com"))
-                    .textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 380)
-                Text("If the server wants a key, put it in front, like https://key@wax.example.com.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 12) {
-                    Text(folder.map(short) ?? "No folder yet").font(.callout.monospaced())
-                        .foregroundStyle(folder == nil ? .secondary : .primary)
-                    Button("Choose…", action: choose).controlSize(.small)
-                }
-            }
-        }
-        .onChange(of: isServer) { set() }
-        .onChange(of: address) { set() }
-        .onChange(of: folder) { set() }
-    }
-
-    private func set() {
-        let url = URL(string: address.trimmingCharacters(in: .whitespaces))
-        place = isServer ? url.flatMap { ["http", "https"].contains($0.scheme?.lowercased()) && $0.host() != nil ? $0 : nil } : folder
-    }
-
-    private func choose() {
-        let panel = NSOpenPanel()
-        (panel.canChooseFiles, panel.canChooseDirectories, panel.canCreateDirectories) = (false, true, true)
-        (panel.message, panel.prompt) = (prompt, "Choose")
-        if panel.runModal() == .OK { folder = panel.url }
-    }
-}
-
-/// A folder in iCloud Drive, if the user has that.
-private var usualFolder: URL? {
-    let drive = URL.homeDirectory.appending(path: "Library/Mobile Documents/com~apple~CloudDocs", directoryHint: .isDirectory)
-    guard FileManager.default.fileExists(atPath: drive.path(percentEncoded: false)) else { return nil }
-    return drive.appending(path: "Wax", directoryHint: .isDirectory)
-}
-
-private var thisMac: String { Host.current().localizedName ?? "Mac" }
-
-/// A folder as a person would name it, or an address.
-private func short(_ folder: URL) -> String {
-    guard folder.isFileURL else { return folder.absoluteString }
-    let path = folder.path(percentEncoded: false)
-    let drive = URL.homeDirectory.appending(path: "Library/Mobile Documents/com~apple~CloudDocs/").path(percentEncoded: false)
-    if path.hasPrefix(drive) { return "iCloud Drive/" + path.dropFirst(drive.count) }
-    return (path as NSString).abbreviatingWithTildeInPath
 }

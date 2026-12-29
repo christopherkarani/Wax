@@ -173,6 +173,42 @@ test("two devices remember the same", async (t) => {
   assert.equal(await other.sharing(), null);
 });
 
+test("a team remembers together", async (t) => {
+  const { wax: ana, folder } = await store(t);
+  const { wax: ben } = await store(t);
+  const place = join(folder, "garden");
+  const shed = await ana.remember("The shed key is under the blue pot.", { space: "beds" });
+  await ana.remember("Ana is moving house.");
+  const garden = await ana.beginTeam("Garden", "Ana", place);
+  assert.deepEqual([garden.name, garden.me, await garden.memories()], ["Garden", "Ana", []]);
+  const { ids } = await ana.shareWith(garden, shed);
+  assert.deepEqual((await ana.sharedWith(shed)).map((m) => [m.id, m.team]), [[ids[0], "Garden"]]);
+  await garden.sync();
+
+  await assert.rejects(ben.joinTeam("hello", "Ben", place), WaxError);
+  const theirs = await ben.joinTeam(await garden.invitation(), "Ben", place);
+  await theirs.remember("The hose leaks at the tap.");
+  await theirs.sync();
+  await garden.sync();
+  assert.ok((await theirs.settle()) && (await ben.settle()));
+  assert.deepEqual((await ben.teams()).map((t) => [t.name, t.me]), [["Garden", "Ben"]]);
+  const question = "where is the key of the shed?";
+  const { memory } = (await ben.recall(question, { limit: 1 })).hits[0];
+  assert.deepEqual([memory.who, memory.by, memory.team, memory.space], ["member", "Ana", "Garden", "beds"]);
+  assert.deepEqual((await ben.recall(question, { onlyOwn: true })).hits, []);
+  assert.match((await ben.brief(question)).text, /Teammate Ana: The shed key/);
+  assert.deepEqual((await garden.memories()).map((m) => m.by), ["Ben", "Ana"]);
+  assert.deepEqual((await garden.sharing()).devices.map((d) => d.name), ["Ana", "Ben"]);
+
+  await ana.forget(shed);
+  await garden.sync();
+  assert.equal((await theirs.sync()).erased, 1);
+  assert.notEqual(await garden.renew(join(folder, "again")), await theirs.invitation());
+  assert.equal(await ben.leaveTeam(theirs), true);
+  assert.deepEqual(await ben.teams(), []);
+  await assert.rejects(theirs.memories(), WaxError);
+});
+
 test("two devices share through a server", async (t) => {
   const program = join(dirname(command()), process.platform === "win32" ? "wax-server.exe" : "wax-server");
   if (!existsSync(program)) return t.skip("there is no wax-server");

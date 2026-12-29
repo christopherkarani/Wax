@@ -16,6 +16,7 @@
 mod brief;
 mod codex;
 mod engine;
+mod everywhere;
 mod import;
 pub mod json;
 mod lately;
@@ -28,6 +29,7 @@ mod server;
 #[cfg(test)]
 mod server_tests;
 mod sharing;
+mod teams;
 mod wax_1;
 
 pub use brief::{Brief, Room, Source, unseen};
@@ -36,6 +38,8 @@ pub use engine::Wax;
 pub use import::{Imported, NOWHERE, asked};
 pub use reader::Reader;
 pub use recall::{Answer, Ask, Hit, Took, Why};
+pub use secrets::has_secrets;
+pub use teams::{Team, Through, teams_in};
 pub use wax_1::{Moved, wax_1_stores};
 pub use wax_store::{
     Code, Device, Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Sharing, Shelves,

@@ -16,6 +16,10 @@ final class Model {
     private(set) var cannotOpen = false
     private(set) var stats: Stats?
     private(set) var spaces: [Space] = []
+    private(set) var teams: [Team] = []
+    private var statsOfTeams: [Stats] = []
+    /// What the page of the memories shows.
+    var shown = Place.everywhere
     /// Goes up whenever something in the store changed, by whichever program.
     private(set) var changes = 0
     /// What is being brought in, or what came of it.
@@ -28,12 +32,13 @@ final class Model {
     private(set) var ended: Set<Memory.ID> = []
 
     enum Sheet: Identifiable {
-        case correct(Memory), history(Memory)
+        case correct(Memory), history(Memory), share(Memory, Team)
 
         var id: String {
             switch self {
             case .correct(let memory): "correct \(memory.id)"
             case .history(let memory): "history \(memory.id)"
+            case .share(let memory, let team): "share \(memory.id) \(team.id)"
             }
         }
     }
@@ -78,13 +83,19 @@ final class Model {
         } catch let error as WaxError where error.kind == .changed {
             // Somebody deleted the store or put another one in its place, so show that one.
             self.wax = (try? await WaxStore.open(at: folder)) ?? wax
-            stats = nil
+            (stats, teams, shown) = (nil, [], .everywhere)
             return
         } catch {
             return
         }
-        guard now != stats else { return }
-        stats = now
+        let teams = (try? await wax.teams()) ?? teams
+        var statsOfTeams: [Stats] = []
+        for team in teams {
+            if let its = try? await team.stats() { statsOfTeams.append(its) }
+        }
+        guard now != stats || teams != self.teams || statsOfTeams != self.statsOfTeams else { return }
+        (stats, self.teams, self.statsOfTeams) = (now, teams, statsOfTeams)
+        if case .team(let team) = shown, !teams.contains(team) { shown = .everywhere }
         spaces = (try? await wax.spaces()) ?? spaces
         changes += 1
     }
@@ -202,8 +213,24 @@ extension Speaker {
         case .agent: "Agent"
         case .tool: "Tool"
         case .document: "Document"
+        case .member: "Somebody in a team"
         }
     }
+}
+
+extension Memory {
+    /// Who said it, as the user would say.
+    var speaker: String {
+        guard let by else { return who.name }
+        return who == .member ? by : "\(who.name) of \(by)"
+    }
+}
+
+/// Where to look, or to save something.
+enum Place: Hashable {
+    case everywhere
+    case space(String)
+    case team(Team)
 }
 
 extension Space {
