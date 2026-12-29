@@ -111,6 +111,14 @@ def write_notes(program, store, model, workers, folder, sure):
             with lock:
                 return wax(*args, **more)
 
+        def save(ticket, answer):
+            try:
+                call("save_note", ticket=ticket, answer=answer)
+            except SystemExit as e:
+                # If the computer slept, somebody else may have been asked for the same one in the meantime.
+                if "somebody has written it" not in str(e):
+                    raise
+
         wanted = call("notes_wanted")["wanted"]
         if wanted and not sure and input(f"  {wanted:,} notes are wanted. Ask Claude? [y/N] ").strip().lower() != "y":
             raise SystemExit("stopped")
@@ -126,12 +134,12 @@ def write_notes(program, store, model, workers, folder, sure):
                     if claude.asked(prompt) not in claude.known:
                         claude.one(prompt)
                     answer = claude.known[claude.asked(prompt)]
-                    call("save_note", ticket=ticket, answer=answer)
+                    save(ticket, answer)
                     answer = ticket = None
                 finally:
                     # Without an answer that is a note, it goes back, and Wax gives it up after the second time.
                     if ticket:
-                        call("save_note", ticket=ticket, answer=None)
+                        save(ticket, None)
 
         with ThreadPoolExecutor(workers) as pool:
             list(pool.map(write, range(workers)))
