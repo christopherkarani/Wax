@@ -10,13 +10,16 @@ use std::{
     time::Duration,
 };
 
-fn wax(store: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
-    c.arg("--store").arg(store).args(args).stdin(Stdio::null());
-    // An agent may run these tests.
+/// An agent may run these tests.
+fn as_user(c: &mut Command) {
     for name in ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"] {
         c.env_remove(name);
     }
+}
+fn wax(store: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+    c.arg("--store").arg(store).args(args).stdin(Stdio::null());
+    as_user(&mut c);
     // Nothing for a server nearby goes through a proxy. There is none here, so it would get nowhere.
     c.env("http_proxy", "http://127.0.0.1:9").env("HTTP_PROXY", "http://127.0.0.1:9");
     c
@@ -1002,6 +1005,7 @@ fn conversations_with_codex_are_saved_too() {
     let run = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
         c.args(args).envs(home(user)).stdin(Stdio::null());
+        as_user(&mut c);
         run(c).unwrap()
     };
     let write = |session: &str, lines: &[Value]| {
@@ -1568,7 +1572,7 @@ fn what_an_agent_hears_on_one_device_it_knows_on_the_other() {
     let on = |user: &Path, args: &[&str], input: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
         c.args(args).envs(home(user)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"].iter().for_each(|n| _ = c.env_remove(n));
+        as_user(&mut c);
         let mut c = c.spawn().unwrap();
         c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let done = c.wait_with_output().unwrap();

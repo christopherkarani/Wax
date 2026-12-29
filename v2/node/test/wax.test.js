@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 import { command } from "../command.js";
 import { Wax, WaxError } from "../index.js";
 
+// An agent may run these tests.
+for (const name of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"]) delete process.env[name];
+
 async function store(t) {
   const folder = mkdtempSync(join(tmpdir(), "wax é "));
   const wax = await Wax.open(join(folder, "memory.wax"));
