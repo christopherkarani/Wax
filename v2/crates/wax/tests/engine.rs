@@ -925,3 +925,50 @@ fn shares_by_itself_what_is_new() {
     phone.stop_sharing().unwrap();
     assert!(phone.sharing().unwrap().is_none() && has(&phone, "The mooring is paid for."));
 }
+
+#[test]
+fn a_question_about_all_of_it_gets_a_little_of_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let parts = ["hull", "mast", "keel", "sails", "engine", "rudder", "galley", "bunks", "anchor", "pump"];
+    let filler =
+        "I would like to know what it costs, who can do it, and how long it takes to dry. ".repeat(6);
+    let one = |(i, part): (usize, &&str)| New {
+        at: Some(i as i64 * 86_400_000),
+        ..said(&format!("Now I work on the {part} of my boat Seabird. {filler}"))
+    };
+    wax.remember_all(&parts.iter().enumerate().map(one).collect::<Vec<_>>()).unwrap();
+    let brief = |question: &str, wide| {
+        let ask = Ask { wide, patience: LONG, ..Ask::new(question) };
+        wax.brief(&ask, room(600, Some(0))).unwrap()
+    };
+    let question = "In what order did I work on the parts of my boat?";
+    let (all, few) = (brief(question, None), brief(question, Some(false)));
+    assert!(all.tokens <= 600 && all.sources.len() == 10, "{}", all.text);
+    assert!(few.sources.len() < 9, "{}", few.text);
+    let at = |part: &&str| all.text.find(&format!("on the {part}")).unwrap();
+    assert!(parts.iter().map(at).is_sorted(), "{}", all.text);
+    assert_eq!(brief("the parts of my boat", Some(true)).sources.len(), 10);
+}
+
+#[test]
+fn says_that_the_user_denied_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    let say = |day: i64, text: &str| wax.remember(New { at: Some(day * 86_400_000), ..said(text) }).unwrap();
+    let brief = |question: &str| {
+        wax.brief(&Ask { patience: LONG, ..Ask::new(question) }, room(1000, Some(0))).unwrap()
+    };
+    let question = "Have I ever used Zotero?";
+    let line = "[m2] the user says that something never happened.";
+    say(9, "I've never used Zotero or anything like it, how do I begin?");
+    assert!(!brief(question).text.contains("never happened"));
+    // To begin with something later is no contradiction.
+    let later = say(10, "Today I began to use Zotero for my articles.");
+    assert!(!brief(question).text.contains("never happened"));
+    wax.forget(&[later]).unwrap();
+    say(3, "I put all my articles into Zotero yesterday.");
+    let b = brief(question);
+    assert!(b.text.contains(line) && b.text.ends_with("ask which is right.\n"), "{}", b.text);
+    assert!(!brief("What do I use Zotero for?").text.contains("never happened"));
+}

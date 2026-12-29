@@ -124,6 +124,7 @@ class WaxTest {
         assertTrue("The boat leaks." in brief.text && brief.tokens <= 500)
         assertEquals(listOf(true, false), brief.sources.map { it.isRule })
         assertEquals(listOf(false), wax.brief("the boat", rulesIn = emptyList()).sources.map { it.isRule })
+        assertEquals(1, wax.brief("the boat", rulesIn = emptyList(), wide = true).sources.size)
         wax.setRule(asked, false)
         assertEquals(emptyList<Rule>(), wax.rules("boat"))
         val wish = wax.remember("The user wants short answers.", Who.AGENT, isRule = true)

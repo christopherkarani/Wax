@@ -69,6 +69,9 @@ private func temporary() -> URL {
     #expect(rule.id == ids[0] && rule.parts.map { rule.memory.text![$0] } == ["Always answer in German, please."])
     let brief = try await wax.brief("When does the baker open?")
     #expect(brief.sources.map(\.isRule) == [true, false, false, false] && brief.sources[1].memory.id == ids[0])
+    var question = Question("the baker")
+    question.wide = true
+    #expect(try await wax.brief(question, rulesIn: []).sources.count == 3)
     try await wax.setRule(true, for: ids[2])
     #expect(try await wax.rules(in: "home").map(\.id) == [ids[2]])
     try await wax.setRule(false, for: ids[0])

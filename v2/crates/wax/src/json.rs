@@ -139,6 +139,9 @@ enum Request {
         /// Look only in this store, and not in those of the teams.
         #[serde(default)]
         only_own: bool,
+        /// Whether the question is about all that was said of something, such as how a project went or in what order
+        /// things were done. If null, its words decide, if they are English.
+        wide: Option<bool>,
     },
     /// Replies with the `rules` that the user gave, the newest first: the `entry` and which `parts`
     /// of its text are one, and whether the user has `marked` it.
@@ -440,6 +443,7 @@ impl Wax {
                 lasting,
                 patience,
                 only_own,
+                wide,
             } => {
                 let or = Ask::new(question);
                 let who = who.into_iter().map(Who::from).collect();
@@ -450,6 +454,7 @@ impl Wax {
                     rules,
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     only_own,
+                    wide,
                     ..or
                 };
                 let b = self.brief(&ask, Room { tokens, ahead, lasting })?;

@@ -31,6 +31,11 @@ pub struct Ask {
     pub patience: Duration,
     /// Say why each memory was found.
     pub explain: bool,
+    /// Whether the question is about all that was said of something, such as how a project went or in what order things
+    /// were done, and not for something that stands in one place. A brief then has [notes](Wax::next_note) and the
+    /// beginnings of many messages instead of a few in full. `None` lets the words of the question decide, if they are
+    /// English.
+    pub wide: Option<bool>,
 }
 impl Ask {
     pub fn new(question: impl Into<String>) -> Self {
@@ -44,8 +49,46 @@ impl Ask {
             limit: 10,
             patience: Duration::from_secs(2),
             explain: false,
+            wide: None,
         }
     }
+
+    pub(crate) fn is_wide(&self) -> bool {
+        self.wide.unwrap_or_else(|| sounds_wide(&self.question))
+    }
+}
+
+/// Whether a question asks for all that was said of something, by its words.
+fn sounds_wide(question: &str) -> bool {
+    const SAY: [&str; 22] = [
+        "summary",
+        "summari",
+        "overview",
+        "recap",
+        "chronolog",
+        "a timeline",
+        "timeline of",
+        "in what order",
+        "in which order",
+        "order in which",
+        "the order of",
+        "the sequence of",
+        "from start to finish",
+        "from beginning to end",
+        "progressed",
+        "evolved",
+        "over the course of",
+        "the whole story",
+        "up to date on",
+        "catch me up",
+        "where do things stand",
+        "what have we done",
+    ];
+    let words = question.to_lowercase();
+    SAY.iter().any(|s| {
+        // From the beginning of a word on.
+        words.match_indices(s).any(|(at, _)| !words[..at].ends_with(char::is_alphanumeric))
+    })
 }
 
 /// One memory that fits.
@@ -192,5 +235,32 @@ impl Wax {
         took.fetching = laps.lap();
         let complete = complete && every.is_whole();
         Ok(Answer { hits, complete, passages: every.passages(), took })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_a_question_about_all_of_it() {
+        for q in [
+            "Can you summarize what we did on the boat?",
+            "Give me a SUMMARY of the plan.",
+            "In what order did I bring up the hull, the mast and the keel?",
+            "How has the budget evolved since March?",
+        ] {
+            assert!(sounds_wide(q), "{q}");
+        }
+        for q in [
+            "What colour is the hull?",
+            "Who ordered the paint?",
+            "What progress did Mira make?",
+            "¿Un resumen?",
+            "",
+        ] {
+            assert!(!sounds_wide(q), "{q}");
+        }
+        assert!(Ask { wide: Some(true), ..Ask::new("What colour is the hull?") }.is_wide());
     }
 }

@@ -111,16 +111,21 @@ class _Memories:
         rules: Iterable[str] | None = None,
         ahead: int | None = None,
         only_own: bool = False,
+        wide: bool | None = None,
     ) -> Brief:
         """Packs what fits a question into about so many tokens, for a language model to read. Without a
         question, it says how the latest conversations ended.
 
         It begins with what the user asked for from now on, in all spaces where the question looks, or
         only in those that `rules` names. Dates are those of this computer, or of a clock so many
-        minutes `ahead` of UTC. What the user's teams have is in it as well, unless you want `only_own`."""
+        minutes `ahead` of UTC. What the user's teams have is in it as well, unless you want `only_own`.
+
+        A `wide` brief tells a little of everything instead of only what fits best, such as for how a project
+        went or in what order things were done. If you do not say, the words of the question decide."""
         where = _where(spaces, who, thread, not_thread, since, until, patience) | {"only_own": only_own}
         rules = None if rules is None else _names(rules)
-        return Brief._from(self._call("brief", question=question, tokens=tokens, rules=rules, ahead=ahead, **where))
+        more = {"rules": rules, "ahead": ahead, "wide": wide}
+        return Brief._from(self._call("brief", question=question, tokens=tokens, **more, **where))
 
     # Looking around
 

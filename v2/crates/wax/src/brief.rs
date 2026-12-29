@@ -1,7 +1,7 @@
 //! Packing what fits a question into a limited number of tokens, for a language model to read.
 
 use crate::{
-    Ask, NOWHERE, Rule, Took, Wax, Who,
+    Ask, NOWHERE, Rule, Took, Wax, Who, doubt,
     everywhere::{At, Everywhere, On},
     recall::Laps,
 };
@@ -11,14 +11,15 @@ use std::{
     ops::Range,
 };
 use wax_core::{
-    brief::{BEGINNING, Item, choose, tokens},
+    brief::{Item, Way, choose, tokens},
     index::{Asked, Found, Limits},
     segment::Passage,
 };
 use wax_store::{Entry, Moment, Result};
 
-/// The most passages in each half of the shortlist.
+/// The most passages in each half of the shortlist, and the fewest for a question about a whole project.
 const MOST: usize = 1 << 14;
+const WIDE: usize = 2000;
 /// Characters of the name of a space that a heading shows.
 const NAME: usize = 60;
 /// Tokens for the number of a source and for who said it, and for a heading with a date, and then
@@ -33,6 +34,10 @@ const RULES: usize = 8;
 pub(crate) const RULES_LATELY: usize = 4;
 /// Only the newest of them are looked at, so that a brief stays fast.
 const RULES_READ: usize = 1000;
+/// The least room in which there is a place for a line about what the user denied.
+const DOUBT: usize = 400;
+/// So many tokens of a rule still say something.
+const SENSE: usize = 20;
 const RULES_HEAD: &str = "Rules of the user, the newest last. Where two disagree, the newer one counts.\n";
 
 /// How a brief is written.
@@ -172,7 +177,7 @@ impl Wax {
             let mut cut = false;
             r.parts.retain_mut(|p| {
                 let (end, tokens) = self.beginning(text.get(p.clone()).unwrap_or(""), most);
-                let keep = !cut && (end == p.len() || tokens >= BEGINNING / 2);
+                let keep = !cut && (end == p.len() || tokens >= SENSE);
                 cut |= end < p.len();
                 if keep {
                     (most, long, p.end) = (most - tokens, long + tokens, p.start + end);
@@ -244,6 +249,8 @@ impl Wax {
             return self.lately(ask, room);
         }
         let (how, room) = (room, room.tokens);
+        let doubts = room >= DOUBT && doubt::asks_whether(&ask.question);
+        let way = if ask.is_wide() { Way::WIDE } else { Way::PRECISE };
         let s = &self.shared;
         let mut laps = Laps::start();
         let mut took = Took::default();
@@ -258,7 +265,11 @@ impl Wax {
         let (mut found, mut same) = (Vec::new(), Vec::new());
         if let Some(asked) = Asked::new(&parts, &question) {
             // Even the shortest memories take a few tokens.
-            let enough = Limits::default().by_words.max(room / 16).min(MOST);
+            let enough = Limits::default()
+                .by_words
+                .max(if way == Way::WIDE { WIDE } else { 0 })
+                .max(room / 16)
+                .min(MOST);
             let mut most = enough;
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
@@ -282,7 +293,7 @@ impl Wax {
             scores.entry(f.entry).and_modify(|s| *s = s.max(f.score)).or_insert(f.score);
         }
         let mut share = room / RULES;
-        if scores.len() < room / (LABEL + BEGINNING) {
+        if scores.len() < room / (LABEL + way.beginning) {
             // There is so little that all of it fits.
             let all: usize = found.iter().map(|f| of(f).pieces.len() + LABEL + DATE).sum();
             share = share.max(room.saturating_sub(all));
@@ -303,7 +314,7 @@ impl Wax {
         // The choice goes by an estimate, so see what comes of it and try again with a better aim.
         let mut aim = room.saturating_sub(rules.tokens);
         for turn in 0.. {
-            let chosen = choose(&items, aim, LABEL);
+            let chosen = choose(&items, aim, LABEL, way);
             let missing: BTreeSet<u64> = chosen
                 .items
                 .iter()
@@ -335,10 +346,14 @@ impl Wax {
                 let start =
                     if matches!(entry.who, Who::User | Who::Member) { 0 } else { of(f).start as usize };
                 let text = entry.text.as_deref().and_then(|t| t.get(start..)).unwrap_or("");
-                let (end, _) = self.beginning(text, BEGINNING);
+                let (end, _) = self.beginning(text, way.beginning);
                 sources.push(Told { entry, score: f.score, parts: vec![start..start + end] });
             }
-            let next = self.written(&rules, sources, how)?;
+            let mut next = self.written(&rules, sources, how)?;
+            if let Some(line) = doubts.then(|| doubt::line(&next.sources)).flatten() {
+                next.tokens += tokens(s.reader.pieces(&line).len(), line.len());
+                next.text += &line;
+            }
             let long = next.tokens;
             if long <= room && long >= brief.tokens {
                 brief = next;
@@ -405,6 +420,7 @@ impl Wax {
                 same,
                 entry: f.entry,
                 user: o.who == Who::User,
+                note: o.who == Who::Note,
                 heading: number << 32 ^ day(&p) as u64,
                 heading_tokens: DATE + if time { TIME } else { 0 } + names.get(&o.place()).unwrap_or(&0),
             }

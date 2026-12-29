@@ -57,6 +57,9 @@ sealed class Memories {
      *
      * It begins with what the user asked for from now on, in all spaces where the question looks, or only in
      * those that [rulesIn] names. Dates are those of this device, or of a clock so many minutes [ahead] of UTC.
+     *
+     * A [wide] brief tells a little of everything instead of only what fits best, such as for how a project went
+     * or in what order things were done. If it is null, the words of the question decide.
      */
     @JvmOverloads
     fun brief(
@@ -65,9 +68,10 @@ sealed class Memories {
         where: Where = Where(),
         rulesIn: List<String>? = null,
         ahead: Int? = null,
+        wide: Boolean? = null,
     ): Brief {
-        val more = arrayOf("question" to question, "tokens" to tokens, "rules" to rulesIn, "ahead" to ahead)
-        return call("brief", *more, *where.asked()).brief()
+        val how = arrayOf("tokens" to tokens, "rules" to rulesIn, "ahead" to ahead, "wide" to wide)
+        return call("brief", "question" to question, *how, *where.asked()).brief()
     }
 
     // Looking around

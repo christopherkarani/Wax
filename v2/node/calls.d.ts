@@ -246,10 +246,13 @@ declare class Memories {
    * It begins with what the user asked for from now on, in all spaces where the question looks, or only
    * in those that `rules` names. Dates are those of this computer, or of a clock so many minutes
    * `ahead` of UTC.
+   *
+   * A `wide` brief tells a little of everything instead of only what fits best, such as for how a
+   * project went or in what order things were done. Without it, the words of the question decide.
    */
   brief(
     question?: string,
-    options?: Where & { tokens?: number; rules?: string[]; ahead?: number },
+    options?: Where & { tokens?: number; rules?: string[]; ahead?: number; wide?: boolean },
   ): Promise<Brief>;
 
   /** The memories, the newest first. For the next page, pass the last one as `before`. */

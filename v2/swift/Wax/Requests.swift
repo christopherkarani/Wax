@@ -144,6 +144,7 @@ struct ForBrief: Encodable {
         try c.encode(tokens, forKey: .tokens)
         try c.encodeIfPresent(rules, forKey: .rules)
         try c.encodeIfPresent(ahead, forKey: .ahead)
+        try c.encodeIfPresent(question.wide, forKey: .wide)
     }
 }
 

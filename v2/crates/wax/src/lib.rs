@@ -15,6 +15,7 @@
 
 mod brief;
 mod codex;
+mod doubt;
 mod engine;
 mod everywhere;
 mod import;

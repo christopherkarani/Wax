@@ -54,6 +54,7 @@ fn for_people() {
     let found = run(&["recall", "what is the name of the cat?", "--space", "home"]).unwrap();
     assert!(found.ends_with("[m1] User: The cat is called Miso.\n"), "{found}");
     assert_eq!(run(&["recall", "cat", "--until", "2001-01-01"]).unwrap(), "");
+    assert!(run(&["recall", "cat", "--wide"]).unwrap().contains("The cat is called Miso."));
     assert!(run(&["recall", "cat", "--since", "yesterday"]).unwrap_err().contains("like 2026-12-28"));
 
     assert_eq!(run(&["correct", "[m1]", "The cat is called Tofu."]).unwrap(), "m3\n");
@@ -336,6 +337,7 @@ fn for_agents() {
     assert_eq!(a.call("remember", everywhere).0, "Saved as m2 for every project.");
     let r = a.call("recall", ask(json!({}))).0;
     assert!(r.contains("\n[m1] Agent: The boat is called Seabird."), "{r}");
+    assert!(a.call("recall", ask(json!({"wide": true}))).0.contains("Seabird."));
     // Without a question, what came last.
     let r = a.call("recall", json!({})).0;
     assert!(r.contains("\n[m1] Agent: ") && r.contains("\n[m2] Agent: The user wants short answers."), "{r}");

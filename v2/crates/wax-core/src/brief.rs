@@ -15,6 +15,8 @@ pub struct Item {
     pub entry: u64,
     /// Whether the user said it.
     pub user: bool,
+    /// Whether it is from notes about what was said.
+    pub note: bool,
     /// Items with the same one are told under one heading, and how many tokens that takes.
     pub heading: u64,
     pub heading_tokens: usize,
@@ -35,26 +37,39 @@ pub fn tokens(pieces: usize, bytes: usize) -> usize {
 /// counts, as a power of the length: this found the most on the LoCoMo and BEAM benchmarks.
 /// Choosing single sentences instead of passages was tried there too, and did not find more.
 const SHORT: f64 = 0.12;
-/// The share of the room for the beginnings of what fits, but not well enough to be told in full.
-/// Mostly they say what it was about, and there is room for four of them in the place of one
-/// passage, so questions about a whole project find more of what they need. With a larger share more
-/// messages were found on BEAM and LongMemEval, but fewer of the facts that someone asked for in their
-/// own conversations with agents: those stand anywhere in a long message.
-const BEGINNINGS: f64 = 0.1;
-/// Tokens of such a beginning. A passage that is hardly longer than that is told in full.
-pub const BEGINNING: usize = 40;
+/// A passage that is hardly longer than its beginning is told in full.
 const HARDLY: f64 = 1.5;
-/// What the user said mostly says more in as many words, but this only counts for beginnings.
-const USER: f64 = 0.1;
 /// What fits less than this much of the best only distracts.
 const WORTH: f32 = 0.3;
+
+/// What the room is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// The share for notes, which say in few words what was said in many. What they do not take is for the rest.
+    notes: f64,
+    /// The share for the beginnings of what fits, but not well enough to be told in full. Mostly they say what it was
+    /// about, and there is room for four of them in the place of one passage.
+    beginnings: f64,
+    /// Tokens of such a beginning.
+    pub beginning: usize,
+    /// What the user said mostly says more in as many words, but this only counts for beginnings.
+    user: f64,
+}
+impl Way {
+    /// For a question whose answer stands somewhere. With more beginnings, more messages were found on BEAM and
+    /// LongMemEval, but fewer of the facts that someone asked for in their own conversations with agents: those stand
+    /// anywhere in a long message.
+    pub const PRECISE: Self = Self { notes: 0.0, beginnings: 0.1, beginning: 40, user: 0.1 };
+    /// For a question about a whole project, such as how it went, or in what order.
+    pub const WIDE: Self = Self { notes: 0.6, beginnings: 0.36, beginning: 25, user: 1.0 };
+}
 
 /// What to tell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Chosen {
     /// The items, by number, the most useful first.
     pub items: Vec<usize>,
-    /// Items of further entries, of which only the beginning is to be told: [`BEGINNING`] tokens.
+    /// Items of further entries, of which only the beginning is to be told.
     pub begun: Vec<usize>,
     /// Whether something worth telling was left out because it did not fit.
     pub more: bool,
@@ -62,7 +77,7 @@ pub struct Chosen {
 
 /// Chooses the most useful items that take no more than `room` tokens together. `label` is how many
 /// of them go to what stands in front of an item.
-pub fn choose(items: &[Item], room: usize, label: usize) -> Chosen {
+pub fn choose(items: &[Item], room: usize, label: usize, way: Way) -> Chosen {
     let best = items.iter().map(|i| i.score).fold(0.0, f32::max);
     let mut order: Vec<(f64, usize)> = items
         .iter()
@@ -73,18 +88,26 @@ pub fn choose(items: &[Item], room: usize, label: usize) -> Chosen {
     let sort = |o: &mut Vec<(f64, usize)>| o.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     sort(&mut order);
     let mut order_of_beginnings = order.clone();
-    order_of_beginnings.iter_mut().filter(|o| items[o.1].user).for_each(|o| o.0 += USER);
+    order_of_beginnings.iter_mut().filter(|o| items[o.1].user).for_each(|o| o.0 += way.user);
     sort(&mut order_of_beginnings);
+    let notes: Vec<_> = order.iter().filter(|o| items[o.1].note && way.notes > 0.0).copied().collect();
 
-    let beginning = BEGINNING + label;
+    let beginning = way.beginning + label;
     let long = (beginning as f64 * HARDLY) as usize;
     let (mut told, mut entries, mut headings) = (HashSet::new(), HashMap::new(), HashSet::new());
     let mut chosen = Chosen::default();
-    let kept = (room as f64 * BEGINNINGS) as usize;
-    let mut left = room - kept;
-    // What fits best, then the beginnings of more, and then whatever else there is still room for.
-    for (order, begin, more) in [(&order, false, 0), (&order_of_beginnings, true, kept), (&order, false, 0)] {
-        left += more;
+    let share = |of: f64| (room as f64 * of) as usize;
+    let (for_notes, kept) = (share(way.notes), share(way.beginnings));
+    // What notes say, what fits best, then the beginnings of more, and then whatever else there is still room for.
+    let turns = [(&notes, false), (&order, false), (&order_of_beginnings, true), (&order, false)];
+    let (mut left, mut spare) = (for_notes, 0);
+    for (turn, (order, begin)) in turns.into_iter().enumerate() {
+        match turn {
+            // Where there are no notes, more passages and above all more beginnings have to do.
+            1 => (left, spare) = (room - for_notes - kept + left / 3, left - left / 3),
+            2 => left += kept + spare,
+            _ => {}
+        }
         chosen.more = false;
         for &(_, i) in order {
             let x = &items[i];
@@ -116,7 +139,16 @@ mod tests {
     use crate::testing::Rng;
 
     fn item(score: f32, entry: u64, tokens: usize) -> Item {
-        Item { score, entry, user: false, tokens, same: entry as usize, heading: 1, heading_tokens: 10 }
+        Item {
+            score,
+            entry,
+            user: false,
+            note: false,
+            tokens,
+            same: entry as usize,
+            heading: 1,
+            heading_tokens: 10,
+        }
     }
 
     #[test]
@@ -130,18 +162,20 @@ mod tests {
                     same: i as usize,
                     entry: i * r.below(3),
                     user: r.below(2) > 0,
+                    note: r.below(3) == 0,
                     heading: r.below(9),
                     heading_tokens: 12,
                 })
                 .collect();
             let room = r.below(3000) as usize;
-            let chosen = choose(&items, room, 10);
+            let way = if r.below(2) > 0 { Way::WIDE } else { Way::PRECISE };
+            let chosen = choose(&items, room, 10, way);
             let whole = |i: &usize| chosen.items.contains(i);
             let headings: HashSet<u64> =
                 chosen.items.iter().chain(&chosen.begun).map(|&i| items[i].heading).collect();
             let used = headings.len() * 12
                 + chosen.items.iter().map(|&i| items[i].tokens).sum::<usize>()
-                + chosen.begun.len() * (BEGINNING + 10);
+                + chosen.begun.len() * (way.beginning + 10);
             assert!(used <= room);
             assert_eq!(chosen.more, chosen.items.len() < items.len());
             let begun: HashSet<u64> = chosen.begun.iter().map(|&i| items[i].entry).collect();
@@ -156,14 +190,14 @@ mod tests {
     #[test]
     fn begins_more_than_it_tells() {
         let items: Vec<Item> = (0..40).map(|i| item(0.8 - i as f32 / 100.0, i * 9, 200)).collect();
-        let chosen = choose(&items, 2000, 10);
+        let chosen = choose(&items, 2000, 10, Way::PRECISE);
         assert_eq!(chosen.items, [0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(chosen.begun, (8..15).collect::<Vec<_>>());
         // The user's words come first, and what is hardly longer than a beginning is told in full.
         let mut items = items;
         items[20] = Item { user: true, ..items[20] };
         items[8].tokens = 60;
-        let chosen = choose(&items, 2000, 10);
+        let chosen = choose(&items, 2000, 10, Way::PRECISE);
         assert!(chosen.begun.contains(&20) && chosen.items.contains(&8), "{chosen:?}");
     }
 
@@ -171,16 +205,16 @@ mod tests {
     fn leaves_out_repetition_and_what_does_not_fit() {
         let again = Item { same: 1, ..item(0.8, 20, 9) };
         let items = [item(0.8, 1, 9), again, item(0.7, 30, 9), item(0.2, 40, 9), item(-0.1, 50, 9)];
-        let mut chosen = choose(&items, 10_000, 10);
+        let mut chosen = choose(&items, 10_000, 10, Way::PRECISE);
         chosen.items.sort_unstable();
         assert_eq!(chosen, Chosen { items: vec![0, 2], ..Chosen::default() });
-        assert_eq!(choose(&items, 10, 10), Chosen { more: true, ..Chosen::default() });
-        assert_eq!(choose(&[], 1000, 10), Chosen::default());
+        assert_eq!(choose(&items, 10, 10, Way::PRECISE), Chosen { more: true, ..Chosen::default() });
+        assert_eq!(choose(&[], 1000, 10, Way::PRECISE), Chosen::default());
     }
 
     #[test]
     fn prefers_short_passages() {
-        assert_eq!(choose(&[item(0.61, 1, 300), item(0.6, 9, 20)], 1000, 10).items, [1, 0]);
+        assert_eq!(choose(&[item(0.61, 1, 300), item(0.6, 9, 20)], 1000, 10, Way::PRECISE).items, [1, 0]);
     }
 
     #[test]

@@ -136,6 +136,9 @@ public struct Question: Encodable, Sendable {
     public var explain: Bool
     /// Not in what the user's teams have, which is found as well otherwise.
     public var onlyOwn = false
+    /// For a brief: tell a little of everything instead of only what fits best, such as for how a
+    /// project went or in what order things were done. If nil, the words of the question decide.
+    public var wide: Bool?
 
     public init(_ question: String, limit: Int = 10, explain: Bool = false) {
         self.question = question
@@ -144,7 +147,7 @@ public struct Question: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, rules, ahead
+        case `do`, question, spaces, who, thread, since, until, limit, patience, explain, tokens, rules, ahead, wide
         case notThread = "not_thread"
         case onlyOwn = "only_own"
     }

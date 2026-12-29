@@ -428,7 +428,8 @@ impl Server {
         // What is a rule in one project may be wrong in this one.
         let own = self.space(wax, None)?.map_or(NOWHERE.into(), |(s, _)| s);
         let rules = Some(vec![own, String::new()]);
-        let ask = Ask { shelves, since, until, rules, ..Ask::new(&*r.question) };
+        let wide = r.wide.then_some(true);
+        let ask = Ask { shelves, since, until, rules, wide, ..Ask::new(&*r.question) };
         let tokens = r.tokens.unwrap_or(USUAL).clamp(LEAST, MOST);
         let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
 
@@ -537,6 +538,9 @@ struct Recall {
     until: Option<String>,
     #[serde(default, deserialize_with = "whole")]
     tokens: Option<usize>,
+    /// About a whole project. If not, the words of the question decide.
+    #[serde(default)]
+    wide: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -644,6 +648,7 @@ fn tools() -> Value {
                     "since": text("Only what was said on this day or later, such as 2026-12-01."),
                     "until": text("Only what was said on this day or earlier."),
                     "tokens": {"type": "integer", "description": "How much to give back at most. 3000 without it. Ask for more when a list has to be complete."},
+                    "wide": {"type": "boolean", "description": "True for a summary, how a project went, or in what order things were done: gives a little of everything instead of only what fits best. Ask for 8000 tokens then."},
                 },
                 "additionalProperties": false,
             },

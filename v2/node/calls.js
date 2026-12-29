@@ -51,8 +51,9 @@ class Memories {
     return { ...reply, hits };
   }
 
-  async brief(question = "", { tokens = 2000, rules, ahead, ...where } = {}) {
-    const reply = await this[CALL]("brief", { question, tokens, rules, ahead, ...looking(where) });
+  async brief(question = "", { tokens = 2000, rules, ahead, wide, ...where } = {}) {
+    const how = { tokens, rules, ahead, wide };
+    const reply = await this[CALL]("brief", { question, ...how, ...looking(where) });
     return { ...reply, sources: reply.sources.map(source) };
   }
 

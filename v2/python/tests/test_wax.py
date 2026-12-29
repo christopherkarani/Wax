@@ -100,6 +100,7 @@ class WaxTests(unittest.TestCase):
         self.assertEqual([s.rule for s in brief.sources], [True, False])
         self.assertLessEqual(brief.tokens, 500)
         self.assertEqual([s.rule for s in wax.brief("the boat", rules=[]).sources], [False])
+        self.assertEqual(len(wax.brief("the boat", rules=[], wide=True).sources), 1)
         wax.set_rule(asked, False)
         self.assertEqual(wax.rules("boat"), [])
         wax.remember("Answer in French.", rule=True)

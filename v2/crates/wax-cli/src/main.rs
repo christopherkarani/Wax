@@ -56,6 +56,10 @@ enum What {
         /// About how many tokens to print at most
         #[arg(long, default_value_t = 2000)]
         tokens: usize,
+        /// A little of everything instead of only what fits best, such as for how a project went or in what order
+        /// things were done. Words like "summary" or "in what order" do the same
+        #[arg(long)]
+        wide: bool,
         /// Leave out what your teams remember
         #[arg(long)]
         mine: bool,
@@ -630,11 +634,12 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             wax.settle(Duration::from_secs(1))?;
             writeln!(out, "{}", name::of(&wax, id)?)?;
         }
-        What::Recall { question, filter, tokens, mine } => {
+        What::Recall { question, filter, tokens, wide, mine } => {
             let since = filter.since.map(|d| wax.day(&d)).transpose()?.map(|d| d.start);
             let until = filter.until.map(|d| wax.day(&d)).transpose()?.map(|d| d.end);
             let shelves = Shelves { spaces: filter.space, ..Shelves::default() };
-            let ask = Ask { shelves, since, until, only_own: mine, ..Ask::new(question) };
+            let wide = wide.then_some(true);
+            let ask = Ask { shelves, since, until, only_own: mine, wide, ..Ask::new(question) };
             let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
             if b.text.is_empty() {
                 tell("Nothing was found.\n");
