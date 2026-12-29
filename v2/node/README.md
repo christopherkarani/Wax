@@ -38,7 +38,7 @@ await wax.rememberAll([
 
 You can ask for many things at once, and several programs can have the same store open. An open store
 does not keep your program from ending. The package runs the `wax` command, which you also get as
-`npx wax`, to give the same memory to Claude Code, Codex and other agents. The model that reads the
+`npx waxmcp`, to give the same memory to Claude Code, Codex and other agents. The model that reads the
 texts is English.
 
 ## Work on it
@@ -46,5 +46,5 @@ texts is English.
 ```sh
 cargo build --release      # in v2, makes the command
 node --test
-node scripts/pack.js dist  # packages for computers like this one
+node scripts/pack.js dist  # packages for computers like this one, or for all with ../release
 ```

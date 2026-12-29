@@ -34,5 +34,6 @@ cargo run --release --quiet --package wax-model --bin pack-model -- \
   ../crates/wax-model/data/e5-small-v2.lean dist/model.waxm
 # So that a page never gets a model that is not the one of its program.
 echo "export const MODEL = \"$(openssl dgst -sha256 -r dist/model.waxm | cut -d " " -f 1)\";" > dist/model.js
-cp ../node/calls.js ../node/calls.d.ts dist/
+cp ../node/calls.js ../node/calls.d.ts ../../LICENSE dist/
+python3 ../release/licenses.py $target dist/LICENSE-THIRD-PARTY.txt
 ls -l dist

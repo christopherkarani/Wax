@@ -755,10 +755,24 @@ fn program(agent: Agent) -> Option<PathBuf> {
 /// The path of this program, by a name that stays the same when it is updated if there is one.
 fn this_program() -> Result<PathBuf, String> {
     let this = std::env::current_exe().map_err(|e| e.to_string())?;
+    if is_borrowed(&this) {
+        return Err(
+            "this copy of Wax was only fetched to run once, and will be deleted. Install Wax first, for \
+                    example with: npm install --global waxmcp"
+                .into(),
+        );
+    }
     let same = |f: &PathBuf| f.is_absolute() && f.canonicalize().ok() == this.canonicalize().ok();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let known = std::env::split_paths(&path).filter_map(|f| Some(f.join(this.file_name()?))).find(same);
     Ok(known.unwrap_or(this))
+}
+
+/// Whether `npx`, `pnpm dlx`, `bunx` or `uvx` has put it in a folder that they clean up some day.
+fn is_borrowed(program: &Path) -> bool {
+    program.iter().filter_map(|f| f.to_str()).any(|f| {
+        matches!(f, "_npx" | "dlx" | "archive-v0") || f.starts_with("dlx-") || f.starts_with("bunx-")
+    })
 }
 
 /// Whether this is the path of a `wax` command of version 2, as far as its name tells.
@@ -983,6 +997,20 @@ mod tests {
             let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             assert_eq!(said, "the key is blue", "{command}: {}", String::from_utf8_lossy(&out.stderr));
         }
+    }
+
+    #[test]
+    fn copies_to_run_once_are_told_from_others() {
+        for kept in
+            ["/usr/lib/node_modules/waxmcp-linux-x64/bin/wax", "/home/dlxa/.local/share/uv/tools/wax/bin/wax"]
+        {
+            assert!(!is_borrowed(Path::new(kept)), "{kept}");
+        }
+        let fetched = "node_modules/waxmcp-linux-x64/bin/wax";
+        for folder in ["/home/a/.npm/_npx/0b52", "/home/a/.cache/pnpm/dlx/d5", "/tmp/bunx-0-waxmcp@latest"] {
+            assert!(is_borrowed(&Path::new(folder).join(fetched)), "{folder}");
+        }
+        assert!(is_borrowed(Path::new("/home/a/.cache/uv/archive-v0/Xq3/bin/wax")));
     }
 
     #[test]

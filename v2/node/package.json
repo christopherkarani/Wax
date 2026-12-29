@@ -1,6 +1,6 @@
 {
   "name": "waxmcp",
-  "version": "2.0.0-dev.0",
+  "version": "2.0.0-alpha.1",
   "private": true,
   "description": "Memory for AI agents, on your own computer",
   "license": "Apache-2.0",

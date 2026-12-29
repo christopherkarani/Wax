@@ -50,6 +50,9 @@ mod program {
         tls::{RootCerts, TlsConfig},
     };
 
+    #[cfg(target_env = "musl")]
+    use ureq::unversioned::transport::DefaultConnector;
+
     /// No file that Wax writes is larger, and a list of all of them is much smaller.
     const LARGEST: u64 = 256 << 20;
     /// How often to look whether there is still time for this.
@@ -77,8 +80,56 @@ mod program {
             .timeout_recv_response(Some(Duration::from_secs(60)))
             // A large file on a slow line.
             .timeout_global(Some(Duration::from_secs(600)));
+        #[cfg(target_env = "musl")]
+        return Agent::with_parts(config.build(), DefaultConnector::default(), names::Names::default());
+        #[cfg(not(target_env = "musl"))]
         config.build().into()
     });
+
+    /// A program that contains its C library asks only the servers for names. `getent`, which comes with the C
+    /// library of most Linux systems, also asks what else this one is set up with, such as for the computers
+    /// nearby, whose names end in `.local`.
+    #[cfg(target_env = "musl")]
+    mod names {
+        use std::{net::IpAddr, process::Command};
+        use ureq::{
+            Error,
+            config::Config,
+            http::Uri,
+            unversioned::{
+                resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+                transport::NextTimeout,
+            },
+        };
+
+        #[derive(Debug, Default)]
+        pub struct Names(DefaultResolver);
+
+        impl Resolver for Names {
+            fn resolve(
+                &self,
+                to: &Uri,
+                how: &Config,
+                time: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, Error> {
+                let name = to.host().filter(|n| n.to_ascii_lowercase().ends_with(".local"));
+                let port = to.port_u16().unwrap_or(if to.scheme_str() == Some("http") { 80 } else { 443 });
+                let mut all = self.empty();
+                // It says each address once for every kind of connection.
+                for ip in name.map(ask).unwrap_or_default().into_iter().take(16) {
+                    all.push((ip, port).into());
+                }
+                if all.is_empty() { self.0.resolve(to, how, time) } else { Ok(all) }
+            }
+        }
+
+        fn ask(name: &str) -> Vec<IpAddr> {
+            let said = Command::new("getent").args(["ahosts", "--", name]).output();
+            let said = said.map(|s| String::from_utf8_lossy(&s.stdout).into_owned()).unwrap_or_default();
+            let streams = said.lines().filter(|l| l.contains("STREAM"));
+            streams.filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect()
+        }
+    }
 
     /// Sends it on the side, so that nobody waits for a slow server who has something else to do by now. It may
     /// arrive all the same then.

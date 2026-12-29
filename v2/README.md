@@ -22,6 +22,7 @@ stays the released version until Wax 2 replaces it.
 languages, and [`app`](app) is an app for the Mac to try it all with. For iPhone and iPad, begin with
 [`swift/build-framework.sh`](swift/build-framework.sh), and for Android with
 [`kotlin/android.sh`](kotlin/android.sh). [`web`](web) runs all of it inside a web browser.
+[`release`](release) makes the packages of all of these.
 
 ## Build
 

@@ -1,0 +1,127 @@
+name: Wax 2 packages
+
+# Makes what people install, and tries it where they would. It publishes nothing.
+on:
+  push:
+    paths:
+      - "v2/release/**"
+      - "v2/.cargo/**"
+      - "v2/python/**"
+      - "v2/node/**"
+      - "v2/Cargo.*"
+      - ".github/workflows/v2-packages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: v2
+
+jobs:
+  computers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Get a Python of its own
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python -m venv "$RUNNER_TEMP/own"; else python3 -m venv "$RUNNER_TEMP/own"; fi
+          echo "$RUNNER_TEMP/own/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/own/Scripts" >> "$GITHUB_PATH"
+      - name: Get zig, to make files for older systems
+        if: runner.os == 'Linux'
+        run: |
+          pip install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          rustup target add "$(uname -m)-unknown-linux-gnu" "$(uname -m)-unknown-linux-musl"
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: python release/build.py dist
+      - run: python release/try.py dist
+      - name: Try them on Alpine
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: >
+          docker run --rm --volume "$PWD:/wax:ro" node:22-alpine
+          sh -c "apk add --quiet python3 py3-pip && python3 /wax/release/try.py /wax/dist"
+      # Its C library is from 2012. Node has not run there for years.
+      - name: Try them on an old Linux
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: >
+          docker run --rm --volume "$PWD:/wax:ro" "quay.io/pypa/manylinux2014_$(uname -m)"
+          /opt/python/cp312-cp312/bin/python3 /wax/release/try.py /wax/dist programs python
+      # This one is the same for all, so only one of them makes it.
+      - if: matrix.os != 'ubuntu-latest'
+        run: rm dist/waxmcp-[0-9]*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: made-on-${{ matrix.os }}
+          path: v2/dist
+          compression-level: 0
+          retention-days: 3
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-linux-android x86_64-linux-android && kotlin/android.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: made-for-android
+          path: v2/kotlin/build/wax.aar
+          compression-level: 0
+          retention-days: 3
+
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim && swift/build-framework.sh
+      - run: cd target && ditto -c -k --keepParent CWax.xcframework CWax.xcframework.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: made-for-apple
+          path: v2/target/CWax.xcframework.zip
+          compression-level: 0
+          retention-days: 3
+
+  all:
+    needs: [computers, android, apple]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: v2/made
+          pattern: made-*
+      - name: Put them together
+        run: |
+          mkdir dist
+          for file in made/*/*; do
+            if [ -e "dist/${file##*/}" ]; then echo "$file is there twice"; exit 1; fi
+            mv "$file" dist/
+          done
+          (cd dist && sha256sum -- *) | tee SHA256SUMS
+          mv SHA256SUMS dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages
+          path: v2/dist
+          compression-level: 0
