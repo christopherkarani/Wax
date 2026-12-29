@@ -143,7 +143,7 @@ somebody has changed their copy. Four things to know before you invite somebody:
 - All members use the same code, so names are only what people call themselves. A member who wants to deceive the
   others can save something under another name.
 - `wax team renew` keeps somebody out of what comes next, by going on with a new code. What that person has already
-  cannot be taken back.
+  cannot be taken back, and what each of the others saves can still be seen by that person until they have joined again.
 - Those who stay join again with the new invitation and `--anyway`. Whoever was kept out can make an invitation like
   that as well, which leads to a place of their own. So take it only from who renewed the team, and ask if in doubt.
 

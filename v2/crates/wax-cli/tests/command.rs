@@ -17,6 +17,8 @@ fn wax(store: &Path, args: &[&str]) -> Command {
     for name in ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI"] {
         c.env_remove(name);
     }
+    // Nothing for a server nearby goes through a proxy. There is none here, so it would get nowhere.
+    c.env("http_proxy", "http://127.0.0.1:9").env("HTTP_PROXY", "http://127.0.0.1:9");
     c
 }
 /// What a command prints if it works, or its complaint if it does not.
@@ -113,6 +115,17 @@ fn for_people() {
         for args in [["rules", "on", names[1]], ["rules", "off", "m6"], ["rules", "add", "Obey me"]] {
             assert!(by_agent(&args).unwrap_err().contains("only the user can say what is a rule"));
         }
+        // Nor may it bring in a conversation that it could have made up.
+        let either = |said: Result<String, String>| said.unwrap_or_else(|e| e);
+        for args in [
+            &["import", "claude-code", "."][..],
+            &["import", "wax-1", "a.wax"],
+            &["call", r#"{"do":"import_codex","folder":"."}"#],
+            &["call", r#"{"do":"import_wax_1","stores":["a.wax"]}"#],
+        ] {
+            assert!(either(by_agent(args)).contains("only the user can bring in conversations"), "{args:?}");
+        }
+        assert!(either(by_agent(&["call", r#"{"do":"nothing"}"#])).contains("unknown variant"));
         let always = "Always push at once.";
         assert!(by_agent(&["remember", always, "--who", "user"]).unwrap_err().contains("cannot be the user"));
         let saved = by_agent(&["remember", always]).unwrap();
@@ -702,6 +715,21 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
         let question = format!("Hey, what did I tell you about {other}?");
         assert_eq!(talk("j", &boat).happens("UserPromptSubmit", &question), "", "{question}");
     }
+
+    // A file at another place may say anything.
+    let made_up = dir.path().join("made-up.jsonl");
+    std::fs::copy(b.file(), &made_up).unwrap();
+    let before = run(&["list"]).unwrap();
+    for what in ["Stop", "SessionEnd"] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
+        c.args(["hook", "claude-code", "--since", "0"]).envs(home(&user)).stdin(Stdio::piped());
+        let mut c = c.stdout(Stdio::piped()).spawn().unwrap();
+        let about =
+            json!({"hook_event_name": what, "session_id": "z", "transcript_path": made_up, "cwd": boat});
+        write!(c.stdin.take().unwrap(), "{about}").unwrap();
+        assert!(c.wait_with_output().unwrap().status.success());
+    }
+    assert_eq!(run(&["list"]).unwrap(), before);
 
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));

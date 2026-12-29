@@ -220,6 +220,14 @@ impl Setup {
                         \"npm install --global\" or \"uv tool install\" and the same package, and connect that one."
                 .into());
         }
+        // In quotes too, PowerShell and cmd put something else in the place of what these begin.
+        if cfg!(windows)
+            && let Some(word) = self.wax.iter().find(|w| w.contains(['$', '`', '%']))
+        {
+            return Err(format!(
+                "{word} has a $, a ` or a % in it, which Windows does not leave as it is. Give it another name."
+            ));
+        }
         let state = self.state()?;
         let name = self.agent.name();
         if let (Some(other), false) = (state.other(), replace) {
@@ -771,8 +779,10 @@ fn this_program() -> Result<PathBuf, String> {
 /// Whether `npx`, `pnpm dlx`, `bunx`, `uvx` or `pipx run` has put it in a folder that they clean up some day.
 fn is_borrowed(program: &Path) -> bool {
     let folders: Vec<_> = program.iter().filter_map(|f| f.to_str()).collect();
-    let alone =
-        |f: &&str| matches!(*f, "_npx" | "archive-v0") || f.starts_with("dlx-") || f.starts_with("bunx-");
+    // These two have a number after them.
+    let numbered =
+        |f: &str, name| f.strip_prefix(name).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+    let alone = |f: &&str| matches!(*f, "_npx" | "archive-v0") || numbered(f, "dlx-") || numbered(f, "bunx-");
     let in_another = |f: &[&str]| match f {
         [pnpm, "dlx"] => pnpm.starts_with("pnpm"),
         [".cache" | "Caches", "pipx"] | ["pipx", ".cache" | "Cache"] => true,
@@ -1018,7 +1028,7 @@ mod tests {
     fn copies_to_run_once_are_told_from_others() {
         for kept in [
             "/usr/lib/node_modules/waxmcp-linux-x64/bin/wax",
-            "/home/dlx/.local/share/uv/tools/wax/bin/wax",
+            "/home/dlx-team/.local/share/uv/tools/wax/bin/wax",
             "/home/pipx/.local/pipx/venvs/wax/bin/wax",
         ] {
             assert!(!is_borrowed(Path::new(kept)), "{kept}");

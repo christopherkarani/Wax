@@ -105,6 +105,8 @@ fn claude_code(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<St
             let wax = quick(folder)?;
             fitting(&wax, now, &here(&wax)?, length)
         }
+        // Somebody may have made up what the user says in a file at another place.
+        "Stop" | "SessionEnd" if !is_in(transcript, Agent::ClaudeCode.conversations()) => Ok(None),
         "Stop" => {
             // Claude Code writes the last answer down at about the same time as it runs this.
             std::thread::sleep(Duration::from_millis(500));
@@ -115,7 +117,7 @@ fn claude_code(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<St
             Ok(None)
         }
         // It is about to end, and does not wait for long.
-        "SessionEnd" if transcript.exists() => {
+        "SessionEnd" => {
             quick(folder)?.follow_claude_code(transcript, since)?;
             Ok(None)
         }
@@ -151,7 +153,7 @@ fn codex(folder: &Path, now: &Moment, since: i64) -> wax::Result<Option<String>>
             let wax = Wax::open(folder, Reader::bundled())?;
             wax.save_answer(heard, now.last_assistant_message.as_deref().unwrap_or(""), since)?;
             // Once in each conversation is enough.
-            if !heard.asked_before(|_| true) {
+            if !heard.asked_before(|_| true) && is_in(transcript, Agent::Codex.conversations()) {
                 wax.follow_codex(heard, since)?;
             }
             share(&wax, LONG);
@@ -268,6 +270,13 @@ fn shorter(
         }
         tokens = tokens * 3 / 4;
     }
+}
+
+/// Whether a file is in this folder, wherever links lead.
+fn is_in(file: &Path, folder: Result<PathBuf, String>) -> bool {
+    let whole = |f: &Path| f.canonicalize().ok();
+    let folder = folder.ok().and_then(|f| whole(&f));
+    whole(file).zip(folder).is_some_and(|(file, folder)| file.starts_with(folder))
 }
 
 /// Whether a text is long enough to look something up for.

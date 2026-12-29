@@ -189,7 +189,11 @@ impl Store {
                     return Err(not_a_store());
                 }
             }
-            private_file(&file)?;
+            // SQLite gives the files that it puts beside it the same rights.
+            match private_file(&file, false) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
         }
         let prepared = connect(&file, patience).and_then(|mut c| {
             let this = log::prepare(&mut c, folder, patience)?;
@@ -276,7 +280,7 @@ fn begin(c: &Connection, patience: Duration) -> Result<Transaction<'_>> {
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Makes a folder that only this user can look into, and any that it has to be in.
-fn private_folder(folder: &Path) -> std::io::Result<()> {
+pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     let mut make = std::fs::DirBuilder::new();
     make.recursive(true);
     #[cfg(unix)]
@@ -284,17 +288,18 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
     make.create(folder)
 }
 
-/// Makes an empty file that only this user can read, unless there is one. SQLite gives the files
-/// that it puts beside it the same rights.
-fn private_file(file: &Path) -> std::io::Result<()> {
+/// Makes a file that only this user can read, and which must not be there yet unless it may be written `over`.
+pub fn private_file(file: &Path, over: bool) -> std::io::Result<File> {
     let mut make = File::options();
-    make.write(true).create_new(true);
+    make.write(true);
+    if over {
+        make.create(true).truncate(true)
+    } else {
+        make.create_new(true)
+    };
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut make, 0o600);
-    match make.open(file) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(()),
-    }
+    make.open(file)
 }
 
 fn connect(file: &Path, patience: Duration) -> Result<Connection> {

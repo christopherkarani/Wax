@@ -86,8 +86,9 @@ impl Kept {
         // Whoever reads it at the same time finds the old one or the new one.
         let new = file.with_extension(format!("new-{}", std::process::id()));
         let write = || {
-            fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
-            fs::write(&new, serde_json::to_vec_pretty(&all)?)?;
+            wax::private_folder(file.parent().unwrap_or(Path::new(".")))?;
+            // The command that writes notes may have a key in it.
+            wax::private_file(&new, true)?.write_all(&serde_json::to_vec_pretty(&all)?)?;
             fs::rename(&new, &file)
         };
         write().map_err(|e| format!("{}: {e}", file.display()))
@@ -286,7 +287,7 @@ pub fn begin(store: &Path) -> Result<(), String> {
 fn one_at_a_time() -> Result<Option<File>, String> {
     let usual = usual_store().ok_or("it is not clear where your files are")?;
     let open = || {
-        fs::create_dir_all(usual.parent().unwrap_or(Path::new(".")))?;
+        wax::private_folder(usual.parent().unwrap_or(Path::new(".")))?;
         File::options()
             .read(true)
             .write(true)

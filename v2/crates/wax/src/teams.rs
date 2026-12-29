@@ -38,7 +38,7 @@ use std::{
     sync::{Arc, MutexGuard, Weak},
     time::{Duration, Instant, SystemTime},
 };
-use wax_store::{Alone, Code, LONGEST_SUGGESTION};
+use wax_store::{Alone, Code, LONGEST_SUGGESTION, private_file, private_folder};
 
 /// The longest name of a team or of somebody in it, in characters.
 const LONGEST_NAME: usize = 40;
@@ -485,7 +485,7 @@ fn write(folder: &Path, number: u64, a: &About) -> Result<()> {
     // Another name each time, because another program may be doing the same.
     let any = RandomState::new().hash_one(number);
     let new = folder.join(format!(".{number}-{any:x}"));
-    let done = private(&new, true).and_then(|mut f| {
+    let done = private_file(&new, true).and_then(|mut f| {
         io::Write::write_all(&mut f, &serde_json::to_vec(a)?)?;
         f.sync_all()?;
         drop(f);
@@ -495,20 +495,6 @@ fn write(folder: &Path, number: u64, a: &About) -> Result<()> {
         let _ = fs::remove_file(&new);
     }
     Ok(done?)
-}
-
-/// Opens a file that only this user can read, and which must not be there yet unless it may be written `over`.
-fn private(file: &Path, over: bool) -> io::Result<fs::File> {
-    let mut make = fs::File::options();
-    make.write(true);
-    if over {
-        make.create(true).truncate(true)
-    } else {
-        make.create_new(true)
-    };
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut make, 0o600);
-    make.open(file)
 }
 
 /// Takes the stores of teams away that the user has left, or never quite joined. Another program may still have one of
@@ -662,14 +648,14 @@ impl Wax {
         }
         self.shared.store()?;
         let folder = self.shared.teams_folder();
-        fs::create_dir_all(&folder)?;
+        private_folder(&folder)?;
         let taken = fs::read_dir(&folder)?.filter_map(|f| {
             let name = f.ok()?.file_name();
             let name = name.to_str()?;
             name.strip_suffix(".json").unwrap_or(name).parse::<u64>().ok()
         });
         let mut number = taken.max().unwrap_or(0) + 1;
-        while let Err(e) = private(&about(&folder, number), false) {
+        while let Err(e) = private_file(&about(&folder, number), false) {
             if e.kind() != io::ErrorKind::AlreadyExists {
                 return Err(e.into());
             }
@@ -762,7 +748,8 @@ impl Wax {
     pub fn invitation(&self) -> Result<String> {
         let t = self.shared.team.clone().ok_or(NOT_A_TEAM)?;
         let s = self.sharing()?.ok_or(Error::Invalid("this team is not shared"))?;
-        Ok(Invitation { id: t.id, name: t.name, code: s.code.to_string(), server: s.server }.to_string())
+        // Without the key of the server. It takes none to join, and with it they could begin stores of their own there.
+        Ok(Invitation { id: t.id, name: t.name, code: s.code.to_string(), server: s.address() }.to_string())
     }
 
     /// Has the team go on with another code and in another place, so that somebody who is not to be in it any more gets

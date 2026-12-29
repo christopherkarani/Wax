@@ -822,6 +822,13 @@ fn only_the_user_can_read_a_store() {
         for f in ["log.db", "log.db-wal", "log.db-shm"] {
             assert_eq!(mode(&folder.join(f)), 0o600, "{f}");
         }
+        // What is in there says much about the words.
+        s.save(&(0..40).map(|i| said(format!("boat {i}"))).collect::<Vec<_>>()).unwrap();
+        settle(&s);
+        let index = std::fs::read_dir(folder.join("index")).unwrap().map(|f| f.unwrap().path());
+        let modes: Vec<_> =
+            index.map(|f| (mode(&f), f)).filter(|f| f.1.extension() == Some("seg".as_ref())).collect();
+        assert!(!modes.is_empty() && modes.iter().all(|f| f.0 == 0o600), "{modes:?}");
     }
     assert_eq!(mode(&dir.path().join("some/where")), 0o700);
 }

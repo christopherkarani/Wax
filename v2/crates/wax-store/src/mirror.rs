@@ -296,7 +296,7 @@ impl Store {
         // What was to take the place of a file may be lost with the folder.
         self.stay()?;
         for within in ["log", "devices"] {
-            fs::create_dir_all(folder.join(within))?;
+            crate::private_folder(&folder.join(within))?;
         }
         let id = crate::Id(s.code.place());
         let what = Whose {

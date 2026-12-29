@@ -588,6 +588,10 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
         _ => {}
     }
     match &mut command.what {
+        // It could have made up what the user says in there.
+        What::Import { .. } if is_agent() => {
+            return Err("an agent runs this command, and only the user can bring in conversations, in a terminal where no agent runs commands or in the Wax app".to_owned().into());
+        }
         What::Import { from: Origin::ClaudeCode { folder } } => find(Agent::ClaudeCode, folder)?,
         What::Import { from: Origin::Codex { folder } } => find(Agent::Codex, folder)?,
         What::Import { from: Origin::Wax1 { stores } } if stores.is_empty() => {

@@ -683,6 +683,12 @@ pub fn object(text: &str) -> serde_json::Result<Map<String, Value>> {
     })
 }
 
+/// Whether there is a request that says `what` in its `do`.
+pub fn knows(what: &str) -> bool {
+    let without_more = serde_json::from_value::<Request>(json!({ "do": what }));
+    without_more.map_or_else(|e| !e.to_string().contains("unknown variant"), |_| true)
+}
+
 /// JSON without halves of characters. A program writes those if it cuts a text in the middle of an
 /// emoji, but strictly they are not allowed.
 pub fn mended(text: &str) -> String {

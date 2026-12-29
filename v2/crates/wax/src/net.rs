@@ -45,8 +45,8 @@ mod program {
         time::Duration,
     };
     use ureq::{
-        Agent, SendBody,
-        http::Request,
+        Agent, AsSendBody, Body, SendBody,
+        http::{Request, Response},
         tls::{RootCerts, TlsConfig},
     };
 
@@ -177,14 +177,22 @@ mod program {
         format!("its certificate is not valid: {wrong}")
     }
 
+    /// What is not encrypted on its way is for a server nearby, so it must not go through a proxy, which may be anywhere.
+    fn send_near(asked: Request<impl AsSendBody>) -> Result<Response<Body>, ureq::Error> {
+        if asked.uri().scheme_str() == Some("https") {
+            return AGENT.run(asked);
+        }
+        AGENT.run(AGENT.configure_request(asked).proxy(None).build())
+    }
+
     fn ask(letter: Letter) -> Result<Reply, ureq::Error> {
         let mut asked = Request::builder().method(letter.method).uri(letter.url);
         for (name, value) in letter.headers {
             asked = asked.header(name, value);
         }
         let mut reply = match letter.body {
-            Some(body) => AGENT.run(asked.body(&body[..])?)?,
-            None => AGENT.run(asked.body(SendBody::none())?)?,
+            Some(body) => send_near(asked.body(&body[..])?)?,
+            None => send_near(asked.body(SendBody::none())?)?,
         };
         let of = |name: &str| reply.headers().get(name).and_then(|v| v.to_str().ok()).map(Into::into);
         let (version, room) = (of("etag"), of("wax-room"));

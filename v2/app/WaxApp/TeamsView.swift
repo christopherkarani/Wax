@@ -161,7 +161,7 @@ private struct RenewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Keep Somebody Out of \(team.name)").font(.headline)
-            Text("The team goes on with a new code. Everybody who is to stay needs the new invitation. Whoever does not get it keeps what is in the team now, but gets nothing new.")
+            Text("The team goes on with a new code. Everybody who is to stay needs the new invitation. Whoever does not get it keeps what is in the team now, and can still see what each of the others saves until that one has joined again. After that, nothing new.")
                 .fixedSize(horizontal: false, vertical: true)
             if let place, !place.isFileURL {
                 Text("Through \(short(place))").font(.callout.monospaced())

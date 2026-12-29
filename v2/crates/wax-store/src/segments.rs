@@ -616,7 +616,7 @@ impl Store {
             if !passages.is_empty() {
                 let index = self.folder.join("index");
                 let part = index.join(&file).with_extension("part");
-                let mut f = File::create(&part)?;
+                let mut f = crate::private_file(&part, true)?;
                 f.write_all(&Segment::build(passages, self.codes.vocabulary, self.codes.model))?;
                 f.sync_all()?;
                 fs::rename(&part, index.join(&file))?;

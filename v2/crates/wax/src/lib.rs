@@ -49,6 +49,6 @@ pub use teams::{Team, Through, teams_in};
 pub use wax_1::{Moved, wax_1_stores};
 pub use wax_store::{
     Code, Device, Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Sharing, Shelves,
-    Stats, Synced, Who,
+    Stats, Synced, Who, private_file, private_folder,
 };
 pub use when::only_names_a_time;

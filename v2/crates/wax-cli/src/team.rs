@@ -173,7 +173,11 @@ pub fn run(wax: &Wax, what: Option<Together>, out: &mut impl Write) -> Outcome {
                 out,
                 "They join with it once more, with --anyway. Tell them yourself that it is from you."
             )?;
-            writeln!(out, "Whoever does not get it keeps what is in the team now, but gets nothing new.")?;
+            writeln!(
+                out,
+                "Whoever does not get it keeps what is in the team now, and can still see what each of the others"
+            )?;
+            writeln!(out, "saves until that one has joined again. After that, nothing new.")?;
         }
         Some(Together::Leave { team, yes, anyway }) => {
             let t = known(wax, &team)?;

@@ -5,6 +5,7 @@ can be compared with others."""
 import ast
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -350,9 +351,16 @@ def numbers(value):
 
 
 def is_yes(said):
-    """Whether a judge says yes. What it begins with counts, and otherwise its last word on it."""
-    all = re.findall(r"\b(?:yes|no)\b", said.lower())
-    return bool(all) and all[0 if re.match(r"\W*(yes|no)\b", said.lower()) else -1] == "yes"
+    """Whether a judge says yes. Most only say that or no. Of what others say, their verdict counts."""
+    said = said.lower().replace("_", " ").replace("yes or no", "")
+    verdict = re.findall(r"\b(?:answer|label|judge?ment|verdict|conclusion)\b\W*(?:is\b)?\W*(yes|no)\b", said)
+    begins = re.match(r"\W*(yes|no)\b(?! doubt)", said)
+    # Such as "It does not contain it. No."
+    ends = re.search(r"\b(yes|no)\W*$", said)
+    found = verdict[-1] if verdict else begins[1] if begins else ends[1] if ends else None
+    if found is None:
+        print(f"  taken for a no, because it says neither: {said.strip()[-200:]}", file=sys.stderr)
+    return found == "yes"
 
 
 def points(said):

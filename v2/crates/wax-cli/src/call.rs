@@ -61,6 +61,15 @@ fn is_for_agents(wax: &Wax, request: &mut Map<String, Value>) -> Result<(), &'st
             all.filter_map(Value::as_object_mut).try_for_each(not_the_user)
         }
         "correct" => not_the_user(request),
+        "forget" | "recall" | "brief" | "rules" | "suggestions" | "get" | "history" | "list" | "spaces"
+        | "stats" | "settle" | "check" | "sharing" | "sync" | "teams" | "shared_with" | "has_secrets"
+        | "notes_wanted" | "pause" | "wait_for_pause" | "resume" => Ok(()),
+        // It could have made up what the user says in there.
+        "import_claude_code" | "import_codex" | "import_wax_1" => {
+            Err("an agent runs this program, and only the user can bring in conversations")
+        }
+        // Something new is for the user until it says otherwise here. What there is not gets the usual answer.
+        _ if wax::json::knows(&what) => Err("an agent runs this program, and only the user can ask for this"),
         _ => Ok(()),
     }
 }
