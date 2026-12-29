@@ -49,3 +49,4 @@ pub use wax_store::{
     Code, Device, Entry, Error, Forgotten, Id, Moment, New, Page, Result, Rule, Saved, Sharing, Shelves,
     Stats, Synced, Who,
 };
+pub use when::only_names_a_time;

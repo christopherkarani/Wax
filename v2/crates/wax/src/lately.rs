@@ -101,8 +101,12 @@ impl Wax {
         let mut brief = Brief { complete, ..Brief::default() };
         // Headings are not counted above, so perhaps the last ones do not fit.
         while !(chosen.is_empty() && rules.all.is_empty()) {
-            let told =
-                chosen.iter().map(|(entry, part)| Told { entry, score: 0.0, parts: vec![part.clone()] });
+            let told = chosen.iter().map(|(entry, part)| Told {
+                entry,
+                score: 0.0,
+                timely: false,
+                parts: vec![part.clone()],
+            });
             let next = self.written(rules, told.collect(), how)?;
             if next.tokens <= room {
                 brief = Brief { complete, ..next };

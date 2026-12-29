@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use wax::{Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked};
+use wax::{Ask, Brief, Heard, NOWHERE, Reader, Room, Shelves, Wax, Who, asked, only_names_a_time};
 
 /// Tokens for what was said last, and for what fits the first question. An agent can ask for more.
 const LATELY: usize = 1000;
@@ -222,7 +222,9 @@ fn fitting(
     let head = "This was said in earlier conversations on this computer and may bear on the question, from the memory of Wax.";
     shorter(head, FITTING, length, |tokens| {
         let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
-        let fits = b.sources.iter().any(|s| s.score >= FITS);
+        // "What did we do yesterday?" has no words that anything could fit.
+        let of_then = only_names_a_time(&now.prompt);
+        let fits = b.sources.iter().any(|s| s.score >= FITS || of_then && s.timely);
         Ok(if fits { b } else { Brief::default() })
     })
 }

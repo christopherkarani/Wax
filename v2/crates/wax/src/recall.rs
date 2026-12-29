@@ -1,6 +1,6 @@
 //! Asking the store something.
 
-use crate::Wax;
+use crate::{Wax, only_names_a_time};
 use std::{
     collections::HashSet,
     ops::Range,
@@ -57,7 +57,7 @@ impl Ask {
     }
 
     pub(crate) fn is_wide(&self) -> bool {
-        self.wide.unwrap_or_else(|| sounds_wide(&self.question))
+        self.wide.unwrap_or_else(|| sounds_wide(&self.question) || only_names_a_time(&self.question))
     }
 }
 

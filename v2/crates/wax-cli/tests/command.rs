@@ -674,9 +674,13 @@ fn conversations_are_saved_and_begin_with_what_was_said() {
     let told = talk("e", &car).happens("SessionStart", "");
     assert!(!told.is_empty() && !told.contains("Seabird") && !told.contains("At the top"), "{told}");
 
-    // Something about today is not told only because it was said today.
-    let other = "Did the unit tests of the parser pass today?";
+    // Something about a day is not told only because it was said on that day.
+    let other = "Did the unit tests of the parser pass on 28 December 2026?";
     assert_eq!(talk("f", &boat).happens("UserPromptSubmit", other), "");
+    // Unless that is all that the question asks for.
+    let told = talk("g", &boat).happens("UserPromptSubmit", "What did we do on 28 December 2026?");
+    assert!(told.contains("The hull is dark blue now") && told.contains("The mast has to be"), "{told}");
+    assert_eq!(talk("h", &boat).happens("UserPromptSubmit", "What did we do in March 2025?"), "");
 
     // Nothing that goes wrong may look like an objection to Claude Code.
     let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));

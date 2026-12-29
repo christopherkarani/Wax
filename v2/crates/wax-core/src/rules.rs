@@ -488,15 +488,14 @@ fn is_cheer(w: &[&str]) -> bool {
         ["keep", "up", "the", _, "work", rest @ ..] => no_more(rest),
         ["never" | "ever", "give", "up", rest @ ..] | ["never" | "ever", "quit", rest @ ..] => matches!(
             rest,
-            // "Never give up, Ana!"
-            [] | [",", _]
-                | ["on", "you" | "yourself" | "hope" | "love" | "life"]
+            [] | ["on", "you" | "yourself" | "hope" | "love" | "life"]
                 | ["on", "what", "you", "love"]
                 | ["on", "your", "dream" | "dreams" | "goal" | "goals" | "passion" | "passions"]
         ),
         ["never" | "ever", "hesitate", "to", "reach", "out", rest @ ..]
         | ["hesitate", "to", "reach", "out", rest @ ..] => {
-            matches!(rest, [] | ["to", "me" | "us"] | ["if", "you", "need", ..]) && no_more(rest)
+            matches!(rest, [] | ["to", "me" | "us"] | ["if", "you", "need", _] | ["if", "you", "need", _, _])
+                && no_more(rest)
         }
         _ => false,
     }
@@ -651,6 +650,8 @@ mod tests {
             "Always run the tests before you commit.",
             "Never give up after one try.",
             "Never quit on a failing test.",
+            "Never give up, retry.",
+            "Never hesitate to reach out if you need credentials, ask instead of guessing.",
             "Never give up on your first failing test, look for the cause.",
             "Never give up on life support for old browsers.",
             "Always retry the upload three times and never give up.",
@@ -712,7 +713,6 @@ mod tests {
             "Never mind.",
             "Never say never!",
             "Never give up!",
-            "Never give up, Ana!",
             "Never give up on your dreams.",
             "Don't ever quit on what you love.",
             "Keep up the great work, and here's hoping for more like this in the future!",

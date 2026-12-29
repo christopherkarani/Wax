@@ -212,8 +212,6 @@ fn forgotten_text_is_nowhere_on_disk() {
     }
 }
 
-/// Two handles on one store, as two programs would have, do everything there is to do in a random
-/// order. A search must always find exactly what one over the bare log would.
 #[test]
 fn waits_for_other_upkeep_to_forget_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -240,6 +238,8 @@ fn waits_for_other_upkeep_to_forget_at_once() {
     }
 }
 
+/// Two handles on one store, as two programs would have, do everything there is to do in a random
+/// order. A search must always find exactly what one over the bare log would.
 #[test]
 fn the_index_always_agrees_with_the_log() {
     for seed in 0..12 {

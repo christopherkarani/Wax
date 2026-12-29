@@ -57,11 +57,13 @@ async function ask(question) {
   $("took").textContent = hits.length
     ? `${time}${waited}. The bars compare how well each one fits.`
     : "There is nothing in here yet.";
+  // The first need not have the most, if the question names a time.
+  const most = Math.max(...hits.map((hit) => hit.score));
   $("hits").replaceChildren(
     ...hits.map((hit) => {
       const bar = element("span", "", { className: "bar", title: hit.score.toFixed(2) });
       const fill = element("i", "");
-      fill.style.width = `${Math.round(Math.max(0, hit.score / hits[0].score) * 100)}%`;
+      fill.style.width = `${Math.round(Math.max(0, hit.score / most) * 100)}%`;
       bar.append(fill);
       return item(element("span", hit.text), bar);
     }),

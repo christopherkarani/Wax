@@ -110,6 +110,8 @@ enum Gap {
     Joined,
     /// With something else and no space, as in 2023.1 or v3_12.
     Glued,
+    /// With a bracket, as in "1) May I ask?".
+    Closed,
 }
 
 struct Words<'a> {
@@ -117,11 +119,13 @@ struct Words<'a> {
     gaps: Vec<Gap>,
     /// Whether it is written with a capital letter.
     capital: Vec<bool>,
+    /// Whether it stands behind an apostrophe, as in Dec '25.
+    short: Vec<bool>,
 }
 impl<'a> Words<'a> {
     /// `lower` is `text` in small letters.
     fn new(text: &str, lower: &'a str) -> Self {
-        let mut words = Self { all: Vec::new(), gaps: Vec::new(), capital: Vec::new() };
+        let mut words = Self { all: Vec::new(), gaps: Vec::new(), capital: Vec::new(), short: Vec::new() };
         let mut start = 0;
         while let Some(n) = lower[start..].find(char::is_alphanumeric) {
             start += n;
@@ -129,9 +133,11 @@ impl<'a> Words<'a> {
             let end = start + rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len());
             words.all.push(&lower[start..end]);
             words.capital.push(text.as_bytes()[start].is_ascii_uppercase());
+            words.short.push(lower[..start].ends_with(['\'', '’']));
             let mut next = lower[end..].chars();
             let (gap, after) = (next.next(), next.next());
             words.gaps.push(match gap {
+                Some(')' | ']') => Gap::Closed,
                 _ if !after.is_some_and(char::is_alphanumeric) => Gap::Apart,
                 Some('-' | '/' | '–') => Gap::Joined,
                 Some('.' | '_' | ':' | '@' | '#' | '=' | '+') => Gap::Glued,
@@ -143,6 +149,9 @@ impl<'a> Words<'a> {
     }
     fn gap(&self, i: usize) -> Gap {
         self.gaps.get(i).copied().unwrap_or(Gap::Apart)
+    }
+    fn is_short(&self, i: usize) -> bool {
+        self.short.get(i) == Some(&true)
     }
     fn is_joined(&self, i: usize) -> bool {
         self.gap(i) == Gap::Joined
@@ -170,28 +179,33 @@ impl<'a> Words<'a> {
     }
     fn year(&self, i: usize) -> Option<i64> {
         let w = self.at(i);
+        if w.len() == 2 && self.is_short(i) {
+            return w.parse().ok().map(|n: i64| 2000 + n);
+        }
         let year = (w.len() == 4 && !self.is_part(i)).then(|| w.parse().ok()).flatten()?;
         // In 2024 lines of code.
-        let counts = matches!(
-            self.at(i + 1),
-            "lines"
-                | "files"
-                | "rows"
-                | "tests"
-                | "tokens"
-                | "bytes"
-                | "items"
-                | "entries"
-                | "records"
-                | "words"
-        );
-        ((1970..2200).contains(&year) && !counts).then_some(year)
+        const COUNTED: [&str; 10] =
+            ["lines", "files", "rows", "tests", "tokens", "bytes", "items", "entries", "records", "words"];
+        ((1970..2200).contains(&year) && !COUNTED.contains(&self.at(i + 1))).then_some(year)
+    }
+    /// The year of a month or a day, such as 2023, last year or "of last year", and how many words it takes.
+    fn year_of(&self, i: usize, today: Day) -> (Option<i64>, usize) {
+        let of = (self.at(i) == "of") as usize;
+        let present = date(today).0;
+        match (self.at(i + of), self.at(i + of + 1)) {
+            ("last", "year") => (Some(present - 1), of + 2),
+            ("this", "year") => (Some(present), of + 2),
+            _ => match self.year(i + of) {
+                Some(year) => (Some(year), of + 1),
+                None => (None, 0),
+            },
+        }
     }
     /// 4, or 4th.
     fn of_month(&self, i: usize) -> Option<u32> {
         let w = self.at(i);
         let w = ORDINAL.iter().find_map(|end| w.strip_suffix(end)).unwrap_or(w);
-        let n = (w.len() <= 2 && !self.is_part(i)).then(|| w.parse().ok()).flatten()?;
+        let n = (w.len() <= 2 && !self.is_part(i) && !self.is_short(i)).then(|| w.parse().ok()).flatten()?;
         (1..=31).contains(&n).then_some(n)
     }
     /// One day of a month or several, as in 5-7, 5 to 7, or 5 and 7: the first, the last, and how many words that takes.
@@ -209,27 +223,21 @@ impl<'a> Words<'a> {
         if !matches!(self.at(i), "may" | "march" | "mar") || self.capital[i] {
             return true;
         }
-        let first = days.map_or(i, |d| d.min(i));
-        let after_on = matches!(
-            self.before(first, 1),
-            "on" | "in"
-                | "since"
-                | "before"
-                | "after"
-                | "between"
-                | "from"
-                | "until"
-                | "till"
-                | "by"
-                | "during"
-                | "last"
-        );
+        let (before, after) = (self.before(days.map_or(i, |d| d.min(i)), 1), self.at(end));
         match days {
-            Some(d) => after_on || self.at(end).is_empty() || ORDINAL.iter().any(|e| self.at(d).ends_with(e)),
-            None => {
-                after_on
-                    && !matches!(self.at(end), "be" | "not" | "have" | "also" | "i" | "we" | "you" | "it")
+            // Which of the 3 may I delete?
+            Some(d) if d < i => {
+                let is_day = ORDINAL.iter().any(|e| self.at(d).ends_with(e)) || after.is_empty();
+                is_day
+                    || ["on", "since", "before", "after", "between", "from", "until", "till", "by"]
+                        .contains(&before)
             }
+            // Did it say it may 2 times?
+            Some(_) => !["it", "that", "this", "which", "who", "i", "you", "he", "she", "we", "they"]
+                .contains(&before),
+            // This may fail.
+            None if before == "this" => after.is_empty(),
+            None => !["be", "not", "have", "also"].contains(&after),
         }
     }
     fn count(&self, i: usize) -> Option<i64> {
@@ -268,33 +276,168 @@ struct Named {
     end: usize,
 }
 
+/// Words that say nothing about what somebody wants to know, only that it is about what was said or done.
+const PLAIN: [&str; 105] = [
+    "a",
+    "about",
+    "again",
+    "all",
+    "an",
+    "and",
+    "any",
+    "anything",
+    "are",
+    "ask",
+    "asked",
+    "at",
+    "been",
+    "build",
+    "built",
+    "can",
+    "change",
+    "changed",
+    "continue",
+    "could",
+    "decide",
+    "decided",
+    "did",
+    "discuss",
+    "discussed",
+    "do",
+    "does",
+    "doing",
+    "done",
+    "everything",
+    "finish",
+    "finished",
+    "fix",
+    "fixed",
+    "for",
+    "from",
+    "get",
+    "give",
+    "go",
+    "going",
+    "had",
+    "happen",
+    "happened",
+    "has",
+    "have",
+    "hello",
+    "hey",
+    "hi",
+    "how",
+    "i",
+    "in",
+    "is",
+    "it",
+    "know",
+    "learn",
+    "learned",
+    "leave",
+    "left",
+    "let",
+    "list",
+    "made",
+    "make",
+    "me",
+    "my",
+    "now",
+    "of",
+    "off",
+    "ok",
+    "on",
+    "our",
+    "please",
+    "recap",
+    "remember",
+    "remind",
+    "s",
+    "said",
+    "say",
+    "show",
+    "so",
+    "start",
+    "started",
+    "stop",
+    "stopped",
+    "summary",
+    "talk",
+    "talked",
+    "tell",
+    "that",
+    "the",
+    "there",
+    "to",
+    "told",
+    "up",
+    "us",
+    "was",
+    "we",
+    "went",
+    "were",
+    "what",
+    "where",
+    "which",
+    "with",
+    "work",
+    "worked",
+    "working",
+];
+
+/// Whether a question asks for nothing but what was at some time, such as "What did we do yesterday?".
+pub fn only_names_a_time(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    let mut any = false;
+    let is_plain = sentences(question, &lower).into_iter().all(|sentence| {
+        let w = Words::new(&question[sentence.clone()], &lower[sentence]);
+        // Whatever day it is, the same words say so.
+        let times = in_sentence(&w, 20_000);
+        any |= !times.is_empty();
+        let of_time = |i: usize| times.iter().any(|t| (t.first..t.end).contains(&i));
+        (0..w.all.len()).all(|i| PLAIN.contains(&w.at(i)) || of_time(i))
+    });
+    any && is_plain
+}
+
 /// All days that a question names, as somebody says it who asks on the day `today`. Only in English, except for days
 /// such as 2026-12-28.
 pub(crate) fn named(question: &str, today: Day) -> Vec<Days> {
     let lower = question.to_ascii_lowercase();
     let mut all: Vec<Days> = Vec::new();
-    for sentence in sentences(&lower) {
+    for sentence in sentences(question, &lower) {
         let w = Words::new(&question[sentence.clone()], &lower[sentence]);
-        for days in in_sentence(&w, today) {
-            if !all.contains(&days) {
-                all.push(days);
-            }
-            if all.len() > MOST {
-                return Vec::new();
-            }
+        all.extend(in_sentence(&w, today).into_iter().map(|n| n.days));
+        if all.len() > MOST {
+            return Vec::new();
         }
     }
+    let mut there = Vec::new();
+    all.retain(|d| {
+        !there.contains(d) && {
+            there.push(*d);
+            true
+        }
+    });
     all
 }
 
-/// Where each sentence or line is, for "Fix this. May I ask why?" says nothing about a month.
-fn sentences(lower: &str) -> Vec<std::ops::Range<usize>> {
+/// Where each sentence is, for "Fix this. May I ask why?" says nothing about a month.
+fn sentences(text: &str, lower: &str) -> Vec<std::ops::Range<usize>> {
     let mut all = Vec::new();
     let mut start = 0;
     for (i, c) in lower.char_indices() {
         let next = i + c.len_utf8();
         let is_end = match c {
-            '\n' => true,
+            // Not where a long line was only broken.
+            '\n' => {
+                let line = text[next..].split('\n').next().unwrap_or("");
+                let goes_on = |c: char| {
+                    c.is_lowercase()
+                        || c.is_uppercase() && MONTHS.iter().any(|m| lower[next..].starts_with(&m[..3]))
+                };
+                !line.starts_with(goes_on)
+            }
             '?' | '!' | ';' | ':' | '.' => {
                 // Not after "Dec. 4".
                 let word = lower[start..i].rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
@@ -313,7 +456,7 @@ fn sentences(lower: &str) -> Vec<std::ops::Range<usize>> {
     all
 }
 
-fn in_sentence(w: &Words, today: Day) -> Vec<Days> {
+fn in_sentence(w: &Words, today: Day) -> Vec<Named> {
     let mut all: Vec<Named> = Vec::new();
     let mut i = 0;
     while i < w.all.len() {
@@ -361,7 +504,7 @@ fn in_sentence(w: &Words, today: Day) -> Vec<Days> {
             some.push(one);
         }
     }
-    some.into_iter().map(|s| s.days).collect()
+    some
 }
 
 /// Whether it is from one to another.
@@ -401,31 +544,36 @@ fn on_calendar(w: &Words, i: usize, today: Day, after: Option<usize>) -> Option<
         return (!is_part).then(|| (whole(year, month), 2));
     }
     if let Some(year) = w.year(i) {
-        let is_named = matches!(w.before(i, 1), "in" | "during" | "of" | "since" | "year" | "early" | "late");
+        let is_named = match w.before(i, 1) {
+            "in" | "during" | "of" | "since" | "year" | "early" | "mid" | "late" | "between" | "from"
+            | "before" | "after" => true,
+            // In 2024 and 2025.
+            "and" | "or" | "to" | "till" | "until" | "through" => after.is_some_and(|end| end + 1 == i),
+            _ => after == Some(i),
+        };
         return is_named.then(|| (Days::new(month(year, 1), month(year + 1, 1)), 1));
     }
     if let Some((first, last, words)) = w.days(i) {
         // 4 December, 4th of December, 5 to 7 December.
         let of = (w.at(i + words) == "of") as usize;
         let at = i + words + of;
-        let m = w.month(at)?;
-        let year = w.year(at + 1);
-        let end = at + 1 + year.is_some() as usize;
+        let m = w.month(at).filter(|_| w.gap(i + words - 1) != Gap::Closed)?;
+        let (year, long) = w.year_of(at + 1, today);
+        let end = at + 1 + long;
         let is_month = of > 0 || year.is_some() || w.is_month(at, Some(i), end);
         return is_month.then(|| of_days(year, m, first, last)).flatten().map(|d| (d, end - i));
     }
-    let m = w.month(i)?;
+    let m = w.month(i).filter(|_| !w.is_part(i))?;
     let the = (w.at(i + 1) == "the") as usize;
     if let Some((first, last, words)) = w.days(i + 1 + the) {
         let at = i + 1 + the + words;
-        let year = w.year(at);
-        let end = at + year.is_some() as usize;
+        let (year, long) = w.year_of(at, today);
+        let end = at + long;
         let is_month = year.is_some() || w.is_month(i, Some(i + 1 + the), end);
         return is_month.then(|| of_days(year, m, first, last)).flatten().map(|d| (d, end - i));
     }
-    let of = (w.at(i + 1) == "of") as usize;
-    if let Some(year) = w.year(i + 1 + of) {
-        return Some((whole(year, m), 2 + of));
+    if let (Some(year), long) = w.year_of(i + 1, today) {
+        return Some((whole(year, m), 1 + long));
     }
     // Alone it may be a name, or not a month at all, as in "it may".
     let before = w.before(i, 1);
@@ -454,6 +602,11 @@ fn whole(year: i64, m: u32) -> Days {
 
 /// A time that is said from today, such as "yesterday", at the word `i`, and how many words it takes.
 fn from_today(w: &Words, i: usize, today: Day) -> Option<(Days, usize)> {
+    let is_one = ["today", "tonight", "yesterday", "recently", "lately"].contains(&w.at(i));
+    if w.is_part(i) || is_one && (w.is_joined(i) || i > 0 && w.is_joined(i - 1)) {
+        // Of a name, as in date.today() or /recently-played.
+        return None;
+    }
     let monday = today - weekday(today);
     let (year, this_month, _) = date(today);
     let next = w.at(i + 1);
@@ -487,8 +640,13 @@ fn from_today(w: &Words, i: usize, today: Day) -> Option<(Days, usize)> {
             "year" => some(month(year, 1), today + 1, 2),
             _ => None,
         },
-        // The last week of the trip, or in June.
-        "last" if w.at(i + 2) == "of" => None,
+        // The last week of the trip, the last three weeks of November, or the last week in June.
+        "last"
+            if w.at(i + 2) == "of" && unit(next).is_some()
+                || unit(w.at(i + 2)).is_some() && w.at(i + 3) == "of" =>
+        {
+            None
+        }
         "last"
             if matches!(w.at(i + 2), "in" | "before" | "after")
                 && [3, 3 + (w.at(i + 3) == "the") as usize]
@@ -513,8 +671,9 @@ fn from_today(w: &Words, i: usize, today: Day) -> Option<(Days, usize)> {
             }
             // The last three weeks.
             _ => {
-                let long = w.count(i + 1)?.checked_mul(unit(w.at(i + 2))?)?;
-                some(today - long, today + 1, 3)
+                let of = (w.at(i + 2) == "of") as usize;
+                let long = w.count(i + 1)?.checked_mul(unit(w.at(i + 2 + of))?)?;
+                some(today - long, today + 1, 3 + of)
             }
         },
         // Not on Monday, 4 December.
@@ -528,6 +687,14 @@ fn from_today(w: &Words, i: usize, today: Day) -> Option<(Days, usize)> {
         "on" => {
             let day = today - (weekday(today) - w.weekday(i + 1)?).rem_euclid(7);
             some(day, day + 1, 2)
+        }
+        // Since Monday. What did we do Friday? What did Bob say Monday morning?
+        _ if w.weekday(i).is_some() => {
+            let of_day = ["morning", "afternoon", "evening", "night"].contains(&next);
+            let is_name = i > 1 && w.capital[i - 1] || ["black", "good"].contains(&w.before(i, 1));
+            let is_time = w.before(i, 1) == "since" || (next.is_empty() || of_day) && !is_name;
+            let day = today - (weekday(today) - w.weekday(i)?).rem_euclid(7);
+            is_time.then(|| (Days::new(day, day + 1), 1 + of_day as usize))
         }
         // Three weeks ago, a couple of weeks ago.
         _ => {
@@ -562,6 +729,15 @@ fn around(w: &Words, i: usize, days: Days, today: Day) -> (Days, usize) {
         ("of", Some(7)) if long == 1 => {
             (some(days.first - weekday(days.first), days.first - weekday(days.first) + 7), i - 2)
         }
+        // The last three weeks of November, the first two months of 2023.
+        ("of" | "in", Some(unit)) if i > 3 && long > unit && w.count(i - 3).is_some() => {
+            let some_of = w.count(i - 3).unwrap_or(1) * unit;
+            match w.at(i - 4) {
+                "last" | "final" => (some((days.end - some_of).max(days.first), days.end), i - 4),
+                "first" => (some(days.first, (days.first + some_of).min(days.end)), i - 4),
+                _ => (days, i),
+            }
+        }
         ("of" | "in", Some(7)) if (28..=31).contains(&long) => {
             let n = match three {
                 "first" => 0,
@@ -582,7 +758,9 @@ fn around(w: &Words, i: usize, days: Days, today: Day) -> (Days, usize) {
             "end" => (part(2, 3), i - 2),
             _ => (days, i),
         },
-        ("before", _) => (some(days.first - 14, days.first), i - 1),
+        ("before", _) => (some(days.first - long.max(14), days.first), i - 1),
+        // After May, but on 3 May or after.
+        ("after", _) if long > 1 => (some(days.end, days.end + long.max(14)), i - 1),
         ("after", _) => (some(days.first, days.end + 14), i - 1),
         ("since", _) => (some(days.first, days.end.max(today + 1)), i - 1),
         _ => (days, i),
@@ -654,6 +832,26 @@ mod tests {
             ("What had I saved by early June, and until 4 July?", ""),
             ("from 3 March until 4 July", "2023-03-03..2023-07-05*"),
             ("on February 30", ""),
+            ("What did we do at the end of march?", "2023-03-21..2023-04-01*"),
+            ("what did we do in early march", "2023-03-01..2023-03-11*"),
+            ("Who came in the first week of may?", "2023-05-01..2023-05-08*"),
+            ("in march we moved, where to?", "2023-03-01..2023-04-01*"),
+            ("in may i bought a bike, which one?", "2023-05-01..2023-06-01*"),
+            ("in april and may", "2023-04-01..2023-05-01* 2023-05-01..2023-06-01*"),
+            ("what did we do between march and may?", "2023-03-01..2023-06-01*"),
+            ("from january through march", "2023-01-01..2023-04-01*"),
+            ("what about the march 5 meeting?", "2023-03-05*"),
+            ("may 5 meeting notes", "2023-05-05*"),
+            ("What did we do in December last year?", "2022-12-01..2023-01-01"),
+            ("What did we do in March of last year?", "2022-03-01..2022-04-01"),
+            ("What did we do on March 3 last year?", "2022-03-03"),
+            ("What did Anna say in Dec '22?", "2022-12-01..2023-01-01"),
+            ("in 2021 and 2022", "2021-01-01..2022-01-01 2022-01-01..2023-01-01"),
+            ("between 2021 and 2022", "2021-01-01..2023-01-01"),
+            ("What did we do before 2022?", "2021-01-01..2022-01-01"),
+            ("What did we do after May 2022?", "2022-06-01..2022-07-02"),
+            ("in the last three weeks of November", "2023-11-10..2023-12-01*"),
+            ("what did we do on 5\nDecember", "2023-12-05*"),
         ] {
             assert_eq!(told(question), days, "{question}");
         }
@@ -684,6 +882,11 @@ mod tests {
             ("who called last week on Tuesday?", "2023-12-19"),
             ("who called on Tuesday of this week?", "2023-12-26"),
             ("who called on Monday, 4 December?", "2023-12-04*"),
+            ("What have we done since Monday?", "2023-12-25..2023-12-29"),
+            ("What did we do Friday?", "2023-12-22"),
+            ("What did Bob say Monday morning?", "2023-12-25"),
+            ("over the past couple of days", "2023-12-26..2023-12-29"),
+            ("what did we do last\nweek?", "2023-12-18..2023-12-25"),
             ("What did we do last May?", "2023-05-01..2023-06-01*"),
             ("What did we do last December?", "2022-12-01..2023-01-01*"),
             ("What did we do this December?", "2023-12-01..2024-01-01*"),
@@ -715,6 +918,13 @@ mod tests {
             "In 2025.2 of PyCharm, what broke?",
             "Why are there 80 functions in 2024 lines of code?",
             "What is ticket ABC-2023-12 about?",
+            "What did we use instead of date.today()?",
+            "Why was total_today wrong?",
+            "What is in src/pages/today.tsx and tests/yesterday_report.py?",
+            "Who calls /recently-played with last_week_total?",
+            "1) May I use the new API?\n2) May we drop Node 16?",
+            "What did we buy on Black Friday?",
+            "When is the Friday deploy?",
             "",
         ] {
             assert_eq!(
@@ -760,5 +970,37 @@ mod tests {
         assert_eq!(back("29 February", 4), of("2016-02-29", "2016-03-01"));
         assert_eq!(back("in February", 1), of("2019-02-01", "2019-03-01"));
         assert_eq!(back("28 February", 1), of("2019-02-28", "2019-03-01"));
+    }
+
+    #[test]
+    fn a_log_names_no_time() {
+        let log = "[2023-12-28T10:00:01.123Z] error in line 7\n".repeat(5);
+        assert_eq!(told(&format!("Why does this fail?\n{log}")), "");
+        assert_eq!(
+            told("What did I say yesterday? Yesterday, or was it last week?"),
+            "2023-12-27 2023-12-18..2023-12-25"
+        );
+    }
+
+    #[test]
+    fn knows_who_asks_only_for_a_time() {
+        for question in [
+            "What did we work on yesterday?",
+            "What did we do last week?",
+            "Please continue with what we did yesterday.",
+            "What did we change in the last ten days?",
+            "Hi! What happened on 4 December?",
+        ] {
+            assert!(only_names_a_time(question), "{question}");
+        }
+        for question in [
+            "Did the unit tests pass today?",
+            "What did we do?",
+            "Why is the build red since yesterday?",
+            "What did I pay for the boat last week?",
+            "",
+        ] {
+            assert!(!only_names_a_time(question), "{question}");
+        }
     }
 }

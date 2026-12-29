@@ -85,6 +85,8 @@ pub struct Source {
     pub entry: Entry,
     /// 1 would be every word of the question found with exactly its meaning.
     pub score: f32,
+    /// It was said at a time that the question names, or soon after.
+    pub timely: bool,
     /// The parts of its text that are in the brief, in bytes. The whole text, unless it is long.
     pub parts: Vec<Range<usize>>,
     /// Whether it is there because the user asked for it from now on.
@@ -219,8 +221,9 @@ impl Wax {
     pub(crate) fn written(&self, rules: &Rules, sources: Vec<Told>, room: Room) -> Result<Brief> {
         let s = &self.shared;
         let told = rules.all.iter();
-        let mut told: Vec<Told> =
-            told.map(|(r, score)| Told { entry: &r.entry, score: *score, parts: r.parts.clone() }).collect();
+        let mut told: Vec<Told> = told
+            .map(|(r, score)| Told { entry: &r.entry, score: *score, timely: false, parts: r.parts.clone() })
+            .collect();
         let n = told.len();
         told.extend(sources);
         let moments =
@@ -230,6 +233,7 @@ impl Wax {
             number: t.number(i, room.lasting),
             entry: t.entry.clone(),
             score: t.score,
+            timely: t.timely,
             parts: t.parts,
             rule: i < n,
         };
@@ -335,7 +339,7 @@ impl Wax {
                 // It may have been forgotten or replaced at this very moment.
                 let Some(entry) = entries.get(&f.entry).filter(|e| e.current) else { continue };
                 let n = *at.entry(f.entry).or_insert_with(|| {
-                    sources.push(Told { entry, score: f.score, parts: Vec::new() });
+                    sources.push(Told { entry, score: f.score, timely: f.timely > 0.0, parts: Vec::new() });
                     sources.len() - 1
                 });
                 let p = of(f);
@@ -351,7 +355,12 @@ impl Wax {
                     if matches!(entry.who, Who::User | Who::Member) { 0 } else { of(f).start as usize };
                 let text = entry.text.as_deref().and_then(|t| t.get(start..)).unwrap_or("");
                 let (end, _) = self.beginning(text, way.beginning);
-                sources.push(Told { entry, score: f.score, parts: vec![start..start + end] });
+                sources.push(Told {
+                    entry,
+                    score: f.score,
+                    timely: f.timely > 0.0,
+                    parts: vec![start..start + end],
+                });
             }
             let mut next = self.written(&rules, sources, how)?;
             if let Some(line) = doubts.then(|| doubt::line(&ask.question, &next.sources)).flatten() {
@@ -517,6 +526,7 @@ fn same_as<'a>(
 pub(crate) struct Told<'a> {
     pub entry: &'a Entry,
     pub score: f32,
+    pub timely: bool,
     pub parts: Vec<Range<usize>>,
 }
 impl Told<'_> {
@@ -781,7 +791,7 @@ mod tests {
         }
     }
     fn told<'a>(entry: &'a Entry, parts: &[Range<usize>]) -> Told<'a> {
-        Told { entry, score: 0.5, parts: parts.to_vec() }
+        Told { entry, score: 0.5, timely: false, parts: parts.to_vec() }
     }
     fn day(day: u32) -> Option<Moment> {
         Some(Moment { year: 2026, month: 12, day, weekday: 1, hour: 9, minute: 5 })
