@@ -136,6 +136,19 @@ jobs:
           picture rules -section rules
           picture connect -section connect -tried "when do I have to pay for the flat?"
           picture checks -section checks
+          # Two people in a team, and two devices of one of them.
+          ana() { target/release/wax --store "$store" "$@"; }
+          ben() { target/release/wax --store "$RUNNER_TEMP/ben.wax" "$@"; }
+          ana team new Garden "$RUNNER_TEMP/garden" --me Ana > /dev/null
+          ana team share Garden m1 --yes
+          ana team invitation Garden | ben team join "$RUNNER_TEMP/garden" --me Ben
+          ben team tell Garden "Always water the beds before nine." --rule
+          ana team sync
+          picture teams -section teams
+          picture teams-dark -section teams -AppleInterfaceStyle Dark
+          picture suggestions -section rules
+          ana sync start "$RUNNER_TEMP/devices" --name "This Mac" > /dev/null
+          picture devices -section devices
       - name: Print small pictures, for whoever cannot download them
         if: always()
         run: |
