@@ -17,11 +17,16 @@ more than a point lower than in [expected.json](expected.json).
 | --- | --- | --- | --- | --- | --- |
 | LoCoMo, 1,535 questions | 86.5% | 92.1% | 96.1% | 11 ms | 5,882 |
 | LongMemEval-S, 479 questions | 95.2% | 97.9% | 99.3% | 18 ms | 246,595 |
-| BEAM 100K, 355 questions | 70.2% | 77.3% | 84.0% | 19 ms | 5,732 |
+| BEAM 100K, 355 questions | 75.2% | 82.3% | 90.9% | 14 ms | 5,732 |
 
 A message counts if any of it is there, because a brief tells the parts that fit the question and only
 begins others. The command also says how much of the text of the evidence was told. With 4,000 tokens
-that is 91.8%, 96.7% and 69.7%.
+that is 91.8%, 96.7% and 68.8%.
+
+Questions about a whole conversation, such as in what order something came up, get a brief with a little of
+everything. For the 75 of those in BEAM, that finds 84% of the evidence in 8,000 tokens instead of 51%, but mostly
+the beginnings of messages. The run of LongMemEval is from before that: it has seven such questions, for which more
+is found now.
 
 The times are from a virtual machine with four cores. A few questions do not say where their answer is, so
 they do not count here.

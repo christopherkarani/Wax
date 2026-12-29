@@ -63,6 +63,9 @@ pub struct Brief {
     /// in it gets `(m3)` instead, so nothing in a memory can pass for another source or for
     /// someone else. It can still say what is not true, or ask for something. Characters that a
     /// person would not see are left out.
+    ///
+    /// If the question is whether something ever happened, and somebody said "never" to that after they may have
+    /// said that it did, a last line points to it.
     pub text: String,
     /// About how many tokens the text is.
     pub tokens: usize,
@@ -350,7 +353,7 @@ impl Wax {
                 sources.push(Told { entry, score: f.score, parts: vec![start..start + end] });
             }
             let mut next = self.written(&rules, sources, how)?;
-            if let Some(line) = doubts.then(|| doubt::line(&next.sources)).flatten() {
+            if let Some(line) = doubts.then(|| doubt::line(&ask.question, &next.sources)).flatten() {
                 next.tokens += tokens(s.reader.pieces(&line).len(), line.len());
                 next.text += &line;
             }
@@ -364,7 +367,8 @@ impl Wax {
             }
             aim = match turn {
                 0..4 if long <= room => aim.saturating_add(room - long),
-                0..4 => aim.saturating_sub(long - room),
+                // Less by one token is often the same choice again.
+                0..4 => aim.saturating_sub((long - room).max(room / 32)),
                 _ => aim / 2,
             };
         }

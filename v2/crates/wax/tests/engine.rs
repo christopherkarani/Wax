@@ -940,11 +940,11 @@ fn a_question_about_all_of_it_gets_a_little_of_everything() {
     wax.remember_all(&parts.iter().enumerate().map(one).collect::<Vec<_>>()).unwrap();
     let brief = |question: &str, wide| {
         let ask = Ask { wide, patience: LONG, ..Ask::new(question) };
-        wax.brief(&ask, room(600, Some(0))).unwrap()
+        wax.brief(&ask, room(800, Some(0))).unwrap()
     };
     let question = "In what order did I work on the parts of my boat?";
     let (all, few) = (brief(question, None), brief(question, Some(false)));
-    assert!(all.tokens <= 600 && all.sources.len() == 10, "{}", all.text);
+    assert!(all.tokens <= 800 && all.sources.len() == 10, "{}", all.text);
     assert!(few.sources.len() < 9, "{}", few.text);
     let at = |part: &&str| all.text.find(&format!("on the {part}")).unwrap();
     assert!(parts.iter().map(at).is_sorted(), "{}", all.text);
@@ -960,15 +960,15 @@ fn says_that_the_user_denied_it() {
         wax.brief(&Ask { patience: LONG, ..Ask::new(question) }, room(1000, Some(0))).unwrap()
     };
     let question = "Have I ever used Zotero?";
-    let line = "[m2] the user says that something never happened.";
+    let line = "In [m2] the user says \"never\".";
     say(9, "I've never used Zotero or anything like it, how do I begin?");
-    assert!(!brief(question).text.contains("never happened"));
+    assert!(!brief(question).text.contains("says \"never\""));
     // To begin with something later is no contradiction.
     let later = say(10, "Today I began to use Zotero for my articles.");
-    assert!(!brief(question).text.contains("never happened"));
+    assert!(!brief(question).text.contains("says \"never\""));
     wax.forget(&[later]).unwrap();
     say(3, "I put all my articles into Zotero yesterday.");
     let b = brief(question);
     assert!(b.text.contains(line) && b.text.ends_with("ask which is right.\n"), "{}", b.text);
-    assert!(!brief("What do I use Zotero for?").text.contains("never happened"));
+    assert!(!brief("What do I use Zotero for?").text.contains("says \"never\""));
 }

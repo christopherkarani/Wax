@@ -57,9 +57,9 @@ enum What {
         #[arg(long, default_value_t = 2000)]
         tokens: usize,
         /// A little of everything instead of only what fits best, such as for how a project went or in what order
-        /// things were done. Words like "summary" or "in what order" do the same
-        #[arg(long)]
-        wide: bool,
+        /// things were done. Words like "summary" or "in what order" do the same, unless you say --wide=false
+        #[arg(long, value_name = "true|false", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        wide: Option<bool>,
         /// Leave out what your teams remember
         #[arg(long)]
         mine: bool,
@@ -638,7 +638,6 @@ fn run(mut command: Command, out: &mut (impl Write + Send)) -> Outcome {
             let since = filter.since.map(|d| wax.day(&d)).transpose()?.map(|d| d.start);
             let until = filter.until.map(|d| wax.day(&d)).transpose()?.map(|d| d.end);
             let shelves = Shelves { spaces: filter.space, ..Shelves::default() };
-            let wide = wide.then_some(true);
             let ask = Ask { shelves, since, until, only_own: mine, wide, ..Ask::new(question) };
             let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
             if b.text.is_empty() {

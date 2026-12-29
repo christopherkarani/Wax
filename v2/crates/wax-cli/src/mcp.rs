@@ -428,8 +428,7 @@ impl Server {
         // What is a rule in one project may be wrong in this one.
         let own = self.space(wax, None)?.map_or(NOWHERE.into(), |(s, _)| s);
         let rules = Some(vec![own, String::new()]);
-        let wide = r.wide.then_some(true);
-        let ask = Ask { shelves, since, until, rules, wide, ..Ask::new(&*r.question) };
+        let ask = Ask { shelves, since, until, rules, wide: r.wide, ..Ask::new(&*r.question) };
         let tokens = r.tokens.unwrap_or(USUAL).clamp(LEAST, MOST);
         let b = wax.brief(&ask, Room { tokens, lasting: true, ahead: None })?;
 
@@ -528,6 +527,17 @@ fn whole<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
     n.map(Some).ok_or_else(|| D::Error::custom("tokens has to be a whole number, such as 3000"))
 }
 
+/// Some models write true as a text.
+fn yes<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?;
+    let b = match &v {
+        None => return Ok(None),
+        Some(Value::String(s)) => s.trim().to_lowercase().parse().ok(),
+        Some(v) => v.as_bool(),
+    };
+    b.map(Some).ok_or_else(|| D::Error::custom("wide has to be true or false"))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recall {
@@ -538,9 +548,9 @@ struct Recall {
     until: Option<String>,
     #[serde(default, deserialize_with = "whole")]
     tokens: Option<usize>,
-    /// About a whole project. If not, the words of the question decide.
-    #[serde(default)]
-    wide: bool,
+    /// About a whole project. If null, the words of the question decide.
+    #[serde(default, deserialize_with = "yes")]
+    wide: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -648,7 +658,7 @@ fn tools() -> Value {
                     "since": text("Only what was said on this day or later, such as 2026-12-01."),
                     "until": text("Only what was said on this day or earlier."),
                     "tokens": {"type": "integer", "description": "How much to give back at most. 3000 without it. Ask for more when a list has to be complete."},
-                    "wide": {"type": "boolean", "description": "True for a summary, how a project went, or in what order things were done: gives a little of everything instead of only what fits best. Ask for 8000 tokens then."},
+                    "wide": {"type": "boolean", "description": "True for a summary, how a project went, or in what order things were done: gives a little of everything instead of only what fits best. Ask for 8000 tokens then. Without it, the words of the question decide."},
                 },
                 "additionalProperties": false,
             },

@@ -62,11 +62,22 @@ fn a_model_writes_them_and_they_are_found() {
     let ask = Ask { patience: LONG, ..Ask::new("How did the colour of the boat change?") };
     let b = wax.brief(&ask, Room { tokens: 4000, ahead: Some(0), lasting: false }).unwrap();
     assert!(b.text.contains("Notes") && b.text.contains("from green to blue"), "{}", b.text);
-    // For a question about all of it, notes come first, and then the beginnings of what was said.
-    let all = Ask { patience: LONG, ..Ask::new("Give me a summary of the work on the boat") };
-    let b = wax.brief(&all, Room { tokens: 330, ahead: Some(0), lasting: false }).unwrap();
-    assert!(b.text.contains("from green to blue") && b.text.contains("Please plan how"), "{}", b.text);
-    assert!(b.sources.len() > 3, "{}", b.text);
+    // For a question about all of it, notes come first, even if other things fit a little better.
+    let day = |i: i64| New {
+        at: Some(MONDAY - i * DAY),
+        space: "boat".into(),
+        text: format!("Summary of the work on the boat on day {i}: nothing was done but talk about paint."),
+        ..New::default()
+    };
+    let days = wax.remember_all(&(1..40).map(day).collect::<Vec<_>>()).unwrap().ids;
+    let brief = |wide| {
+        let ask = Ask { wide, patience: LONG, ..Ask::new("Give me a summary of the work on the boat") };
+        wax.brief(&ask, Room { tokens: 500, ahead: Some(0), lasting: false }).unwrap()
+    };
+    let (all, few) = (brief(None), brief(Some(false)));
+    assert!(all.text.contains("from green to blue") && all.sources.len() > 5, "{}", all.text);
+    assert!(!few.text.contains("from green to blue"), "{}", few.text);
+    wax.forget(&days).unwrap();
     assert!(wax.rules(&Shelves::default()).unwrap().is_empty());
     assert!(wax.correct(note, "The hull is red.", Who::User).is_err() && wax.set_rule(note, true).is_err());
     assert!(wax.remember(New { text: "The hull is red.".into(), who: Who::Note, ..New::default() }).is_err());

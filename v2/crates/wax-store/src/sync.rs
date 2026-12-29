@@ -836,6 +836,7 @@ struct Sync<'a> {
 impl Sync<'_> {
     fn run(&mut self, name: &str) -> Result<()> {
         let devices = self.folder.devices()?;
+        self.introduce(name, &devices)?;
         self.fetch()?;
         if self.done.waiting + self.done.unreadable == 0 && self.store.doubts()? > 0 {
             self.store.change(|t| end_doubt(t, &self.store.this))?;
@@ -862,6 +863,19 @@ impl Sync<'_> {
             self.folder.bring(&["devices", "log"])?;
         }
         *self.store.synced.lock().unwrap_or_else(|e| e.into_inner()) = seen;
+        Ok(())
+    }
+
+    /// Gets a new device on the list of the others, without a word yet on what it has. It can say that only once it
+    /// is done with what it has to forget, and that may take a while.
+    fn introduce(&self, name: &str, devices: &Devices) -> Result<()> {
+        let origins = self.store.own_origins()?;
+        let id = *origins.first().ok_or(Error::Changed)?;
+        if devices.known.contains_key(&id) || devices.unreadable.contains(&id) {
+            return Ok(());
+        }
+        let about = About { name: name.into(), at: log::now(), origins, held: BTreeMap::new() };
+        self.folder.write(&device_name(id), &serde_json::to_vec(&about).expect("it is plain text"))?;
         Ok(())
     }
 

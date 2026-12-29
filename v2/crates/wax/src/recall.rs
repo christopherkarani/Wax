@@ -58,37 +58,39 @@ impl Ask {
     }
 }
 
-/// Whether a question asks for all that was said of something, by its words.
+/// Whether a question asks for all that was said of something, by its words. Only such words as hardly occur in a
+/// question about a single thing.
 fn sounds_wide(question: &str) -> bool {
-    const SAY: [&str; 22] = [
+    const SAY: [&str; 18] = [
         "summary",
-        "summari",
         "overview",
         "recap",
-        "chronolog",
-        "a timeline",
         "timeline of",
         "in what order",
         "in which order",
         "order in which",
-        "the order of",
-        "the sequence of",
+        "what is the order of",
+        "what was the order of",
+        "order of events",
+        "sequence of events",
         "from start to finish",
         "from beginning to end",
-        "progressed",
-        "evolved",
-        "over the course of",
         "the whole story",
         "up to date on",
         "catch me up",
         "where do things stand",
         "what have we done",
     ];
+    // Of these there are several forms.
+    const BEGIN: [&str; 2] = ["summari", "chronolog"];
     let words = question.to_lowercase();
-    SAY.iter().any(|s| {
-        // From the beginning of a word on.
-        words.match_indices(s).any(|(at, _)| !words[..at].ends_with(char::is_alphanumeric))
-    })
+    let has = |s: &str, whole: bool| {
+        words.match_indices(s).any(|(at, _)| {
+            !words[..at].ends_with(char::is_alphanumeric)
+                && !(whole && words[at + s.len()..].starts_with(char::is_alphanumeric))
+        })
+    };
+    SAY.iter().any(|s| has(s, true)) || BEGIN.iter().any(|s| has(s, false))
 }
 
 /// One memory that fits.
@@ -248,7 +250,8 @@ mod tests {
             "Can you summarize what we did on the boat?",
             "Give me a SUMMARY of the plan.",
             "In what order did I bring up the hull, the mast and the keel?",
-            "How has the budget evolved since March?",
+            "What is the order of the three trips I took?",
+            "Is there a chronology of it?",
         ] {
             assert!(sounds_wide(q), "{q}");
         }
@@ -256,6 +259,9 @@ mod tests {
             "What colour is the hull?",
             "Who ordered the paint?",
             "What progress did Mira make?",
+            "When does the order of varnish from Lindqvist arrive?",
+            "What does the crane cost over the course of the next week?",
+            "How do we recapture the screen?",
             "¿Un resumen?",
             "",
         ] {

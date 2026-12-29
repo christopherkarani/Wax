@@ -1309,3 +1309,25 @@ fn does_not_wait_for_other_programs_to_let_go() {
     b.sync();
     assert!(held(b) != before && !b.store().has_news().unwrap());
 }
+
+#[test]
+fn a_new_device_is_known_at_once() {
+    let (mut phones, _) = shared(2);
+    save(&phones[0], "The boat is red.");
+    let forgotten = save(&phones[0], "The key is under the mat.");
+    phones[0].store().forget(&[forgotten]).unwrap();
+    // It cannot make sure that the text is gone from its disk while another thread does upkeep.
+    phones[0].store().keep(false, |_| Ok(phones[0].sync())).unwrap().unwrap();
+    upload(&mut phones, 0);
+    while download(&mut phones[1], &mut Rng(1)) {}
+    phones[1].sync();
+    let seen = |p: &Phone| {
+        let all = p.store().devices().unwrap();
+        all.into_iter().map(|d| (d.name, d.behind)).collect::<Vec<_>>()
+    };
+    assert_eq!(seen(&phones[1]), [("phone 1".into(), 0), ("phone 0".into(), 1)]);
+    phones[0].sync();
+    upload(&mut phones, 0);
+    while download(&mut phones[1], &mut Rng(1)) {}
+    assert_eq!(seen(&phones[1])[1].1, 0);
+}

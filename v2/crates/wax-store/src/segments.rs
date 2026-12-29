@@ -380,7 +380,11 @@ impl Store {
     }
 
     /// Runs `f` while no other process does upkeep. `None` if another does and `wait` is false.
-    fn keep<T>(&self, wait: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<Option<T>> {
+    pub(crate) fn keep<T>(
+        &self,
+        wait: bool,
+        f: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<Option<T>> {
         let mut keeper = match self.keeper.try_lock() {
             // Another thread does.
             Err(std::sync::TryLockError::WouldBlock) if !wait => return Ok(None),

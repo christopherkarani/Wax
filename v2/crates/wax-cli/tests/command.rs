@@ -54,7 +54,6 @@ fn for_people() {
     let found = run(&["recall", "what is the name of the cat?", "--space", "home"]).unwrap();
     assert!(found.ends_with("[m1] User: The cat is called Miso.\n"), "{found}");
     assert_eq!(run(&["recall", "cat", "--until", "2001-01-01"]).unwrap(), "");
-    assert!(run(&["recall", "cat", "--wide"]).unwrap().contains("The cat is called Miso."));
     assert!(run(&["recall", "cat", "--since", "yesterday"]).unwrap_err().contains("like 2026-12-28"));
 
     assert_eq!(run(&["correct", "[m1]", "The cat is called Tofu."]).unwrap(), "m3\n");
@@ -301,6 +300,50 @@ impl Drop for Agent {
 }
 
 #[test]
+fn a_little_of_everything_for_whoever_asks_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, boat) = (dir.path().join("a.wax"), dir.path().join("boat"));
+    std::fs::create_dir_all(boat.join(".git")).unwrap();
+    let filler =
+        "I would like to know what it costs, who can do it, and how long it takes to dry. ".repeat(6);
+    let parts = ["hull", "mast", "keel", "sails", "engine", "rudder", "galley", "bunks", "anchor", "pump"];
+    let one = |part: &str| json!({"space": "boat", "text": format!("Now I work on the {part} of my boat. {filler}")});
+    let all: Vec<Value> = parts.iter().map(|p| one(p)).collect();
+    let call = |what: Value| {
+        let mut c = wax(&store, &["call"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        writeln!(c.stdin.take().unwrap(), "{what}").unwrap();
+        String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(call(json!({"do": "remember", "memories": all})).contains("ids"));
+    let (few, many) = ("the parts of my boat", "In what order did I work on the parts of my boat?");
+    let told = |text: &str| parts.iter().filter(|p| text.contains(&format!("on the {p}"))).count();
+
+    let brief = |question: &str, wide: Value| {
+        let ask =
+            json!({"do": "brief", "question": question, "tokens": 800, "wide": wide, "patience": 60_000});
+        told(&call(ask))
+    };
+    assert!(brief(few, Value::Null) < 9 && brief(many, json!(false)) < 9);
+    assert_eq!((brief(few, json!(true)), brief(many, Value::Null)), (10, 10));
+
+    let recall = |question: &str, wide: &[&str]| {
+        let done = wax(&store, &[&["recall", question, "--tokens", "800"], wide].concat()).output().unwrap();
+        told(&String::from_utf8(done.stdout).unwrap())
+    };
+    assert!(recall(few, &[]) < 9 && recall(many, &["--wide=false"]) < 9);
+    assert_eq!((recall(few, &["--wide"]), recall(many, &[])), (10, 10));
+
+    let mut a = Agent::new(&store, &boat);
+    let mut tool = |question: &str, wide: Value| {
+        let (text, good) = a.call("recall", json!({"question": question, "tokens": "800", "wide": wide}));
+        assert!(good, "{text}");
+        told(&text)
+    };
+    assert!(tool(few, Value::Null) < 9 && tool(many, json!("false")) < 9);
+    assert_eq!((tool(few, json!(true)), tool(few, json!("True")), tool(many, Value::Null)), (10, 10, 10));
+}
+
+#[test]
 fn for_agents() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("a.wax");
@@ -337,7 +380,6 @@ fn for_agents() {
     assert_eq!(a.call("remember", everywhere).0, "Saved as m2 for every project.");
     let r = a.call("recall", ask(json!({}))).0;
     assert!(r.contains("\n[m1] Agent: The boat is called Seabird."), "{r}");
-    assert!(a.call("recall", ask(json!({"wide": true}))).0.contains("Seabird."));
     // Without a question, what came last.
     let r = a.call("recall", json!({})).0;
     assert!(r.contains("\n[m1] Agent: ") && r.contains("\n[m2] Agent: The user wants short answers."), "{r}");

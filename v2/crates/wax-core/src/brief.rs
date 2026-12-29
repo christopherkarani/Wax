@@ -41,6 +41,9 @@ const SHORT: f64 = 0.12;
 const HARDLY: f64 = 1.5;
 /// What fits less than this much of the best only distracts.
 const WORTH: f32 = 0.3;
+/// Notes that fit less than this much of the best are about something else. On BEAM, 19 of 20 notes about the right
+/// conversation fit better.
+const FITS: f32 = 0.5;
 
 /// What the room is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,45 +93,64 @@ pub fn choose(items: &[Item], room: usize, label: usize, way: Way) -> Chosen {
     let mut order_of_beginnings = order.clone();
     order_of_beginnings.iter_mut().filter(|o| items[o.1].user).for_each(|o| o.0 += way.user);
     sort(&mut order_of_beginnings);
-    let notes: Vec<_> = order.iter().filter(|o| items[o.1].note && way.notes > 0.0).copied().collect();
+    // Notes on something else do not belong there.
+    let fits = |x: &Item| x.note && way.notes > 0.0 && x.score >= FITS * best;
+    let notes: Vec<_> = order.iter().filter(|o| fits(&items[o.1])).copied().collect();
 
     let beginning = way.beginning + label;
     let long = (beginning as f64 * HARDLY) as usize;
-    let (mut told, mut entries, mut headings) = (HashSet::new(), HashMap::new(), HashSet::new());
+    let (mut told, mut headings) = (HashSet::new(), HashSet::new());
+    // The entries that are told, and which item of one says where it was only begun.
+    let mut entries: HashMap<u64, Option<usize>> = HashMap::new();
     let mut chosen = Chosen::default();
     let share = |of: f64| (room as f64 * of) as usize;
-    let (for_notes, kept) = (share(way.notes), share(way.beginnings));
+    let mut left = room;
     // What notes say, what fits best, then the beginnings of more, and then whatever else there is still room for.
     let turns = [(&notes, false), (&order, false), (&order_of_beginnings, true), (&order, false)];
-    let (mut left, mut spare) = (for_notes, 0);
     for (turn, (order, begin)) in turns.into_iter().enumerate() {
-        match turn {
+        let not_for_notes = room - share(way.notes);
+        let keep = match turn {
+            0 => not_for_notes,
             // Where there are no notes, more passages and above all more beginnings have to do.
-            1 => (left, spare) = (room - for_notes - kept + left / 3, left - left / 3),
-            2 => left += kept + spare,
-            _ => {}
-        }
+            1 => share(way.beginnings) + (left - not_for_notes) - (left - not_for_notes) / 3,
+            _ => 0,
+        };
         chosen.more = false;
-        for &(_, i) in order {
+        for (n, &(_, i)) in order.iter().enumerate() {
             let x = &items[i];
-            if told.contains(&x.same) || (begin && entries.contains_key(&x.entry)) {
+            // In the end there may be room for all of what was only begun.
+            let before = entries.get(&x.entry).copied();
+            let again = turn == 3 && before == Some(Some(i));
+            if !again && (told.contains(&x.same) || (begin && before.is_some())) {
                 continue;
             }
             let cut = begin && x.tokens > long;
             let heading = if headings.contains(&x.heading) { 0 } else { x.heading_tokens };
             let cost = if cut { beginning } else { x.tokens }.saturating_add(heading);
+            let mut free = left.saturating_sub(keep);
+            if turn == 1 && n == 0 {
+                // The question may after all be about this alone.
+                free = free.max(left / 2);
+            }
+            if again {
+                free += beginning;
+            }
             // What was told as a beginning would be told twice.
-            if cost > left || entries.get(&x.entry) == Some(&true) {
+            if cost > free || (!again && matches!(before, Some(Some(_)))) {
                 chosen.more = true;
                 continue;
             }
+            if again {
+                left += beginning;
+            }
             left -= cost;
             told.insert(x.same);
-            entries.insert(x.entry, cut);
+            entries.insert(x.entry, cut.then_some(i));
             headings.insert(x.heading);
             if cut { &mut chosen.begun } else { &mut chosen.items }.push(i);
         }
     }
+    chosen.begun.retain(|&i| entries[&items[i].entry] == Some(i));
     chosen.more |= !chosen.begun.is_empty();
     chosen
 }
@@ -199,6 +221,23 @@ mod tests {
         items[8].tokens = 60;
         let chosen = choose(&items, 2000, 10, Way::PRECISE);
         assert!(chosen.begun.contains(&20) && chosen.items.contains(&8), "{chosen:?}");
+    }
+
+    #[test]
+    fn a_wide_one_begins_with_notes_and_leaves_no_room_empty() {
+        let said = |n: u64| (0..n).map(|i| item(0.8 - i as f32 / 100.0, i * 9, 100)).collect::<Vec<_>>();
+        let note = |score| [vec![Item { note: true, ..item(score, 999, 400) }], said(30)].concat();
+        let wide = |items: &[Item], room| choose(items, room, 10, Way::WIDE);
+        assert_eq!(wide(&note(0.5), 1000).items[0], 0);
+        assert!(!choose(&note(0.5), 1000, 10, Way::PRECISE).items.contains(&0));
+        // One that is about something else has to wait like everything else.
+        let chosen = wide(&note(0.35), 1000);
+        assert!(!chosen.items.contains(&0) && chosen.begun.len() > 15, "{chosen:?}");
+        // What fits best is told in full, and so is all else for which there is room in the end.
+        assert_eq!(wide(&said(30), 300).items, [0]);
+        assert_eq!(wide(&[item(0.8, 1, 900)], 1000).items, [0]);
+        let chosen = wide(&said(9), 1000);
+        assert!(chosen.items.len() == 9 && chosen.begun.is_empty() && !chosen.more, "{chosen:?}");
     }
 
     #[test]
