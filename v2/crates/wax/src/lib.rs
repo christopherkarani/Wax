@@ -33,6 +33,7 @@ mod server_tests;
 mod sharing;
 mod teams;
 mod wax_1;
+mod when;
 
 pub use brief::{Brief, Room, Source, quoted, unseen};
 pub use codex::Heard;

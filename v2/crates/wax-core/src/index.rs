@@ -190,18 +190,23 @@ impl Asked {
         })
     }
 
+    /// How much all of its words say about what is wanted.
+    pub fn weight(&self) -> f32 {
+        self.weights.iter().sum()
+    }
+
     /// How well a passage fits, given the distance from each probe to the word nearest to it.
     fn score(&self, near: impl Iterator<Item = u32>) -> f32 {
         let sum: f32 =
             self.probes.iter().zip(near).zip(&self.weights).map(|((p, d), w)| p.similarity(d) * w).sum();
-        sum / self.weights.iter().sum::<f32>()
+        sum / self.weight()
     }
 
     /// For each piece of the question, the piece of a passage closest to it, how close it is from 0
     /// to 1, and its share of the score.
     pub fn explain(&self, segment: &Segment, passage: usize) -> Vec<Match> {
         let (codes, coded) = (segment.codes(passage), segment.coded(passage));
-        let whole: f32 = self.weights.iter().sum();
+        let whole = self.weight();
         let one = |(p, w): (&Probe, &f32)| {
             let (d, piece) = codes.iter().zip(coded).map(|(c, &i)| (p.distance(c), i)).min()?;
             let piece = piece as usize;

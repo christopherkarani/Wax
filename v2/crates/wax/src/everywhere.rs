@@ -6,6 +6,7 @@ use crate::{
     Ask,
     engine::{ALONE, Shared},
     teams::{ACCEPTED, copied},
+    when::{Days, named, written},
 };
 use std::{
     collections::HashSet,
@@ -14,7 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use wax_core::index::{Asked, Filter, Found, Limits, Part, Results, in_company};
 use wax_store::{Entry, Result, Shelves, Store, View, Who};
@@ -52,7 +53,68 @@ pub(crate) struct On {
     pub who: Who,
 }
 
+/// A time that a question names. If it does not say of which year, there is one for each, the latest first.
+pub(crate) struct Time(Vec<Span>);
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: i64,
+    end: i64,
+    /// People tell of what they did some time after.
+    late: i64,
+}
+/// A time that a question names counts like one more of its words, and so much as one that few texts have. On LoCoMo and
+/// LongMemEval 4 to 6 found the most: on LoCoMo, 94% of what questions with a date ask for in 2,000 tokens, instead of
+/// 79%.
+const THEN: f32 = 5.0;
+/// So much of that just after that time, and less and less until it is too late.
+const AFTER: f32 = 0.8;
+/// How many days after is too late: as many as the time has, but at least and at most so many.
+const LATE: (i64, i64) = (7, 31);
+/// If a day has no year, how many years to go back until something was said then.
+const YEARS: usize = 10;
+impl Span {
+    /// How much it counts that something was said then.
+    fn worth(&self, at: i64) -> f32 {
+        if at < self.start || at >= self.late {
+            0.0
+        } else if at < self.end {
+            THEN
+        } else {
+            THEN * AFTER * (self.late - at) as f32 / (self.late - self.end) as f32
+        }
+    }
+}
+
 impl Shared {
+    /// The times that a question names, on a clock so many minutes ahead of UTC, or on this computer's.
+    pub fn times(&self, ask: &Ask, ahead: Option<i32>) -> Result<Vec<Time>> {
+        const DAY: i64 = 86_400_000;
+        let now = ask.now.unwrap_or_else(|| {
+            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+        });
+        let store = self.store()?;
+        let Some(today) = store.calendar(&[now], ahead)?[0] else { return Ok(Vec::new()) };
+        let Some(today) = crate::when::day(today.year as i64, today.month, today.day) else {
+            return Ok(Vec::new());
+        };
+        let start = |day: i64| match ahead {
+            Some(ahead) => day * DAY - ahead as i64 * 60_000,
+            // Where clocks were changed that far that there was no such day.
+            None => store.day(&written(day)).map_or(day * DAY, |d| d.start),
+        };
+        let span = |d: Days| Span {
+            start: start(d.first),
+            end: start(d.end),
+            late: start(d.end + (d.end - d.first).clamp(LATE.0, LATE.1)),
+        };
+        let years = |d: Days| {
+            let more = if d.any_year { YEARS } else { 0 };
+            let all = std::iter::successors(Some(d), |d| Some(d.a_year_before()));
+            Time(all.take(1 + more).map(span).collect())
+        };
+        Ok(named(&ask.question, today).into_iter().map(years).collect())
+    }
+
     /// All stores in which to look for something, the own one first.
     fn all(self: &Arc<Self>, ask: &Ask) -> Vec<Arc<Self>> {
         let teams = if ask.only_own { Vec::new() } else { self.teams() };
@@ -164,13 +226,47 @@ impl Everywhere {
         self.all.iter().map(|o| o.view.passages()).sum()
     }
 
-    /// What fits a question, from all of `parts`. The number of each entry says in which store it is.
-    pub fn search(&self, parts: &[Part], asked: &Asked, ask: &Ask, limits: Limits) -> Result<Results> {
+    /// What fits a question, from all of `parts`. The number of each entry says in which store it is. What was said
+    /// at one of the `times` fits better.
+    pub fn search(
+        &self,
+        parts: &[Part],
+        asked: &Asked,
+        ask: &Ask,
+        times: &[Time],
+        limits: Limits,
+    ) -> Result<Results> {
         let search = |one: &One, threads: usize| {
-            let filter = Filter { shelves: one.shelves.as_deref(), since: ask.since, until: ask.until };
             // What is next to something else is in the same store.
             let own = &parts[one.parts.clone()];
-            in_company(own, asked, &filter, Limits { threads, ..limits }, |shelf| one.store.talk(shelf))
+            let look = |since, until| -> Result<Results> {
+                let filter = Filter { shelves: one.shelves.as_deref(), since, until };
+                in_company(own, asked, &filter, Limits { threads, ..limits }, |shelf| one.store.talk(shelf))
+            };
+            let mut all: Results = look(ask.since, ask.until)?;
+            let mut at_a_time = Vec::new();
+            for time in times {
+                for span in &time.0 {
+                    let since = ask.since.map_or(span.start, |t| t.max(span.start));
+                    let until = ask.until.map_or(span.late, |t| t.min(span.late));
+                    let found = look(Some(since), Some(until))?.found;
+                    if !found.is_empty() {
+                        at_a_time.push((span, found));
+                        break;
+                    }
+                }
+            }
+            if !at_a_time.is_empty() {
+                let mut there: HashSet<(u32, u32)> = all.found.iter().map(|f| (f.part, f.passage)).collect();
+                let (spans, found): (Vec<&Span>, Vec<Vec<Found>>) = at_a_time.into_iter().unzip();
+                all.found.extend(found.into_iter().flatten().filter(|f| there.insert((f.part, f.passage))));
+                for f in &mut all.found {
+                    let at = own[f.part as usize].segment.times()[f.passage as usize];
+                    f.score += spans.iter().map(|s| s.worth(at)).fold(0.0, f32::max) / asked.weight();
+                }
+                all.found.sort_by(|a, b| b.score.total_cmp(&a.score));
+            }
+            Ok(all)
         };
         let mut all = Results { found: Vec::new(), more: false };
         let Some((first, teams)) = self.all.split_first() else { return Ok(all) };

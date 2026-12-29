@@ -36,6 +36,8 @@ pub struct Ask {
     /// beginnings of many messages instead of a few in full. `None` lets the words of the question decide, if they are
     /// English.
     pub wide: Option<bool>,
+    /// When it is asked, in milliseconds since 1970, for words such as "yesterday". `None` means now.
+    pub now: Option<i64>,
 }
 impl Ask {
     pub fn new(question: impl Into<String>) -> Self {
@@ -50,6 +52,7 @@ impl Ask {
             patience: Duration::from_secs(2),
             explain: false,
             wide: None,
+            now: None,
         }
     }
 
@@ -98,7 +101,8 @@ fn sounds_wide(question: &str) -> bool {
 pub struct Hit {
     pub entry: Entry,
     /// 1 would be every word of the question found with exactly its meaning. Those that are only
-    /// found around it, in what was said just before or after, count in part.
+    /// found around it, in what was said just before or after, count in part. A time that the question
+    /// names, such as "last week", counts like one more word.
     pub score: f32,
     /// The part of the text that fits best, in bytes. The whole text, unless it is long.
     pub passage: Range<usize>,
@@ -171,6 +175,7 @@ impl Wax {
         // Nobody waits for very long texts.
         let complete = s.catch_up_everywhere(1 << 16, ask)?;
         took.waiting = laps.lap();
+        let times = s.times(ask, None)?;
         let (pieces, question) = s.reader.question(&ask.question);
         took.reading = laps.lap();
 
@@ -183,7 +188,7 @@ impl Wax {
             let mut most = Limits::default().by_words.max(ask.limit.saturating_mul(2));
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = every.search(&parts, asked, ask, limits)?;
+                let results = every.search(&parts, asked, ask, &times, limits)?;
                 found = results.found;
                 let mut told = HashSet::new();
                 found.retain(|f| told.insert(f.entry));

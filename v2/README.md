@@ -39,7 +39,8 @@ target/release/wax recall "where is the key for deploying?"
 ```
 
 For a question about a whole project, such as "in what order did we build this?", you get a little of everything
-instead of only what fits best. Where the question does not sound like that, `--wide` asks for it.
+instead of only what fits best. Where the question does not sound like that, `--wide` asks for it. And if it names a time,
+as in "what did I fix last week?" or "on 4 December", what was said then comes first.
 
 To give Claude Code or Codex the same memory:
 

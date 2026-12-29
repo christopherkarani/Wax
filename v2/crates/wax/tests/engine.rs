@@ -972,3 +972,55 @@ fn says_that_the_user_denied_it() {
     assert!(b.text.contains(line) && b.text.ends_with("ask which is right.\n"), "{}", b.text);
     assert!(!brief("What do I use Zotero for?").text.contains("says \"never\""));
 }
+
+#[test]
+fn finds_what_was_said_at_the_time_that_a_question_names() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let wax = Wax::open(dir.path(), Reader::bundled()).unwrap();
+    // Every Friday of 2022 and 2023, somebody did something else at the harbour.
+    let first = 18_999; // 7 January 2022
+    let done =
+        ["painted the hull", "mended a sail", "greased the winch", "cleaned the galley", "tarred a rope"];
+    let colours = ["Red", "Blue", "Green", "White", "Black", "Grey", "Golden"];
+    let birds =
+        ["Heron", "Gull", "Tern", "Duck", "Goose", "Swan", "Crane", "Plover", "Curlew", "Eider", "Puffin"];
+    let one = |week: i64| {
+        let of = |all: &[&'static str]| all[week as usize % all.len()];
+        let text = format!("At the harbour I {} of the {} {}.", of(&done), of(&colours), of(&birds));
+        New { at: Some((first + week * 7) * DAY + 43_200_000), ..said(&text) }
+    };
+    wax.remember_all(&(0..104).map(one).collect::<Vec<_>>()).unwrap();
+    let now = (first + 103 * 7 + 1) * DAY; // Saturday, 30 December 2023
+    let best_at = |now: i64, question: &str| {
+        let ask = Ask { now: Some(now), patience: LONG, ..Ask::new(question) };
+        let hits = wax.recall(&ask).unwrap().hits;
+        let brief = wax.brief(&ask, room(300, Some(0))).unwrap();
+        let text = hits[0].text().to_owned();
+        assert!(brief.text.contains(&text), "{question}: {text}\n{}", brief.text);
+        (hits[0].entry.at / DAY - first) / 7
+    };
+    let best = |question: &str| best_at(now, question);
+    assert_eq!(best("What did I do at the harbour on 21 October 2022?"), 41);
+    assert_eq!(best("What did I do at the harbour yesterday?"), 103);
+    // Without a year, it is the last time that something was said on such a day.
+    assert_eq!(best("What did I do at the harbour on October 20?"), 93);
+    assert_eq!(best_at(now + 900 * DAY, "What did I do at the harbour on October 20?"), 93);
+    // Somebody who has the time wrong finds it all the same.
+    let ask = Ask {
+        now: Some(now),
+        patience: LONG,
+        ..Ask::new("Did I clean the galley of the Blue Curlew in June 2023?")
+    };
+    let hits = wax.recall(&ask).unwrap().hits;
+    assert!(hits.iter().take(2).any(|h| h.text().contains("cleaned the galley of the Blue Curlew")));
+
+    let since = (first + 50 * 7) * DAY;
+    let ask = Ask {
+        since: Some(since),
+        now: Some(now),
+        patience: LONG,
+        ..Ask::new("What did I do at the harbour on 21 October 2022?")
+    };
+    assert!(wax.recall(&ask).unwrap().hits.iter().all(|h| h.entry.at >= since));
+}

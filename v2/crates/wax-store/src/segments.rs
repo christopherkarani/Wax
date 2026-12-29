@@ -33,6 +33,8 @@ const SMALL: usize = if cfg!(test) { 16 } else { 1 << 10 };
 const LARGE: usize = if cfg!(test) { 256 } else { 1 << 14 };
 /// How long forgetting something may take to clean up before it is left for later.
 const PURGE: Duration = Duration::from_secs(10);
+/// How long to wait for a piece of upkeep that somebody else does.
+const MOMENT: Duration = Duration::from_secs(1);
 /// How many segments of about one size there may be before they are merged.
 const STEP: usize = 8;
 
@@ -430,13 +432,24 @@ impl Store {
         }
     }
 
-    /// The same, but without waiting for anyone, and only for as long as `go` says yes.
+    /// The same, but only for as long as `go` says yes, and without waiting for anyone but a moment for whoever does
+    /// upkeep.
     pub(crate) fn purge_now(&self, go: &dyn Fn() -> bool) -> Result<bool> {
-        let left = self.keep(false, |c| {
-            while go() && self.purge_some(c)? {}
-            Ok(c.prepare_cached("SELECT 1 FROM purge")?.exists([])?)
-        })?;
-        Ok(left == Some(false))
+        let late = Instant::now() + MOMENT;
+        loop {
+            if !self.reader().db.prepare_cached("SELECT 1 FROM purge")?.exists([])? {
+                return Ok(true);
+            }
+            let left = self.keep(false, |c| {
+                while go() && self.purge_some(c)? {}
+                Ok(c.prepare_cached("SELECT 1 FROM purge")?.exists([])?)
+            })?;
+            match left {
+                Some(left) => return Ok(!left),
+                None if !go() || Instant::now() > late => return Ok(false),
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 
     fn purge_some(&self, c: &mut Connection) -> Result<bool> {

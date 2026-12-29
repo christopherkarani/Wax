@@ -112,6 +112,8 @@ enum Request {
         /// Look only in this store, and not in those of the teams.
         #[serde(default)]
         only_own: bool,
+        /// When it is asked, for words such as "yesterday". If null, now.
+        now: Option<i64>,
     },
     /// Packs what fits a question into about so many `tokens` for a language model. Replies with
     /// the `text` and its `sources`. Without a question, it says how the latest conversations ended.
@@ -142,6 +144,8 @@ enum Request {
         /// Whether the question is about all that was said of something, such as how a project went or in what order
         /// things were done. If null, its words decide, if they are English.
         wide: Option<bool>,
+        /// When it is asked, for words such as "yesterday". If null, now.
+        now: Option<i64>,
     },
     /// Replies with the `rules` that the user gave, the newest first: the `entry` and which `parts`
     /// of its text are one, and whether the user has `marked` it.
@@ -409,6 +413,7 @@ impl Wax {
                 patience,
                 explain,
                 only_own,
+                now,
             } => {
                 let or = Ask::new(question);
                 let who = who.into_iter().map(Who::from).collect();
@@ -420,6 +425,7 @@ impl Wax {
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     explain,
                     only_own,
+                    now,
                     ..or
                 })?;
                 json!({
@@ -444,6 +450,7 @@ impl Wax {
                 patience,
                 only_own,
                 wide,
+                now,
             } => {
                 let or = Ask::new(question);
                 let who = who.into_iter().map(Who::from).collect();
@@ -455,6 +462,7 @@ impl Wax {
                     patience: patience.map_or(or.patience, Duration::from_millis),
                     only_own,
                     wide,
+                    now,
                     ..or
                 };
                 let b = self.brief(&ask, Room { tokens, ahead, lasting })?;

@@ -13,7 +13,7 @@ struct NotesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("When you ask how something went over many weeks, or in what order, there is no room for all that was said. A few lines about each conversation say what it came to. \(writer) can write them when a conversation is over.")
-            Toggle("Have \(writer) write notes, with your account", isOn: Binding(get: { state?.isOn == true }, set: turn))
+            Toggle("Have \(writer) write notes, with your account", isOn: Binding(get: { state?.isOn == true }, set: { turn($0) }))
                 .disabled(state == nil || state?.there == false && state?.isOn != true || isWorking)
             if state?.there == false { Text("Claude Code is not on this Mac.").foregroundStyle(.secondary) }
             Text("For that, \(writer) gets to read them. Nothing else is told about it, and it can do nothing but answer. If you forget something, Wax erases the notes about it as well, but it cannot erase what others keep of what they were sent.")

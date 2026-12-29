@@ -653,7 +653,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "question": text("A full question or sentence about one thing, not single words. Without it, you get how the latest conversations ended."),
+                    "question": text("A full question or sentence about one thing, not single words. It may name a time, such as yesterday or 4 December. Without it, you get how the latest conversations ended."),
                     "project": text("The name of another project's folder, or * for all projects. Without it, the present project."),
                     "since": text("Only what was said on this day or later, such as 2026-12-01."),
                     "until": text("Only what was said on this day or earlier."),

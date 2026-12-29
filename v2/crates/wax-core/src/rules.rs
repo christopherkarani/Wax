@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 /// Goes up whenever this finds something else, so that stores have their rules found again.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// In a longer text there is mostly something pasted, which may be from anybody.
 const LONGEST: usize = 2000;
 /// The shortest and the longest sentence that may be a rule, in bytes.
@@ -466,6 +466,20 @@ fn is_verb(w: &str) -> bool {
     w != "," && !NO_ORDERS.contains(&w) && !PAST.contains(&w) && (!other_form || VERBS.contains(&w))
 }
 
+/// What people say to cheer someone up, as in "never give up!", but not "never give up after one try".
+fn is_cheer(w: &[&str]) -> bool {
+    let of_you = |w: &[&str]| match w {
+        ["on", of, ..] => ["your", "you", "yourself", "what", "hope", "love", "life"].contains(of),
+        _ => w.is_empty(),
+    };
+    (0..w.len()).any(|i| match &w[i..] {
+        ["never", "say", "never", ..] | ["hesitate", "to", "reach", ..] => true,
+        ["keep", "up", "the", _, "work", ..] => i == 0,
+        ["never" | "ever", "give", "up", rest @ ..] | ["never" | "ever", "quit", rest @ ..] => of_you(rest),
+        _ => false,
+    })
+}
+
 /// "Always" or "never", and something to do.
 fn is_order(w: &[&str]) -> bool {
     to_do(w).is_some_and(is_verb)
@@ -518,6 +532,9 @@ fn is_rule(sentence: &str, long: usize) -> bool {
         } else {
             rest = &rest[1..];
         }
+    }
+    if is_cheer(rest) {
+        return false;
     }
     let ordered = match rest {
         // What we do may also be what we like to do.
@@ -610,6 +627,8 @@ mod tests {
     fn finds_what_someone_asks_for_from_now_on() {
         for rule in [
             "Always run the tests before you commit.",
+            "Never give up after one try.",
+            "Never quit on a failing test.",
             "never push to main",
             "Ok, please never use emojis in commit messages!",
             "Don’t ever delete a migration.",
@@ -662,6 +681,11 @@ mod tests {
     fn leaves_out_what_only_sounds_like_it() {
         for text in [
             "Never mind.",
+            "Never say never!",
+            "Never give up!",
+            "Don't ever quit on what you love.",
+            "Keep up the great work, and here's hoping for more like this in the future!",
+            "Any time you need help, don't hesitate to reach out.",
             "It always crashes when I open the settings.",
             "Always happy to help!",
             "Never used that before, is it good?",

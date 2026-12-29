@@ -20,6 +20,8 @@ class Question:
     evidence: list
     # What the judge needs.
     gold: dict = field(default_factory=dict)
+    # When it is asked, in milliseconds since 1970, if that is known.
+    now: int | None = None
 
 
 @dataclass
@@ -180,6 +182,11 @@ class LongMemEval:
     def __init__(self, folder):
         self.all = {q["question_id"]: q for q in json.loads((folder / self.file).read_text())}
 
+    @staticmethod
+    def time(text):
+        # Such as 2023/05/30 (Tue) 23:40.
+        return milliseconds(datetime.strptime(re.sub(r" \(\w+\)", "", text), "%Y/%m/%d %H:%M"))
+
     def questions(self):
         for id, q in self.all.items():
             evidence = [
@@ -190,12 +197,12 @@ class LongMemEval:
             ]
             kind = "no answer" if "_abs" in id else q["question_type"]
             gold = {"answer": q["answer"], "today": q["question_date"]}
-            yield Question(id, id, q["question"], kind, evidence, gold)
+            yield Question(id, id, q["question"], kind, evidence, gold, self.time(q["question_date"]))
 
     def memories(self, space):
         q = self.all[space]
         for s, date, turns in zip(q["haystack_session_ids"], q["haystack_dates"], q["haystack_sessions"]):
-            begun = milliseconds(datetime.strptime(re.sub(r" \(\w+\)", "", date), "%Y/%m/%d %H:%M"))
+            begun = self.time(date)
             for i, turn in enumerate(turns):
                 if turn["content"].strip():
                     yield {
@@ -262,9 +269,11 @@ class Beam:
                     yield Question(f"100K-{space}-{kind}-{i}", space, q["question"], kind, evidence, gold)
 
     def memories(self, space):
-        # Only the days are known, and only for some. A minute for each message keeps them in order.
+        # Only the day of the first message of each part is known. A minute for each keeps the others in order.
         begun = milliseconds(datetime(2024, 1, 1))
         for n, (batch, m) in enumerate(self.messages(space)):
+            if day := m.get("time_anchor"):
+                begun = milliseconds(datetime.strptime(day, "%B-%d-%Y")) - n * 60_000
             if m["content"].strip():
                 yield {
                     "text": m["content"],

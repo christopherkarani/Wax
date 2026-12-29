@@ -259,6 +259,7 @@ impl Wax {
         let mut took = Took::default();
         let complete = s.catch_up_everywhere(1 << 16, ask)?;
         took.waiting = laps.lap();
+        let times = s.times(ask, how.ahead)?;
         let (_, question) = s.reader.question(&ask.question);
         took.reading = laps.lap();
 
@@ -276,7 +277,7 @@ impl Wax {
             let mut most = enough;
             loop {
                 let limits = Limits { by_words: most, by_meaning: most, threads: s.threads };
-                let results = every.search(&parts, &asked, ask, limits)?;
+                let results = every.search(&parts, &asked, ask, &times, limits)?;
                 same = same_as(&every, &results.found, &of)?;
                 found = results.found;
                 // Copies of one text may have taken the places of others. What is only next to them

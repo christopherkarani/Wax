@@ -142,7 +142,7 @@ def briefs(questions, tokens, program, store):
         all.append(local.wax)
 
     def one(q):
-        return local.wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0)
+        return local.wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0, now=q.now)
 
     with ThreadPoolExecutor(min(4, os.cpu_count() or 1), initializer=begin) as pool:
         found = list(pool.map(one, questions))
@@ -158,7 +158,7 @@ def speed(questions, tokens, program, store):
     with Wax(program, store) as wax:
         for q in questions[:10] + questions[:: len(questions) // 200 + 1]:
             begun = time.monotonic()
-            wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0)
+            wax("brief", question=q.text, spaces=[q.space], tokens=tokens, ahead=0, now=q.now)
             times.append((time.monotonic() - begun) * 1000)
     times = sorted(times[10:])
     return {"ms_p50": statistics.median(times), "ms_p95": times[int(len(times) * 0.95)]}
