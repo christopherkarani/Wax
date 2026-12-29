@@ -46,6 +46,9 @@ WHEN old.ended IS NULL AND new.ended IS NOT NULL AND EXISTS (SELECT 1 FROM rests
     AND new.text = (SELECT text FROM log WHERE seq = new.ended AND kind < 2 AND ended IS NULL);
   INSERT OR IGNORE INTO purge
     SELECT note FROM rests JOIN log ON log.seq = note WHERE source = new.seq AND text IS NOT NULL;
+  -- As clean_later does, or the note would stay in the journal of the database.
+  INSERT OR IGNORE INTO purge
+    SELECT -max(seq) FROM log WHERE EXISTS (SELECT 1 FROM rests WHERE source = new.seq);
   DELETE FROM todo WHERE seq IN (SELECT note FROM rests WHERE source = new.seq);
   DELETE FROM pending WHERE seq IN (SELECT note FROM rests WHERE source = new.seq);
   UPDATE log SET text = NULL, ended = new.ended

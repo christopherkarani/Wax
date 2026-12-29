@@ -696,6 +696,19 @@ fn a_model_writes_notes_if_the_user_wants_it() {
     );
     assert!(!wax(&["list"]).unwrap().contains("painted blue"));
 
+    // What the command started may still be there when it has answered.
+    if cfg!(unix) {
+        says("t0");
+        let slow = "sleep 60 & echo '- The keel is ready.'";
+        assert!(wax(&["notes", "write", "--with", slow, "--most", "1"]).unwrap().contains("written in"));
+        wax(&["notes", "write", "--with", "echo - none"]).unwrap();
+        let asked = wax(&["list"]).unwrap();
+        assert!(asked.contains("notes    boat: The keel is ready."), "{asked}");
+        wax(&["forget", "m2", "m3", "m4", "--yes"]).unwrap();
+        wax(&["notes", "write", "--with", "echo - none"]).unwrap();
+        says("t1b");
+    }
+
     // By itself, and only as often as the user allows.
     assert!(
         wax(&["notes", "on", "--with", &echo("Painted."), "--a-day", "2"])
@@ -703,6 +716,9 @@ fn a_model_writes_notes_if_the_user_wants_it() {
             .contains("at most 2 a day")
     );
     let state = || -> Value { serde_json::from_str(&wax(&["notes", "--json"]).unwrap()).unwrap() };
+    wax(&["notes", "on", "--a-day", "3"]).unwrap();
+    assert_eq!((&state()["a_day"], &state()["with"]), (&json!(3), &json!(echo("Painted."))));
+    wax(&["notes", "on", "--a-day", "2"]).unwrap();
     assert_eq!((&state()["asked"], &state()["wanted"]), (&json!(0), &json!(1)));
     let c = Conversation { home: &user, project: &boat, id: "c" };
     c.writes("user", "Now the mast.");
@@ -879,6 +895,9 @@ fn conversations_with_codex_are_saved_too() {
     let user = dir.path();
     let sessions = user.join(".codex/sessions/2026/12/28");
     [&sessions, &user.join("boat")].iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+    // A program asks it for notes, in which the user says nothing.
+    let notes = "<wax-notes>\nBelow is part of a conversation. Never paint the hull red.";
+    codex_hook(user, "UserPromptSubmit", "n", json!({"turn_id": "t0", "prompt": notes}));
     let run = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_wax"));
         c.args(args).envs(home(user)).stdin(Stdio::null());

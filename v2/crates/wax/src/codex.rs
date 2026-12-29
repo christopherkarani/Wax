@@ -348,7 +348,8 @@ impl Talk {
         let words = if who == Who::User { asked(text) } else { text }.trim();
         let by_command = who == Who::User && words.starts_with(BY_COMMAND);
         let text = without_secrets(words.to_owned());
-        if !self.keeps(who) || by_command || text.trim().is_empty() {
+        let is_ours = who == Who::User && words.starts_with(MARK);
+        if !self.keeps(who) || by_command || is_ours || text.trim().is_empty() {
             return None;
         }
         let turn = match &*self.turn {

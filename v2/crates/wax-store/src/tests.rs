@@ -1080,9 +1080,16 @@ fn a_note_goes_with_what_it_was_made_from() {
     assert_eq!((s.notes().unwrap(), s.entry(note).unwrap().unwrap().text), (0, None));
     assert!(!holds(&on_disk(dir.path()), b"zebragreen"));
     same_as_log(&s, "hull zebragreen");
-    // What is left is written about again.
+    // What is left is written about again, and also goes if something is corrected.
     let stretch = asks(&s).unwrap();
     assert_eq!(stretch.entries.iter().map(|e| e.id).collect::<Vec<_>>(), [ids[0], ids[2]]);
+    s.save_note(stretch.ticket, Some("- The mast stays yakbrown.")).unwrap().unwrap();
+    settle(&s);
+    assert!(holds(&on_disk(dir.path()), b"yakbrown"));
+    s.correct(ids[2], "And the mast is to be left as it is.", Who::User).unwrap();
+    settle(&s);
+    assert!(!holds(&on_disk(dir.path()), b"yakbrown"));
+    let stretch = asks(&s).unwrap();
     // Something is forgotten while somebody writes.
     s.forget(&ids[..1]).unwrap();
     assert_eq!(s.save_note(stretch.ticket, Some("- The hull is green.")).unwrap(), None);

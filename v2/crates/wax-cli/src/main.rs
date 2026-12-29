@@ -341,7 +341,7 @@ enum Together {
 enum Notes {
     /// Have them written by themselves from now on, after your conversations with a connected agent
     On {
-        /// Instead of Claude Code: reads a request from standard input and prints the answer
+        /// Instead of Claude Code: reads a request from standard input and prints the answer. This stays until `off`
         #[arg(long, value_name = "COMMAND")]
         with: Option<String>,
         /// How many requests there may be in 24 hours [default: 20]

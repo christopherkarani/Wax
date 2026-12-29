@@ -11,8 +11,11 @@ use std::{
     fs::{self, File, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::mpsc::channel,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -140,10 +143,12 @@ pub fn run(wax: &Wax, store: &Path, what: Option<Notes>, json: bool, out: &mut i
             if is_agent() {
                 return Err(ONLY_THE_USER.to_owned().into());
             }
+            // Whoever changes one thing has not taken back the other, least of all who gets to read all of it.
+            let with = with.or(wish.as_ref().and_then(|w| w.with.clone()));
             if with.is_none() && claude().is_none() {
                 return Err(NO_CLAUDE.to_owned().into());
             }
-            let wish = Wish { with, a_day: a_day.unwrap_or(A_DAY) };
+            let wish = Wish { with, a_day: a_day.or(wish.map(|w| w.a_day)).unwrap_or(A_DAY) };
             wishes.set(Some(wish.clone()))?;
             let who = name(wish.with.as_deref());
             writeln!(
@@ -187,7 +192,7 @@ pub fn run(wax: &Wax, store: &Path, what: Option<Notes>, json: bool, out: &mut i
                 write!(out, "{place}{}… ", count(next.messages, "message", "messages"))?;
                 out.flush()?;
                 let start = Instant::now();
-                let answer = ask(with.as_deref(), &next.prompt);
+                let answer = ask(with.as_deref(), &next.prompt, false);
                 if answer.is_err() {
                     wax.save_note(next.ticket, None)?;
                     writeln!(out)?;
@@ -229,7 +234,7 @@ fn quietly(wax: &Wax, store: &Path) -> Result<(), String> {
         let Some(next) = wax.next_note().map_err(|e| e.to_string())? else { return Ok(()) };
         asked.at.push(now());
         past.set(Some(asked.clone()))?;
-        let answer = ask(wish.with.as_deref(), &next.prompt);
+        let answer = ask(wish.with.as_deref(), &next.prompt, true);
         let saved = wax.save_note(next.ticket, answer.as_deref().ok()).map_err(|e| e.to_string());
         asked.failed = answer.and(saved).err().map(|why| (now(), why));
         past.set(Some(asked))?;
@@ -298,7 +303,7 @@ fn one_at_a_time() -> Result<Option<File>, String> {
 }
 
 /// Has a command answer a request.
-fn ask(with: Option<&str>, prompt: &str) -> Result<String, String> {
+fn ask(with: Option<&str>, prompt: &str, by_itself: bool) -> Result<String, String> {
     let mut c = match with {
         Some(with) if cfg!(windows) => {
             let mut c = Command::new("cmd");
@@ -332,44 +337,77 @@ fn ask(with: Option<&str>, prompt: &str) -> Result<String, String> {
     let folder = Empty::new()?;
     c.env(WRITES, "1").current_dir(&folder.0);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Then all that it starts can be stopped with it. If the user waits for it, Ctrl-C has to reach it.
+    #[cfg(unix)]
+    if by_itself {
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    }
     let who = name(with);
     let mut child = c.spawn().map_err(|e| format!("{who} cannot be started: {e}"))?;
     let (mut to, prompt) = (child.stdin.take().expect("it is piped"), prompt.to_owned());
     // It may answer without having read all of it.
     thread::spawn(move || to.write_all(prompt.as_bytes()));
-    let read = |from: Box<dyn Read + Send>| {
-        let (give, take) = channel();
-        thread::spawn(move || {
-            let mut all = Vec::new();
-            let _ = from.take(MUCH).read_to_end(&mut all);
-            let _ = give.send(String::from_utf8_lossy(&all).into_owned());
-        });
-        take
-    };
-    let said = read(Box::new(child.stdout.take().expect("it is piped")));
-    let complaint = read(Box::new(child.stderr.take().expect("it is piped")));
+    let said = Heard::from(child.stdout.take().expect("it is piped"));
+    let complaint = Heard::from(child.stderr.take().expect("it is piped"));
     let end = Instant::now() + LONGEST;
     let done = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(done) => break done,
             None if Instant::now() > end => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child, by_itself);
                 return Err(format!("{who} did not answer for {} minutes", LONGEST.as_secs() / 60));
             }
             None => thread::sleep(Duration::from_millis(50)),
         }
     };
-    // Something that it started may still have them open.
-    let wait = Duration::from_secs(5);
-    let said = said.recv_timeout(wait).unwrap_or_default();
+    let said = said.all();
     if done.success() {
         return Ok(said);
     }
-    let complaint = complaint.recv_timeout(wait).unwrap_or_default();
+    let complaint = complaint.all();
     // Claude Code complains on standard output.
     let why = [complaint, said].iter().map(|w| line(w, 300)).find(|w| !w.is_empty());
     Err(format!("{who} failed: {}", why.unwrap_or_else(|| done.to_string())))
+}
+
+/// Ends a command that has stopped to answer, and what it started if that can be known.
+fn stop(child: &mut Child, is_leader: bool) {
+    let id = child.id().to_string();
+    let quiet = |c: &mut Command| _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if cfg!(windows) {
+        quiet(Command::new("taskkill").args(["/T", "/F", "/PID", &id]));
+    } else if is_leader {
+        quiet(Command::new("kill").args(["-s", "KILL", "--", &format!("-{id}")]));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// What a command says, which is read while it runs.
+struct Heard {
+    text: Arc<Mutex<Vec<u8>>>,
+    end: Receiver<()>,
+}
+impl Heard {
+    fn from(from: impl Read + Send + 'static) -> Self {
+        let text = Arc::<Mutex<Vec<u8>>>::default();
+        let (give, end) = channel();
+        let to = text.clone();
+        thread::spawn(move || {
+            let (mut from, mut some) = (from.take(MUCH), [0; 1 << 13]);
+            while let Ok(n @ 1..) = from.read(&mut some) {
+                to.lock().unwrap_or_else(|e| e.into_inner()).extend(&some[..n]);
+            }
+            let _ = give.send(());
+        });
+        Self { text, end }
+    }
+    /// All of it, once the command has ended. Something that it started may go on and still have the pipe, which says
+    /// nothing any more that anybody waits for.
+    fn all(self) -> String {
+        let _ = self.end.recv_timeout(Duration::from_secs(2));
+        String::from_utf8_lossy(&self.text.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+    }
 }
 
 /// A folder with nothing in it that could tell the model anything. It is gone when this is dropped.
@@ -392,11 +430,15 @@ impl Drop for Empty {
 /// Whether a variable is about the conversation in which this runs, so that an agent that is asked must not see it. How
 /// to reach its model is not, such as an account or another folder for its settings.
 fn is_about_the_moment(name: &OsStr) -> bool {
-    const KEEP: [&str; 5] = [
+    const KEEP: [&str; 9] = [
         "CLAUDE_CONFIG_DIR",
-        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_",
         "CLAUDE_CODE_USE_",
         "CLAUDE_CODE_SKIP_",
+        "CLAUDE_CODE_CLIENT_",
+        "CLAUDE_CODE_PROXY_",
+        "CLAUDE_CODE_CERT_",
+        "CLAUDE_CODE_GIT_BASH_PATH",
         "CODEX_HOME",
     ];
     let name = name.to_string_lossy();
@@ -449,6 +491,32 @@ mod tests {
         assert!(gone.iter().all(|n| is_about_the_moment(OsStr::new(n))));
         let kept = ["PATH", "HOME", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK"];
         assert!(!kept.iter().any(|n| is_about_the_moment(OsStr::new(n))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_goes_on_after_a_command_was_stopped() {
+        let mut c = Command::new("sh");
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c.args(["-c", "sleep 77 & echo $!; wait"]).stdout(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut id = String::new();
+        io::BufRead::read_line(&mut io::BufReader::new(child.stdout.take().unwrap()), &mut id).unwrap();
+        let is_there = || {
+            let mut look = Command::new("ps");
+            let said = look.args(["-o", "stat=", "-p", id.trim()]).output().unwrap().stdout;
+            // One that ended may still be waited for by whoever takes care of those.
+            !said.trim_ascii().is_empty() && !said.starts_with(b"Z")
+        };
+        assert!(is_there());
+        stop(&mut child, true);
+        for _ in 0..100 {
+            if !is_there() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("it goes on");
     }
 
     #[test]
