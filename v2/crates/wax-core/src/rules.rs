@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 /// Goes up whenever this finds something else, so that stores have their rules found again.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// In a longer text there is mostly something pasted, which may be from anybody.
 const LONGEST: usize = 2000;
 /// The shortest and the longest sentence that may be a rule, in bytes.
@@ -125,6 +125,62 @@ const ORDERS: &[&str] = &[
     "verify",
     "wait",
     "write",
+];
+/// What people who work together agree on, besides [`ORDERS`]. "We always paint the hull in April" is only a habit.
+const AGREED: &[&str] = &[
+    "backport",
+    "branch",
+    "build",
+    "bump",
+    "cache",
+    "catch",
+    "cite",
+    "comment",
+    "compile",
+    "declare",
+    "define",
+    "deploy",
+    "document",
+    "encrypt",
+    "escape",
+    "handle",
+    "import",
+    "indent",
+    "inject",
+    "lint",
+    "log",
+    "merge",
+    "migrate",
+    "mock",
+    "name",
+    "pin",
+    "prefix",
+    "rebase",
+    "release",
+    "return",
+    "review",
+    "rotate",
+    "sanitize",
+    "ship",
+    "sign",
+    "spell",
+    "squash",
+    "store",
+    "support",
+    "tag",
+    "target",
+    "throw",
+    "touch",
+    "translate",
+    "type",
+    "validate",
+    "version",
+    "wrap",
+];
+/// Those of [`ORDERS`] that people do every day without having agreed on it, as in "we always start at nine".
+const DAILY: &[&str] = &[
+    "ask", "call", "do", "give", "leave", "let", "make", "move", "open", "put", "read", "say", "show",
+    "start", "stop", "tell", "wait",
 ];
 const LASTING: &[&[&str]] = &[
     &["from", "now", "on"],
@@ -412,14 +468,18 @@ fn is_verb(w: &str) -> bool {
 
 /// "Always" or "never", and something to do.
 fn is_order(w: &[&str]) -> bool {
+    to_do(w).is_some_and(is_verb)
+}
+/// What is to be done always or never.
+fn to_do<'a>(w: &[&'a str]) -> Option<&'a str> {
     let w = match w {
         ["always" | "never", w @ ..] | ["don't" | "not", "ever", w @ ..] | ["do", "not", "ever", w @ ..] => w,
-        _ => return false,
+        _ => return None,
     };
     let again = w.iter().take_while(|w| matches!(**w, "," | "ever" | "always" | "never")).count();
     // "Always, when I start it, …" is about something else.
     let again = if again > 0 && w[again - 1] == "," { 0 } else { again };
-    w.get(again).is_some_and(|w| is_verb(w))
+    w.get(again).copied()
 }
 
 /// Whether a sentence asks for something from now on. `long` is how many bytes it has.
@@ -461,8 +521,9 @@ fn is_rule(sentence: &str, long: usize) -> bool {
     }
     let ordered = match rest {
         // What we do may also be what we like to do.
-        ["we", _, "have" | "go" | "get" | "like" | "enjoy" | "end", ..] => false,
-        ["we", w @ ..] => is_order(w),
+        ["we", w @ ..] => {
+            to_do(w).is_some_and(|w| AGREED.contains(&w) || ORDERS.contains(&w) && !DAILY.contains(&w))
+        }
         w => is_order(w),
     };
     if ordered && !question {
@@ -570,6 +631,7 @@ mod tests {
             "Whenever I ask for a plan, give me three options.",
             "Every time you change the schema, please update the docs.",
             "We never push on Fridays.",
+            "We always squash before we merge.",
             "Stop adding comments to my code.",
             "I prefer pnpm over npm, can you set it up?",
             "I prefer to work early, how can I plan for that?",
@@ -619,6 +681,9 @@ mod tests {
             "Always.",
             "Fix the build please",
             "We always have a great time together.",
+            "We always paint the hull in April.",
+            "We never eat before nine.",
+            "We always start at nine.",
             "Always crashes when I open the settings.",
             "Always returns null for me.",
             "Never compiles on my machine.",
