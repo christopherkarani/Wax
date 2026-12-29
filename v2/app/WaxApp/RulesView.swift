@@ -21,28 +21,34 @@ struct RulesView: View {
                         notices this in English. You can also write a rule above.
                         """))
             } else {
-                List {
-                    ForEach(places, id: \.self) { space in
-                        SwiftUI.Section(Space.title(of: space)) {
-                            ForEach(shown.filter { $0.memory.space == space }) { RuleRow(rule: $0) }
+                // Not a List: in one with sections, the second line of each row can be cut off, and the buttons are there.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(places, id: \.self) { space in
+                            Text(Space.title(of: space)).font(.headline).padding(.bottom, 6)
+                            ForEach(shown.filter { $0.memory.space == space }) { rule in
+                                Divider()
+                                RuleRow(rule: rule)
+                            }
+                            Divider().padding(.bottom, 24)
                         }
-                    }
-                    if !suggested.isEmpty {
-                        SwiftUI.Section {
-                            ForEach(suggested) { SuggestionRow(memory: $0) }
-                        } header: {
+                        if !suggested.isEmpty {
                             HStack {
-                                Text("Suggested (\(suggested.count))")
+                                Text("Suggested (\(suggested.count))").font(.headline)
                                 Spacer()
                                 Button("Dismiss All") { Task { await model.dismiss(suggested) } }
                                     .controlSize(.small)
                                     .help("None of them is suggested any more. The memories stay.")
                             }
-                        } footer: {
                             Text("Agents noted that you want this, or others in a team said it. No agent is told to keep to it unless you make it a rule.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+                            ForEach(suggested) { memory in
+                                Divider()
+                                SuggestionRow(memory: memory)
+                            }
                         }
                     }
+                    .padding(20)
                 }
             }
         }
@@ -84,7 +90,7 @@ struct RuleRow: View {
             }
             .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 10)
     }
 }
 
@@ -113,7 +119,7 @@ struct SuggestionRow: View {
             }
             .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 10)
     }
 }
 
