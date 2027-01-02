@@ -1,0 +1,201 @@
+# kind | messages that answer it | question | accepted: groups split by ";", choices by "," (@d is a day, @m a month) | not accepted
+reworded | teach | Which subject do I give lessons in? | chemistry
+reworded | knee | Which of my joints makes a noise? | knee ; left
+reworded | theo | What does my brother do for a living? | organ
+reworded | bus | Which bus line can I take to work? | 46
+reworded | pepper | Which vegetable gives me stomach trouble? | pepper
+reworded | tattoo | What bird do I have on my skin? | swallow
+reworded | marathon | In which city did I want to run my first long race? | rotterdam
+reworded | glasses | How strong are my lenses? | 2\.75
+reworded | vinyl | Which singer's records did I find in the second-hand shop? | simone
+reworded | wifi | Where in my old home was the box for the internet? | coat
+reworded | boiler | What's the name of the person who repaired my heating? | yusuf
+reworded | tea | What do I drink at work? | rooibos
+reworded | claus | Why would I rather take the stairs? | lift, elevator, panic, enclosed, claustro
+reworded | car | How do I get hold of a car when I need one? | co-?op, shar
+reworded | hair | What color did I make my hair? | copper
+reworded | plant | What's wrong with my citrus plant? | scale, insect
+reworded | spanish | Which language am I learning, and when in the day do I practise? | spanish ; morning
+reworded | laptop | What's odd about the replacement computer I got at work? | danish, keyboard
+reworded | fear | Why would I not enjoy deep water? | swim
+reworded | inhaler | Where do I keep my asthma medicine? | rucksack, backpack ; blue
+reworded | ring | Where did my grandmother's jewellery turn up? | sugar
+reworded | paint | What color are the walls where I slept in the old flat? | green
+reworded | festival | Which band did I hear outdoors in summer? | khruangbin
+reworded | library | How much is my fine for the lost book? | 7[.,]50
+reworded | allotment | What's the number of my garden plot? | 17
+reworded | slug | What happened to my salad? | slug
+reworded | teeth | What do I have to put in my mouth before bed? | guard, mouth ?guard
+reworded | motherinlaw | What do my boyfriend's mother and father look after? | lighthouse
+reworded | choir | Which voice do I sing? | alto
+reworded | watch.shop | Who did I trust with Dad's old timepiece? | feldmann
+reworded | long.agenda | How do I get into the room with the chemicals at school? | 7306
+reworded | long.moving | Which company carried my piano? | halvorsen
+reworded | long.garden | What's the combination for the hut on my plot? | 2\D{0,3}9\D{0,3}4
+reworded | locksmith | Where can someone read my gas consumption? | cupboard, closet, stairs
+reworded | mentor | Who watches me teach these days? | priyanka
+reworded | job.offer | Who wants a book from me? | publisher
+reworded | cat | What does my pet look like? | gr[ea]y, one ear
+reworded | cat.food | What does my cat have to eat? | kidney, renal
+reworded | gift.mum | What is my mother getting for Christmas? | radio
+reworded | boots | What did I have done to my footwear instead of replacing it? | sole, resole, re-sole
+changed | rent.new | How much is my rent after the last increase at the old flat? | 1[,.]?215 | 
+changed | phone.new | Which phone do I have? | iphone | (have|use|own) (a|the) (google )?pixel
+changed | bookclub.new | On which day does my book club meet? | thursday | (meets?|is) (every|on)( second| other)? monday
+changed | piano.new | When is my piano lesson? | tuesday | (is|are) (on|every) wednesday
+changed | trip.new | In which month did we plan to cycle in Brittany in the end? | september | (in|for) july
+changed | headteacher.new | Who runs my school? | lindqvist | is (mr\.? )?abara
+changed | keys | Who has my spare keys? | bashir | \bolga (has|keeps)
+changed | doctor | Who's my family doctor? | whitlock | is dr\.? amari
+changed | bike.new | What bike do I ride? | batavus, green
+changed | loan,mara.paid | How much does Mara still owe me? | 100\b | (owes you|still owes) 300
+changed | heat | Is Admiral still alive? | died, \bno\b, dead, passed
+changed | theo.move | Which city does my brother live in? | leipzig
+changed | move.done | Which street do I live on? | tanner
+changed | vegetarian | Do I still eat meat? | \bno\b, stopped, not, don't
+changed | rent.old | What did I pay for the flat before the rent went up? | 1[,.]?140 | paid 1[,.]?215
+changed | piano.old | When did I have piano lessons before the timetable changed? | wednesday | (was|were) (on )?tuesday
+changed | phone.old | Which phone did I have before this one? | pixel | (was|had) (a|an) iphone
+changed | headteacher | Who was head of the school before Ms Lindqvist? | abara
+changed | doctor | Who was my doctor before Dr. Whitlock? | amari
+changed | bookclub.old | When did the book club use to meet? | monday
+changed | olga | Who had my spare key at my old place? | olga
+changed | watch.back | Does Dad's watch work again? | \byes\b, ticks, works, repaired
+changed | school.new | What is my position at the school now? | head of science, head of the science, science head
+changed | spanish.result | Did I pass the language exam? | \byes\b, passed
+changed | trip.old | When did I first want to go to Brittany, before we changed it? | july
+changed | rent.old,move.done | Do I still live in the flat with the good light? | \bno\b, moved, tanner
+when | valentine | On what date did Ruben and I first go out? | @d2026-02-14, valentine
+when | cousin | On what date were my cousin's twins born? | @d2026-02-21
+when | bike | On what date was my bike stolen? | @d2026-03-09
+when | school.trip | On what date did I take 9B to the museum? | @d2026-03-26
+when | marathon.done | On what date did I run the marathon? | @d2026-04-12
+when | lena.visit | On what date did Lena arrive to stay with me in spring? | @d2026-04-23
+when | bees | On what date did the bee sting me? | @d2026-05-21
+when | festival | On what date was the concert in the park? | @d2026-06-13
+when | wedding | On what date was Ines's wedding? | @d2026-06-20
+when | lisbon | On what date did I come home from Lisbon? | @d2026-07-21
+when | ruben.birthday | On what date is Ruben's birthday? | @d2026-08-19
+when | heat | On what date did my catfish die? | @d2026-08-12
+when | flat.new | On what date did we get the keys for the new flat? | @d2026-11-01
+when | theo.moved | On what date did I help Theo load the van? | @d2026-10-10
+when | lena.baby | In which month is Lena's baby due? | april
+when | pepper | On what date did I eat the stew that gave me heartburn? | @d2026-01-10
+when | berlin | On what date did I arrive in Berlin? | @d2026-07-06
+when | spanish.result | On what date did I hear that I had passed the exam? | @d2026-12-22
+when | job.offer | By what date do I have to answer the publisher? | @d2027-01-15
+when | cat | In which month did we get Pudding? | november
+when | paint | In which month did I paint the bedroom? | @m5
+when | hair | In which month did I color my hair? | @m2
+when | vegetarian | In which month did I stop eating meat? | september
+when | allotment | In which month did I get the garden plot? | @m6
+when | ruben.shift | On what date will Ruben and I celebrate Christmas? | @d2026-12-28
+when | watch.back | On what date did I get Dad's watch back? | @d2026-12-08
+combine | mother,father | In which towns do my mother and my father live? | hull ; york
+combine | lena.job,mara.job | What jobs do Lena and Mara have? | tram ; game
+combine | bike.new,bike | What bike did I buy, and why did I need one? | batavus, green ; stol, theft
+combine | dress,boots | How much did I spend on the green dress and on my boots together? | 220
+combine | berlin,lisbon | Which two cities abroad did I visit in July? | berlin ; lisbon
+combine | fish,cat | What animals have I had this year? | fish, goldfish, catfish ; cat
+combine | ruben.job,ruben.food | What is Ruben's job, and which herb does he dislike? | paramedic ; coriander, cilantro
+combine | brittany,brittany.end | How far did we cycle on the first day in Brittany, and how far in total? | 62 ; 540
+combine | watch,watch.shop | Who gave me the watch, and what does the repair cost? | dad, father ; 85
+combine | spanish.exam,spanish.result | When was my Spanish exam, and what score did I get? | @d2026-11-14, november ; 78
+combine | allergy.pupil,pupil.two | Which two pupils need special care in the lab, and why? | jonas ; latex ; jonathan ; colou?r
+combine | piano.new,bookclub.new | On which two weekdays do I have piano and book club? | tuesday ; thursday
+combine | adv.book,adv.film | Which novel and which film did you suggest to me this year? | shadow of the wind ; paddington
+combine | long.agenda,long.garden | What are the codes for the chemicals store and for the shed? | 7306 ; 2\D{0,3}9\D{0,3}4
+combine | grant,school.new | How much was the grant for the school lab, and what did I become at school later? | 24[,.]?000 ; head of science, head of the science
+combine | marathon.done,toe | What was my marathon time, and what did I lose afterwards? | 4\D{1,7}38 ; toe ?nail, nail
+combine | cousin,wedding | What two big events did my cousin Ines have this year? | twin ; wedding, married
+combine | milk,bees | Which two medical problems did doctors find in me this year? | lactose ; bee, sting
+combine | theo.move,lena.job | Where do Theo and Lena live? | leipzig ; gothenburg
+combine | keys,locksmith | Where is the gas meter, and who has the spare keys? | cupboard, closet, stairs ; bashir
+combine | binoculars,gift.mum | What presents did I buy for Ruben and for my mother? | binocular ; radio
+combine | tattoo,hair | Describe my tattoo and my hair. | swallow ; copper
+combine | boiler,watch.shop | Who repaired my heating, and who repaired my watch? | yusuf ; feldmann
+combine | rent.old,rent.new | By how much did my rent go up each month? | \b75\b
+infer | pepper | Which pizza suits me best: paprika, mushroom, or peperonata? Name one. | mushroom | (choose|best|go (for|with)|suits?)[^.]{0,20}(paprika|peperonata)
+infer | milk | Which dessert can I eat without trouble: panna cotta, fruit sorbet, or cheesecake? Name one. | sorbet
+infer | claus | Which hotel room should I take: on the ground floor, or on the 20th floor? | ground
+infer | fear | Which outing suits me: a snorkelling tour, a castle, or a surfing course? Name one. | castle
+infer | vegetarian | What should I order now: tuna salad, lentil soup, or chicken pie? Name one. | lentil
+infer | bees | Which garden job should I leave to Ruben: painting the fence, or moving the beehive? | beehive, hive | 
+infer | ruben.food | I'm making salsa for Ruben. Which herb should I leave out: parsley, coriander, or chives? | coriander, cilantro
+infer | ruben.job | Who of my people should I call first if someone is badly hurt at home? | ruben
+infer | cat.food | Can I give Pudding some tuna from my plate? | \bno\b, not, shouldn't, avoid, kidney
+infer | allergy.pupil | Which gloves should I hand to Jonas: latex or nitrile? | nitrile
+infer | pupil.two | Why should I not ask Jonathan which solution turned red? | colou?r
+infer | piano.new | A colleague wants to meet on Tuesday at a quarter to six. Does that work for me? | \bno\b, not, conflict, piano
+infer | ruben.birthday | How old will Ruben be in 2027? | 36
+infer | aunt | In which year was my aunt Rosalind born? | 193[56]
+infer | car | Do I have to renew my own car insurance? | \bno\b, don't own, don't have, not
+infer | glasses | Can I read a street sign far away without my glasses? | \bno\b, not, unlikely, difficult, short-?sighted, near-?sighted, blurr?y
+infer | theo.move | Which language would help me talk to my brother's new neighbours: German, Dutch, or Polish? | german
+infer | lena.baby | What could I knit for Lena that she can use next spring? | baby
+infer | dance | Which shoes did I need on 7 February: hiking boots, dancing shoes, or swimming fins? | danc
+infer | bus | I'm leaving school, and the bus has just gone. About how long until the next one? | 30, thirty, half an hour, half-hour
+infer | keys | Can Olga still feed my pets when I go away? | \bno\b, not, across town, moved, unlikely, difficult
+infer | tea | I can't sleep. Is my drink at work the reason? | \bno\b, not, caffeine
+infer | ruben.shift | Is Ruben free on Christmas Eve night? | \bno\b, not, shift, work
+infer | spanish.result | Which book should I buy next: Spanish for beginners, or Spanish B2? | b2
+infer | mara.job | Who of my friends could tell me how to get a card game printed? | mara
+infer | mother | Which of my parents can I visit for a walk by the sea? | mum, mother, mom | 
+lookalike | mara.job | Which of my friends lives in Aarhus? | mara | is lena
+lookalike | lena.job | Who of my friends works at night sometimes? | lena | is mara
+lookalike | pupil.two | What's the problem that Jonathan has? | colou?r | latex
+lookalike | allergy.pupil | Which class is Jonas in? | 8c | 8a
+lookalike | long.garden | Who gave me rhubarb: a neighbour on plot 16, 17, or 18? | 18
+lookalike | father | Which of my parents has a greenhouse? | dad, father | is your (mum|mother)
+lookalike | aunt | Who in my life turned ninety? | rosalind | ruben turned ninety
+lookalike | headteacher.new | Is Ms Lindqvist my doctor or my boss? | boss, head | is your doctor
+lookalike | watch.shop,watch | What did Feldmann repair for me? | watch | heating|boiler
+lookalike | binoculars | Did I give Ruben a map or binoculars? | binocular | gave (him|ruben) a map
+lookalike | dress | What did I buy in green for a wedding? | dress
+lookalike | lisbon | In which city did I eat too many custard tarts? | lisbon | in berlin
+lookalike | berlin | Who was with me in Berlin? | lena | ruben was
+lookalike | watch.shop,watch | What cost me 85? | watch | boots|dress
+lookalike | long.agenda | What does the code 7306 open? | chemical, store | shed
+lookalike | ruben.food | Who can't stand coriander, Ruben or me? | ruben | you can't stand
+lookalike | theo | Who repairs church organs, Theo or Ruben? | theo | ruben repairs
+lookalike | grant | What were the 24,000 for? | lab | mara
+advice | adv.book | Which novel did you recommend for the train? | shadow of the wind
+advice | adv.sleep | What did you tell me to drink so that I sleep better? | cherry
+advice | adv.sleep | How cold did you say my bedroom should be before the race? | 17
+advice | adv.wine | Which wine did you say goes with spicy food? | riesling
+advice | adv.hike | Which hill did you send us to? | mam tor
+advice | adv.game | What game did you suggest for people who hate rules? | codenames
+advice | adv.cake | Which cake did you suggest for my colleagues? | orange, almond
+advice | adv.film | What did you say we should watch on Sunday? | paddington
+advice | plant | What did you tell me to clean my lemon tree with? | alcohol
+advice | slug | What did you suggest against the slugs? | copper, morning
+advice | exam | What was your trick for getting through the marking faster? | one question, same question, question across, question at a time
+advice | wifi | How long did you say I have to press the reset button? | ten, 10
+advice | library | Where did you say I should look for the octopus book? | sofa, couch
+advice | school.trip | What did you advise me to do so that the class stays together in the museum? | task
+unknown | | What's my blood group? | | 
+unknown | | What is Ruben's surname? | | 
+unknown | | Which instrument does Lena play? | | piano, organ
+unknown | | How much does my piano teacher charge? | | \d{2}
+unknown | | What's the name of Mara's game? | | codenames
+unknown | | Which school did I go to as a child? | | 
+unknown | | What did Theo study? | | organ building
+unknown | | What are the names of Ines's twins? | | 
+unknown | | What's the code for the front door on Tanner Street? | | 7306, 2\D{0,3}9\D{0,3}4
+unknown | | How tall is Ruben? | | \d
+unknown | | What's Dad's birthday? | | january, february, march, april, june, july, august, september, october, november, december
+unknown | | Who is the godparent of Lena's baby? | | 
+unknown | | How much did my iPhone cost? | | \d{3}
+unknown | | What time does the 46 leave in the morning? | | \d:\d\d
+unknown | | Which hotel did I stay at in Lisbon? | | 
+unknown | | What did Ruben give me for my birthday? | | binocular
+unknown | | How old is Pudding? | | \d
+unknown | | What colour is the front door of our new flat? | | green
+unknown | | What's Priyanka's favourite subject? | | 
+unknown | | How much does Ruben earn? | | \d{2}
+unknown | | Which marathon is my second one going to be? | | rotterdam
+unknown | | What's the name of my dog? | not a dog, don't have a dog, no dog | dog is (named|called)
+unknown | | Who won the chess tournament at school? | | rosalind
+unknown | | What did Dr. Whitlock prescribe for my knee? | | epipen
+unknown | | When does Theo come back from Leipzig? | | 
+unknown | | What's my mother's new phone number? | | \d{4}

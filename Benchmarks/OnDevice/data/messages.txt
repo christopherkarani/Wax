@@ -1,0 +1,113 @@
+# id | date and time | what the user says, with {the part that answers} in braces | what the assistant replied
+teach | 2026-01-04 18:10 | Holidays are over, {I teach chemistry} to fourteen-year-olds and tomorrow it all starts again. What's an easy first lesson after a break? | A short practical with a visible result works well. Try testing household liquids with indicator paper.
+rent.old | 2026-01-05 20:31 | Doing my budget for the year. {Rent is 1,140 a month}, which hurts, but the flat has good light. | Good light is worth something. Put the fixed costs first, then split what is left.
+knee | 2026-01-07 07:45 | {My left knee clicks} whenever I take the stairs, has done since I fell off a horse at sixteen. Anything to worry about? | Clicking without pain is usually harmless. If it swells or hurts, have someone look at it.
+theo | 2026-01-08 21:02 | My brother {Theo repairs church organs}, and today he sent me a photo from inside one. It looks like a submarine. | That sounds like a fascinating job. The pipe rooms can be surprisingly large.
+bus | 2026-01-09 17:20 | Missed the bus again. {The 46} only goes twice an hour and it's the only one that passes the school. | Frustrating. An alarm ten minutes before it leaves may help.
+pepper | 2026-01-11 12:15 | Note to self: {bell peppers give me awful heartburn}, raw or cooked. Yesterday's stew proved it. | Noted. Courgette is a mild replacement in most stews.
+olga | 2026-01-13 19:40 | {Olga from downstairs} has a key to my place, she feeds the fish when I'm away. I should bring her something nice. | A plant or good chocolate would be a kind thank-you.
+fish | 2026-01-13 19:44 | {Two goldfish and a very old catfish named Admiral}, since you ask. | Admiral is a great name for a catfish.
+tattoo | 2026-01-15 22:05 | Can't sleep. I keep looking at {the swallow on my shoulder} and wondering if the ink has faded. | Ink softens over the years. A touch-up can bring back the lines.
+marathon | 2026-01-17 10:30 | {Signed up for the Rotterdam marathon} today! My first one. Talk me out of it. | I won't. Start slowly and add a little distance each week.
+phone.old | 2026-01-19 08:12 | {My phone is a Pixel 7} and the battery dies by lunch. Is that normal at this age? | After a few years it is common. A new battery usually costs less than a new phone.
+bookclub.old | 2026-01-20 21:15 | {Book club is every second Monday}, and I never finish on time. Any reading tricks? | Divide the pages by the days left and read that much before bed.
+saffron | 2026-01-22 18:50 | I made risotto {with saffron that Theo brought from Iran}, and it was the best thing I've cooked in years. | That sounds wonderful. Keep the rest in a dark, airtight jar.
+aunt | 2026-01-24 15:05 | Visited my {aunt Rosalind, she turned ninety}. She still beats everybody at chess. | Ninety and unbeaten, that is impressive.
+glasses | 2026-01-26 09:35 | New prescription: {minus 2.75 in both eyes}. I'm basically a mole. | That is moderate short-sightedness. Many people manage well with glasses or lenses.
+vinyl | 2026-01-28 20:20 | Found a second-hand record shop. I came home with {three Nina Simone albums} and no regrets. | No regrets needed. Store them upright and away from heat.
+wifi | 2026-01-30 19:02 | Writing it here so I stop searching: {the router is behind the coat rack}, and the reset button is the tiny hole. | Got it. Hold a pin in the hole for about ten seconds.
+lena.job | 2026-02-01 11:10 | My best friend {Lena drives a tram} in Gothenburg. She says the night shifts are the nicest. | Quiet streets at night must make it peaceful.
+mara.job | 2026-02-02 17:45 | Had coffee with my friend {Mara, who designs board games} in Aarhus for a living. I'm jealous. | It is a lovely job. Did you get to try one?
+piano.old | 2026-02-03 20:55 | {Piano lessons are on Wednesdays at six}, so I can't do the staff meeting. How do I say that politely? | Say you have a fixed commitment on Wednesdays and offer another time.
+loan | 2026-02-05 12:25 | I {lent Mara 300} for her trade fair. She'll pay me back when the game sells. | That was generous. Write the date down so you both remember.
+dance | 2026-02-07 23:10 | {Tried tango tonight} and stepped on every foot in the room. | Everyone does at first. It gets easier after a few evenings.
+boiler | 2026-02-09 07:30 | The heating stopped. {The plumber who came is called Yusuf}, he fixed it in ten minutes and hardly charged me. | Lucky. Keep that number for next time.
+tea | 2026-02-10 16:00 | At school they only have awful coffee, so {I bring a thermos of rooibos}. | Good choice. Rooibos has no caffeine either.
+claus | 2026-02-12 19:25 | I get {panicky in lifts}, so I walked up eleven floors for a parents' evening. My legs are gone. | That is quite a climb. Stretch your calves before bed.
+valentine | 2026-02-14 22:40 | {Had dinner with Ruben at the Blue Heron}. First date. I laughed so much I spilled the soup. | That sounds like a very good first date.
+ruben.job | 2026-02-15 10:05 | {Ruben is a paramedic}, which explains why he was so calm about the soup. | He has certainly seen worse than soup.
+trip.old | 2026-02-17 20:15 | Planning the summer: {I want to cycle through Brittany in July}. What should I pack? | Light rain clothes, a repair kit and very little else.
+car | 2026-02-19 18:35 | I don't own a car, {I use the shared ones from the co-op}, and today's had sand everywhere. | Report it in the app so that the next person gets a clean one.
+hair | 2026-02-21 13:50 | {Dyed my hair copper}. My pupils are going to have opinions. | They certainly will. Wash it with cool water to keep the color.
+cousin | 2026-02-23 21:30 | My cousin {Ines had twins on Saturday}, a boy and a girl, everyone is well. What do you give someone with twins? | Cooked meals are the best gift. Two of everything is a close second.
+mother | 2026-02-25 19:15 | {Mum moved into a flat by the harbour in Hull} and already knows all the neighbours. | She sounds like someone who settles in quickly.
+father | 2026-02-26 19:45 | {Dad stays in the old house in York}, he would never leave his greenhouse. | A greenhouse is a good reason to stay.
+plant | 2026-02-28 11:20 | My {lemon tree has scale insects}. I tried soap and it did nothing. | Wipe them off with a cloth dipped in alcohol, then repeat weekly.
+spanish | 2026-03-02 20:05 | {I do twenty minutes of Spanish every morning}, before I'm awake enough to complain. | A short daily habit is the best way to learn.
+school.trip | 2026-03-04 16:30 | {I'm taking 9B to the science museum on 26 March}. Thirty children and a planetarium, pray for me. | Hand out small tasks for each room. It keeps them together.
+laptop | 2026-03-06 08:55 | I spilled rooibos over my work laptop and {IT gave me a loaner with a Danish keyboard}. | You can change the layout in the settings, even if the keys say something else.
+fear | 2026-03-08 14:40 | Ruben wants to go to the beach. He doesn't know yet that {I can't swim}. | Tell him. Paddling and a picnic are a fine day at the beach.
+bike | 2026-03-10 17:25 | {My bike got stolen} from outside the library yesterday. I'm furious. | I'm sorry. Report it with the frame number, and tell your insurer.
+bike.new | 2026-03-15 15:00 | {Bought a second-hand green Batavus} to replace the stolen one. It squeaks, but it's mine. | A little oil on the chain should quiet it.
+milk | 2026-03-17 12:45 | The doctor confirmed it: {I'm lactose intolerant}. That explains a lot of bad afternoons. | That is good to know. Hard cheese and lactose-free milk are often fine.
+cheese.club | 2026-03-18 21:10 | The neighbours invited me to {a fondue evening on Friday}, of all things. | You could bring your own dish and still enjoy the company.
+marathon.done | 2026-04-12 19:30 | {I finished! 4 hours 38 minutes}, and I cried at the line. | Congratulations! Eat, drink and walk a little tonight.
+phone.new | 2026-04-14 18:05 | The old phone finally died. {I have an iPhone 17 now} and can't find anything. | Give it a week. Search finds most settings faster than the menus.
+toe | 2026-04-16 09:15 | {Lost a toenail after the marathon}. Nobody warned me. | It is common among runners. Keep it clean and covered.
+rent.new | 2026-04-20 20:45 | The landlord wrote: {from May I pay 1,215}. For the same draughty windows! | Ask how the rise was calculated. There are often limits.
+ruben.food | 2026-04-22 21:20 | Cooked for Ruben and learned that {he can't stand coriander}, he says it tastes of soap. | For some people it really does. It is partly genetic.
+lena.visit | 2026-04-25 23:05 | {Lena stayed over from Thursday until today}, and we talked until three every night. | Time to sleep, then. It sounds like a lovely visit.
+inhaler | 2026-04-28 08:20 | Hay fever season. {My inhaler lives in the blue rucksack}, remind me if I ever ask. | I will. Blue rucksack.
+headteacher | 2026-04-30 17:50 | We're getting a new headteacher. {Mr Abara is leaving}, and I'm sadder than I expected. | It says a lot about Mr Abara that people will miss them.
+bookclub.new | 2026-05-04 21:40 | Big change: {book club moves to Thursdays}, because two people have choir on Mondays. | Thursdays may give you the weekend to finish the book.
+headteacher.new | 2026-05-11 17:35 | Met the new head today, {Ms Lindqvist}. Strict handshake, kind eyes. | A promising combination.
+trip.new | 2026-05-13 20:25 | Ruben can't get July off, so {we're doing Brittany in September instead}. | September is quieter and still warm enough for cycling.
+ring | 2026-05-16 16:10 | Panic over. {Grandma's ring was in the sugar bowl}. I don't want to talk about how it got there. | Your secret is safe. A small dish by the sink could help.
+piano.new | 2026-05-18 20:40 | My piano teacher changed the timetable, {I'm on Tuesdays at half past five now}. | Then Wednesdays are free for the staff meeting again.
+bees | 2026-05-21 18:15 | {I got stung by a bee today and my whole arm swelled up}. The doctor says I need an EpiPen from now on. | Take that seriously and carry it everywhere. Tell your colleagues where it is.
+grant | 2026-05-23 10:50 | {We won the grant for the new school lab, 24,000}! I wrote most of it on the bus. | Brilliant news! The bus has been good for something.
+paint | 2026-05-26 19:55 | {Painted the bedroom dark green} over the weekend. It looks like a forest or a pub, I can't decide. | Either is a good place to sleep.
+mara.paid | 2026-05-29 13:15 | {Mara gave me back 200 today}. The game is selling in Germany. | Good for her, and for you.
+theo.move | 2026-06-02 21:25 | {Theo is moving to Leipzig in the autumn}, there are more organs there than people, he says. | Bach would approve.
+doctor | 2026-06-04 11:05 | {My GP is Dr. Whitlock now}, since Dr. Amari retired. | I hope Dr. Whitlock is as good.
+exam | 2026-06-08 22:15 | Forty-one exams marked, {sixty-three to go}. Send help. | Mark one question across all papers. It is faster than one paper at a time.
+festival | 2026-06-13 23:55 | {Saw Khruangbin in the park tonight}, and my ears are still ringing. | It sounds like a good night. Earplugs next time.
+dress | 2026-06-16 18:45 | {The green dress for Ines's wedding cost 180}, and I'll wear it exactly once. | You could sell it afterwards, or dye it.
+wedding | 2026-06-20 23:30 | {Ines got married today in a barn near Whitby}. I gave a speech and nobody fainted. | Well done. Speeches are harder than marathons.
+library | 2026-06-23 17:10 | {I owe the library 7.50} for a book about octopuses that I can't find anywhere. | Check under the sofa before you pay.
+allotment | 2026-06-27 10:20 | After four years on the waiting list, {I got an allotment, plot 17}! | Congratulations! Start with beans and courgettes, they forgive a lot.
+slug | 2026-07-04 09:40 | {Slugs ate all my lettuce}. All of it. In one night. | Water in the morning and put copper tape around the beds.
+berlin | 2026-07-09 21:50 | {In Berlin with Lena since Monday}. We've eaten nothing but dumplings. | There are worse ways to spend a week.
+lisbon | 2026-07-22 20:10 | {Back from Lisbon yesterday}. Five days of hills and custard tarts, and I regret the tarts. | The hills should have made up for them.
+motherinlaw | 2026-07-26 19:20 | {Met Ruben's parents. They run a lighthouse museum} and talk at the same time. | That sounds warm and a little loud.
+teeth | 2026-07-29 15:30 | The dentist says I grind my teeth, so {I have to wear a mouthguard at night}. Very glamorous. | Many people do. Rinse it each morning.
+move.old | 2026-08-02 11:45 | Ruben asked if we should live together. {I'd like a place near the canal}, he'd like a garden. | Perhaps there is a garden by the canal.
+ruben.birthday | 2026-08-06 18:30 | {Ruben turns 35 on the 19th}, and I have no present. Ideas? He likes maps, bad films and birds. | An old map of the town where Ruben grew up would be personal.
+binoculars | 2026-08-08 12:10 | {Went with binoculars for Ruben in the end}, because the old maps were ridiculous money. | A great choice for someone who likes birds.
+heat | 2026-08-12 14:20 | 38 degrees. {Admiral the catfish died this morning}. I didn't think I'd cry over a catfish. | I'm sorry. You looked after Admiral for a long time.
+spanish.exam | 2026-08-18 20:30 | {Registered for the B1 exam in Spanish on 14 November}. No way back. | A date helps. Practise speaking aloud every day.
+school.new | 2026-08-31 18:55 | New school year, and {they've made me head of science}. More money, more meetings. | Congratulations! Block time for your own lessons first.
+brittany | 2026-09-07 21:35 | {First day of the Brittany tour, 62 kilometres}, and my knee held. Ruben fell into a hedge. | Good for the knee. I hope the hedge was soft.
+brittany.end | 2026-09-16 19:05 | Home again. {We cycled 540 kilometres in nine days}. I never want to see a saddle again. | That is a real achievement. Rest for a few days.
+flat.new | 2026-09-24 20:50 | {We signed for the flat on Tanner Street}! Two bedrooms and a tiny garden. We get the keys on 1 November. | Wonderful! Start a list of who has to know your new address.
+vegetarian | 2026-09-28 19:10 | After the documentary last night {I've stopped eating meat}. Fish too. Let's see how long I last. | Beans, lentils and eggs will keep you full.
+choir | 2026-10-01 21:20 | {Joined the choir as an alto}. The others have known each other since the eighties. | They will be glad of a new voice.
+watch | 2026-10-05 08:40 | {The watch from Dad stopped at ten past four}. I want it repaired, not replaced. | A watchmaker can clean it. It often only needs that.
+watch.shop | 2026-10-10 13:25 | {Took it to Feldmann on Mill Lane}, ready in three weeks, 85 for the repair. | That is a fair price for a good cleaning.
+theo.moved | 2026-10-12 18:20 | {Helped Theo load the van on Saturday}, and now he lives five borders away. Well, one. | You will have a good reason to visit.
+lena.baby | 2026-10-15 22:10 | {Lena is expecting, due in April}! I'm not allowed to tell anyone, so I'm telling you. | It stays here. What lovely news.
+allergy.pupil | 2026-10-19 16:45 | For the lab rules: {Jonas in 8C is allergic to latex}, so he needs the nitrile gloves. | Put a box of nitrile gloves at every bench, then nobody stands out.
+pupil.two | 2026-10-20 16:50 | And {Jonathan in 8A is colour-blind}, so the indicator charts need labels. | Labels help everyone. Write the names of the colours on the chart.
+move.done | 2026-11-02 22:30 | {First night on Tanner Street}. Boxes everywhere, no curtains, very happy. | Congratulations on the new home!
+keys | 2026-11-04 08:05 | {The spare keys are with Ruben's colleague Bashir} now that Olga is across town. | Noted. Bashir has the spare keys.
+locksmith | 2026-11-06 19:35 | The gas meter is {in the cupboard under the stairs}, for when the man comes to read it. | Good to have that written down.
+spanish.done | 2026-11-14 17:15 | {The oral part went badly, but it's over}. Results in six weeks. | You did it. People often judge themselves too hard.
+mentor | 2026-11-17 18:25 | I have {a trainee, Priyanka}, sitting in on my lessons until Easter. She's better than I was. | It is good to have someone like that around.
+job.offer | 2026-11-20 20:00 | {A publisher asked me to write a chemistry workbook}. I have to answer by 15 January. | Ask about deadlines, fees and who owns the text.
+ruben.shift | 2026-11-23 07:20 | {Ruben has night shifts all of Christmas week}. We'll celebrate on the 28th. | The 28th works just as well, and the shops are emptier.
+cat | 2026-11-28 15:55 | {We adopted a grey cat from the shelter, Pudding}. She has one ear and no manners. | Welcome, Pudding. Give her a quiet room for the first days.
+cat.food | 2026-12-01 18:40 | The vet says {Pudding needs kidney food}, nothing else, for the rest of her life. | Change over slowly, and keep fresh water in several places.
+gift.mum | 2026-12-05 12:35 | {Ordered a radio for Mum for Christmas}, a big one with real buttons. | Real buttons are a kindness.
+watch.back | 2026-12-08 17:05 | {Picked up the watch at last}. It ticks so loudly that the cat attacks it. | At least it will never be forgotten.
+boots | 2026-12-11 19:50 | {Resoled my brown boots for 40} instead of buying new ones. I feel virtuous. | Well done. Good boots can be resoled several times.
+spanish.result | 2026-12-22 10:15 | {I passed! 78 out of 100}. ¡Por fin! | ¡Enhorabuena! Well deserved.
+long.agenda | 2026-09-14 17:40 | Pasting my notes from the department meeting before I lose them. We started late because the projector refused to talk to anybody. The timetable for the winter term is nearly done, and the gaps on Monday mornings stay as they are. Three people asked for new stools in the small lab, and I said I'd look at the catalogue, although I know what it will say. Then twenty minutes about the coffee fund, which has been empty since spring. {The door code for the chemicals store is 7306 from now on}, and only the four of us may have it. Someone suggested an open day with liquid nitrogen ice cream, and everybody was suddenly awake. We need a date, a budget and somebody who has done it before. The fire drill is some time next month, nobody would say when. At the end we agreed to keep the meetings to forty-five minutes, which we then discussed for a quarter of an hour. | That sounds like a typical meeting. The open points are the stools, the coffee fund, and a date and budget for the open day.
+long.moving | 2026-10-28 21:55 | Brain dump before the move, please just keep it. The curtains don't fit the new windows, so they go to Mara. The washing machine stays, because the landlord bought it from me. The books take up fourteen boxes, and Ruben has started to make remarks. I cancelled the newspaper and forwarded the post for six months. The piano is the big problem: the first firm wanted a fortune and the second never called back. {The piano goes with Halvorsen & Sons on the 31st}, they have a ramp and were the only ones who asked about the stairs. The plants travel with me on the tram, in two trips, and the lemon tree gets its own seat. I still have to tell the library, the bank and the dentist. For the last evening I want chips from the corner, on the floor, with the window open. | Everything is noted. Still to tell: the library, the bank and the dentist.
+long.garden | 2026-07-18 16:35 | My allotment diary, so that next year I know better. The beans came up twice, because the first lot went to the pigeons. The courgettes are out of control, and I've started to leave them on colleagues' desks without a note. The woman from plot 18 gave me a rhubarb crown and a lecture on compost, in that order. The tap by the gate only works if you lift it while you turn it. {The shed's padlock opens with 2-9-4}, which I keep forgetting. The soil at the back is heavy clay and wants sand or a miracle. Next year I'll put the potatoes there and the salad near the path, where I can see the slugs coming. The blackcurrants were sour but plenty, and I have six jars of jam. Nobody tells you how much of gardening is carrying water. | A good record for next year. The tap tip and the plan for potatoes at the back are worth keeping.
+adv.book | 2026-03-21 20:30 | I need a novel for the train, something with a bit of mystery but not gory. What do you suggest? | {I suggest The Shadow of the Wind by Carlos Ruiz Zafón}. It has mystery, old books and very little gore.
+adv.sleep | 2026-04-07 23:40 | Marathon in five days and I can't sleep. What can I do that isn't a pill? | {Try tart cherry juice and keep the room at 17 degrees}. Put the phone in another room too.
+adv.wine | 2026-06-06 18:05 | What can I drink with a spicy curry? I don't want beer. | {An off-dry Riesling goes well with it}. The slight sweetness softens the heat.
+adv.hike | 2026-08-22 13:05 | Where should we walk next weekend? Two hours from here by train, and hills, please. | {Go to Edale and walk up Mam Tor}. The train stops in the village.
+adv.game | 2026-10-24 19:15 | We have four people for a games evening and two of them hate rules. What should we play? | {Play Codenames}, it takes two minutes to explain and works well in pairs.
+adv.cake | 2026-11-26 17:25 | I need a cake without milk or butter for the staff room. Ideas? | {Make an orange and almond cake}, it is naturally free of dairy and keeps for days.
+adv.film | 2026-12-13 20:05 | Ruben picks bad films on purpose. Can you suggest a good one for Sunday? | {Watch Paddington 2}. It is hard to be grumpy afterwards.

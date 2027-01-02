@@ -17,6 +17,12 @@ let package = Package(
             dependencies: [.product(name: "Wax", package: "Wax")],
             path: "Sources/WaxBench"
         ),
+        // What Wax 1 finds for the questions in OnDevice/.
+        .executableTarget(
+            name: "wax-ondevice-find",
+            dependencies: [.product(name: "Wax", package: "Wax")],
+            path: "Sources/WaxOnDeviceFind"
+        ),
         // Needs macOS 27 and Xcode 27; builds to a stub elsewhere.
         .executableTarget(
             name: "wax-fm-bench",
