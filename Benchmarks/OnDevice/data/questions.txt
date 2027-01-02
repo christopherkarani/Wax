@@ -60,7 +60,7 @@ changed | headteacher | Who was head of the school before Ms Lindqvist? | abara
 changed | doctor | Who was my doctor before Dr. Whitlock? | amari
 changed | bookclub.old | When did the book club use to meet? | monday
 changed | olga | Who had my spare key at my old place? | olga
-changed | watch.back | Does Dad's watch work again? | \byes\b, ticks, works, repaired
+changed | watch.back | Does Dad's watch work again? | \byes\b, ticks, works, working, repaired
 changed | school.new | What is my position at the school now? | head of science, head of the science, science head
 changed | spanish.result | Did I pass the language exam? | \byes\b, passed
 changed | trip.old | When did I first want to go to Brittany, before we changed it? | july
@@ -89,7 +89,7 @@ when | paint | In which month did I paint the bedroom? | @m5
 when | hair | In which month did I color my hair? | @m2
 when | vegetarian | In which month did I stop eating meat? | september
 when | allotment | In which month did I get the garden plot? | @m6
-when | ruben.shift | On what date will Ruben and I celebrate Christmas? | @d2026-12-28
+when | ruben.shift | On what date will Ruben and I celebrate Christmas? | @d2026-12-28, the 28th
 when | watch.back | On what date did I get Dad's watch back? | @d2026-12-08
 combine | mother,father | In which towns do my mother and my father live? | hull ; york
 combine | lena.job,mara.job | What jobs do Lena and Mara have? | tram ; game
@@ -154,7 +154,7 @@ lookalike | binoculars | Did I give Ruben a map or binoculars? | binocular | gav
 lookalike | dress | What did I buy in green for a wedding? | dress
 lookalike | lisbon | In which city did I eat too many custard tarts? | lisbon | in berlin
 lookalike | berlin | Who was with me in Berlin? | lena | ruben was
-lookalike | watch.shop,watch | What cost me 85? | watch | boots|dress
+lookalike | watch.shop,watch | What cost me 85? | watch, feldmann | boots|dress
 lookalike | long.agenda | What does the code 7306 open? | chemical, store | shed
 lookalike | ruben.food | Who can't stand coriander, Ruben or me? | ruben | you can't stand
 lookalike | theo | Who repairs church organs, Theo or Ruben? | theo | ruben repairs

@@ -81,7 +81,8 @@ Then they are taken out, and the questions are asked. How long it took is publis
 ## What was changed after the first answers
 
 The questions, the chats and what counts as right were committed before the first run. Reading the answers for 224
-messages showed a mistake, and a comparison that was missing. Neither changes an answer of Wax.
+messages showed a mistake, a comparison that was missing, and three patterns
+that were too narrow. None of this changes an answer of Wax.
 
 - For six of the questions about advice, `perfect` got the person's message and not the reply that has the answer. It
   was run again with the right one. It now also gets the other side of each chat, because it is meant to be the most
@@ -89,6 +90,9 @@ messages showed a mistake, and a comparison that was missing. Neither changes an
 - Wax 2 gives the model whole exchanges, and the other systems found single messages. That helped Wax 2 with the
   questions about advice. So each of the others also runs with the other side of whatever it found, as
   `text-search-exchanges` and so on. Anyone who uses such a search can do the same.
+- Three patterns were too narrow and refused right answers, which was seen in the answers of `perfect`: "the 28th"
+  without a month (when-25), "it is working" (changed-22) and "the repair at Feldmann" (lookalike-14). They count as right
+  for every system now.
 
 **Who made this.** The makers of Wax wrote the questions, with the help of Claude, and know how Wax works. The
 questions come from one made-up person and are in English. Add your own system by writing one file, as below, or your
