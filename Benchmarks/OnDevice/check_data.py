@@ -16,7 +16,7 @@ for q in qs:
             print(q.id, "no message", g); bad += 1
     if q.kind in ("infer", "when", "unknown"):
         continue
-    text = b.normal(" ".join(" ".join(m.text for m in everything.values() if m.chat == everything[g].chat) for g in q.gold if g in everything))
+    text = b.normal(" ".join(everything[g].text for g in q.gold if g in everything))
     for group in q.accept:
         if not any(re.search(p, text) for p in group):
             print(q.id, q.text, group)

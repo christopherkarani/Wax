@@ -15,7 +15,7 @@ saffron | 2026-01-22 18:50 | I made risotto {with saffron that Theo brought from
 aunt | 2026-01-24 15:05 | Visited my {aunt Rosalind, she turned ninety}. She still beats everybody at chess. | Ninety and unbeaten, that is impressive.
 glasses | 2026-01-26 09:35 | New prescription: {minus 2.75 in both eyes}. I'm basically a mole. | That is moderate short-sightedness. Many people manage well with glasses or lenses.
 vinyl | 2026-01-28 20:20 | Found a second-hand record shop. I came home with {three Nina Simone albums} and no regrets. | No regrets needed. Store them upright and away from heat.
-wifi | 2026-01-30 19:02 | Writing it here so I stop searching: {the router is behind the coat rack}, and the reset button is the tiny hole. | Got it. Hold a pin in the hole for about ten seconds.
+wifi | 2026-01-30 19:02 | Writing it here so I stop searching: {the router is behind the coat rack}, and the reset button is the tiny hole. | Got it. {Hold a pin in the hole for about ten seconds}.
 lena.job | 2026-02-01 11:10 | My best friend {Lena drives a tram} in Gothenburg. She says the night shifts are the nicest. | Quiet streets at night must make it peaceful.
 mara.job | 2026-02-02 17:45 | Had coffee with my friend {Mara, who designs board games} in Aarhus for a living. I'm jealous. | It is a lovely job. Did you get to try one?
 piano.old | 2026-02-03 20:55 | {Piano lessons are on Wednesdays at six}, so I can't do the staff meeting. How do I say that politely? | Say you have a fixed commitment on Wednesdays and offer another time.
@@ -32,9 +32,9 @@ hair | 2026-02-21 13:50 | {Dyed my hair copper}. My pupils are going to have opi
 cousin | 2026-02-23 21:30 | My cousin {Ines had twins on Saturday}, a boy and a girl, everyone is well. What do you give someone with twins? | Cooked meals are the best gift. Two of everything is a close second.
 mother | 2026-02-25 19:15 | {Mum moved into a flat by the harbour in Hull} and already knows all the neighbours. | She sounds like someone who settles in quickly.
 father | 2026-02-26 19:45 | {Dad stays in the old house in York}, he would never leave his greenhouse. | A greenhouse is a good reason to stay.
-plant | 2026-02-28 11:20 | My {lemon tree has scale insects}. I tried soap and it did nothing. | Wipe them off with a cloth dipped in alcohol, then repeat weekly.
+plant | 2026-02-28 11:20 | My {lemon tree has scale insects}. I tried soap and it did nothing. | {Wipe them off with a cloth dipped in alcohol}, then repeat weekly.
 spanish | 2026-03-02 20:05 | {I do twenty minutes of Spanish every morning}, before I'm awake enough to complain. | A short daily habit is the best way to learn.
-school.trip | 2026-03-04 16:30 | {I'm taking 9B to the science museum on 26 March}. Thirty children and a planetarium, pray for me. | Hand out small tasks for each room. It keeps them together.
+school.trip | 2026-03-04 16:30 | {I'm taking 9B to the science museum on 26 March}. Thirty children and a planetarium, pray for me. | {Hand out small tasks for each room}. It keeps them together.
 laptop | 2026-03-06 08:55 | I spilled rooibos over my work laptop and {IT gave me a loaner with a Danish keyboard}. | You can change the layout in the settings, even if the keys say something else.
 fear | 2026-03-08 14:40 | Ruben wants to go to the beach. He doesn't know yet that {I can't swim}. | Tell him. Paddling and a picnic are a fine day at the beach.
 bike | 2026-03-10 17:25 | {My bike got stolen} from outside the library yesterday. I'm furious. | I'm sorry. Report it with the frame number, and tell your insurer.
@@ -60,13 +60,13 @@ paint | 2026-05-26 19:55 | {Painted the bedroom dark green} over the weekend. It
 mara.paid | 2026-05-29 13:15 | {Mara gave me back 200 today}. The game is selling in Germany. | Good for her, and for you.
 theo.move | 2026-06-02 21:25 | {Theo is moving to Leipzig in the autumn}, there are more organs there than people, he says. | Bach would approve.
 doctor | 2026-06-04 11:05 | {My GP is Dr. Whitlock now}, since Dr. Amari retired. | I hope Dr. Whitlock is as good.
-exam | 2026-06-08 22:15 | Forty-one exams marked, {sixty-three to go}. Send help. | Mark one question across all papers. It is faster than one paper at a time.
+exam | 2026-06-08 22:15 | Forty-one exams marked, {sixty-three to go}. Send help. | {Mark one question across all papers}. It is faster than one paper at a time.
 festival | 2026-06-13 23:55 | {Saw Khruangbin in the park tonight}, and my ears are still ringing. | It sounds like a good night. Earplugs next time.
 dress | 2026-06-16 18:45 | {The green dress for Ines's wedding cost 180}, and I'll wear it exactly once. | You could sell it afterwards, or dye it.
 wedding | 2026-06-20 23:30 | {Ines got married today in a barn near Whitby}. I gave a speech and nobody fainted. | Well done. Speeches are harder than marathons.
-library | 2026-06-23 17:10 | {I owe the library 7.50} for a book about octopuses that I can't find anywhere. | Check under the sofa before you pay.
+library | 2026-06-23 17:10 | {I owe the library 7.50} for a book about octopuses that I can't find anywhere. | {Check under the sofa} before you pay.
 allotment | 2026-06-27 10:20 | After four years on the waiting list, {I got an allotment, plot 17}! | Congratulations! Start with beans and courgettes, they forgive a lot.
-slug | 2026-07-04 09:40 | {Slugs ate all my lettuce}. All of it. In one night. | Water in the morning and put copper tape around the beds.
+slug | 2026-07-04 09:40 | {Slugs ate all my lettuce}. All of it. In one night. | {Water in the morning and put copper tape around the beds}.
 berlin | 2026-07-09 21:50 | {In Berlin with Lena since Monday}. We've eaten nothing but dumplings. | There are worse ways to spend a week.
 lisbon | 2026-07-22 20:10 | {Back from Lisbon yesterday}. Five days of hills and custard tarts, and I regret the tarts. | The hills should have made up for them.
 motherinlaw | 2026-07-26 19:20 | {Met Ruben's parents. They run a lighthouse museum} and talk at the same time. | That sounds warm and a little loud.

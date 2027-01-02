@@ -58,7 +58,8 @@ def persona(folder=HERE / "data"):
         at = datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
         for who, text, later in (("user", said, 0), ("assistant", reply, 1)):
             found = re.search(r"\{(.*?)\}", text)
-            id = name if found else f"{name}.{who}"
+            # The side that has the part that answers. If both have one, the reply is name.assistant.
+            id = name if found and (who == "user" or "{" not in said) else f"{name}.{who}"
             plain = text.replace("{", "").replace("}", "")
             evidence = found[1] if found else ""
             messages.append(Message(id, at + timedelta(minutes=later), who, plain, name, evidence))

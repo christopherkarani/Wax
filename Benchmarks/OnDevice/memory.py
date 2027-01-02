@@ -79,12 +79,16 @@ def make_store(args):
     write(args.out / "messages.jsonl", rows)
     parts = [{**r, "id": f"{r['id']}#{n}", "text": p} for r in rows for n, p in enumerate(passages(r["text"]))]
     write(args.out / "passages.jsonl", parts)
+    write_questions(args.out, person, asked)
+    print(f"{len(rows):,} messages, {len(parts):,} passages, {len(asked)} questions in {args.out}")
+
+
+def write_questions(folder, person, asked):
     evidence = {m.id: m.evidence for m in person}
     write(
-        args.out / "questions.jsonl",
+        folder / "questions.jsonl",
         ({"id": q.id, "text": q.text, "gold": q.gold, "evidence": [evidence[g] for g in q.gold]} for q in asked),
     )
-    print(f"{len(rows):,} messages, {len(parts):,} passages, {len(asked)} questions in {args.out}")
 
 
 def text_search(parts):
@@ -112,14 +116,30 @@ def found_by(system, folder):
     of = {m["id"]: m for m in messages}
 
     def perfect(question):
-        """Only the part of each message that has the answer in it, if the message is long."""
+        """The messages that have the answer in them, or only that part if they are long."""
         rows = []
         for id, evidence in zip(question["gold"], question["evidence"]):
             part = next(p for p in passages(of[id]["text"]) if evidence in p or len(of[id]["text"]) <= PASSAGE)
             rows.append({**of[id], "text": part})
         return rows
 
-    return perfect
+    return lambda question: exchanges(perfect(question), messages)
+
+
+def exchanges(found, messages):
+    """What was found, each with the other side of it: the reply to a message, or the message before a reply. Of a
+    long one, only the beginning."""
+    place = {m["id"]: n for n, m in enumerate(messages)}
+    rows = []
+    for hit in found:
+        n = place[hit["id"].split("#")[0]]
+        side = n + 1 if messages[n]["who"] == "user" else n - 1
+        rows.append(hit)
+        if 0 <= side < len(messages):
+            other = messages[side]
+            if other["chat"] == messages[n]["chat"] and other["who"] != messages[n]["who"]:
+                rows.append({"id": other["id"], "text": passages(other["text"])[0]})
+    return rows
 
 
 class Wax2:
@@ -188,7 +208,7 @@ def lines(found, messages):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["store", "find", "take"])
+    p.add_argument("command", choices=["store", "questions", "find", "take"])
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--size", type=int, default=0)
     p.add_argument("--longmemeval", type=Path)
@@ -196,11 +216,14 @@ def main():
     p.add_argument("--practice", action="store_true")
     p.add_argument("--system")
     p.add_argument("--found", type=Path)
+    p.add_argument("--exchanges", action="store_true", help="each message with the one it answers, or its reply")
     p.add_argument("--wax")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.command == "store":
         return make_store(args)
+    if args.command == "questions":
+        return write_questions(args.out, *(b.practice() if args.practice else (b.persona(), b.questions())))
     asked = read(args.out / "questions.jsonl")
     if args.system == "wax-2":
         rows = list(wax_2(args, asked))
@@ -208,16 +231,21 @@ def main():
         messages = read(args.out / "messages.jsonl")
         if args.command == "take":
             rows = read(args.found)
+            if args.exchanges:
+                rows = [{**r, "found": exchanges(r["found"], messages)} for r in rows]
         else:
             find, rows = found_by(args.system, args.out), []
             for question in asked:
                 begun = time.monotonic()
                 found = find(question)
+                if args.exchanges:
+                    found = exchanges(found, messages)
                 rows.append({"id": question["id"], "found": found, "ms": (time.monotonic() - begun) * 1000})
         rows = [{"id": r["id"], "items": lines(r["found"], messages), "ms": r.get("ms")} for r in rows]
-    write(args.out / f"memory-{args.system}.jsonl", rows)
+    name = f"{args.system}-exchanges" if args.exchanges else args.system
+    write(args.out / f"memory-{name}.jsonl", rows)
     took = [r["ms"] for r in rows if r.get("ms") is not None]
-    print(f"{args.system}: {len(rows)} questions, {statistics.median(took):.1f} ms in the middle")
+    print(f"{name}: {len(rows)} questions, {statistics.median(took):.1f} ms in the middle")
 
 
 if __name__ == "__main__":

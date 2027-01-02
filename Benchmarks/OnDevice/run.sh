@@ -3,6 +3,7 @@
 #   index      the messages, and Spotlight's index in an app of its own for this size
 #   others     what every other system finds, and the answers, while Spotlight still reads for the meaning
 #   spotlight  waits for that, at most 24 hours, then Apple's two searches and their answers
+#   again      what was added after the first run, see README.md
 #   times      40 of the questions again with every system, for the time that an answer takes
 # Each step goes on where it was if it is started again. Keep the Mac plugged in and its lid open.
 set -eu
@@ -53,6 +54,22 @@ spotlight)
     fi
     for s in spotlight-tool spotlight-tool-2 spotlight-tool-3; do "$bench" answer --run "$run" --system $s; done
     answers "$run" spotlight-search
+    ;;
+again)
+    # After the first run: `perfect` again, because six of its questions had the wrong side of a chat, and the other
+    # searches once more with whole exchanges, which Wax 2 gives by itself. The first answers of `perfect` stay in first/.
+    if [ ! -e "$run/first" ]; then
+        mkdir "$run/first"
+        mv "$run"/answers-perfect-*.jsonl "$run/memory-perfect.jsonl" "$run/first/"
+        cp "$run/questions.jsonl" "$run/first/"
+        memory questions
+    fi
+    if missing perfect; then memory find --system perfect; fi
+    if missing text-search-exchanges; then memory find --system text-search --exchanges; fi
+    for s in wax-1 spotlight-search sentence-embeddings; do
+        if missing $s-exchanges; then memory take --system $s --found "$run/found-$s.jsonl" --exchanges; fi
+    done
+    answers "$run" perfect text-search-exchanges wax-1-exchanges spotlight-search-exchanges sentence-embeddings-exchanges
     ;;
 times)
     mkdir -p "$run/times"

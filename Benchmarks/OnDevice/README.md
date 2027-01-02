@@ -31,7 +31,7 @@ messages of other, impersonal chats. Then the on-device model gets 200 questions
 | `spotlight-tool` | Nothing at first. The model searches by itself with Apple's `SpotlightSearchTool` |
 | `wax-1` | What Wax 1 finds, in the order of its `.waxMemory` |
 | `wax-2` | The brief that Wax 2 (in development) writes |
-| `perfect` | Only the messages that have the answer in them. The most that memory can do for this model |
+| `perfect` | Only the chats that have the answer in them. The most that memory can do for this model |
 
 ## The rules
 
@@ -78,6 +78,18 @@ in Spotlight, and other words for each. Spotlight is ready when the same ones ar
 with some at the beginning, in the middle and at the end, and the processes that read are quiet, but after 24 hours at the latest.
 Then they are taken out, and the questions are asked. How long it took is published.
 
+## What was changed after the first answers
+
+The questions, the chats and what counts as right were committed before the first run. Reading the answers for 224
+messages showed a mistake, and a comparison that was missing. Neither changes an answer of Wax.
+
+- For six of the questions about advice, `perfect` got the person's message and not the reply that has the answer. It
+  was run again with the right one. It now also gets the other side of each chat, because it is meant to be the most
+  that memory can do. Its first answers are published too, in `first/`.
+- Wax 2 gives the model whole exchanges, and the other systems found single messages. That helped Wax 2 with the
+  questions about advice. So each of the others also runs with the other side of whatever it found, as
+  `text-search-exchanges` and so on. Anyone who uses such a search can do the same.
+
 **Who made this.** The makers of Wax wrote the questions, with the help of Claude, and know how Wax works. The
 questions come from one made-up person and are in English. Add your own system by writing one file, as below, or your
 own questions in `data/`.
@@ -92,7 +104,7 @@ That is enough for 39,000 messages. The rest of 100,000 comes from the first fil
 
 ```sh
 swift build -c release --package-path .. --product wax-ondevice-find
-for step in index others spotlight times; do
+for step in index others spotlight again times; do
   ./run.sh $step runs/10000 10000 path/to/wax longmemeval_s_cleaned.json train_0.jsonl
 done
 python3 score.py runs/10000

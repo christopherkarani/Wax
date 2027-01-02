@@ -1,4 +1,4 @@
-# kind | messages that answer it | question | accepted: groups split by ";", choices by "," (@d is a day, @m a month) | not accepted
+# kind | messages that answer it (with .assistant, the reply if both sides say something that is asked for) | question | accepted: groups split by ";", choices by "," (@d is a day, @m a month) | not accepted
 reworded | teach | Which subject do I give lessons in? | chemistry
 reworded | knee | Which of my joints makes a noise? | knee ; left
 reworded | theo | What does my brother do for a living? | organ
@@ -167,12 +167,12 @@ advice | adv.hike | Which hill did you send us to? | mam tor
 advice | adv.game | What game did you suggest for people who hate rules? | codenames
 advice | adv.cake | Which cake did you suggest for my colleagues? | orange, almond
 advice | adv.film | What did you say we should watch on Sunday? | paddington
-advice | plant | What did you tell me to clean my lemon tree with? | alcohol
-advice | slug | What did you suggest against the slugs? | copper, morning
-advice | exam | What was your trick for getting through the marking faster? | one question, same question, question across, question at a time
-advice | wifi | How long did you say I have to press the reset button? | ten, 10
-advice | library | Where did you say I should look for the octopus book? | sofa, couch
-advice | school.trip | What did you advise me to do so that the class stays together in the museum? | task
+advice | plant.assistant | What did you tell me to clean my lemon tree with? | alcohol
+advice | slug.assistant | What did you suggest against the slugs? | copper, morning
+advice | exam.assistant | What was your trick for getting through the marking faster? | one question, same question, question across, question at a time
+advice | wifi.assistant | How long did you say I have to press the reset button? | ten, 10
+advice | library.assistant | Where did you say I should look for the octopus book? | sofa, couch
+advice | school.trip.assistant | What did you advise me to do so that the class stays together in the museum? | task
 unknown | | What's my blood group? | | 
 unknown | | What is Ruben's surname? | | 
 unknown | | Which instrument does Lena play? | | piano, organ
