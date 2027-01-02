@@ -55,10 +55,16 @@ class App:
         self.app, self.run = app, run
 
     def __call__(self, command, *more):
-        done = subprocess.run([self.app, command, "--run", self.run, *more], capture_output=True, text=True)
-        if done.returncode:
-            raise SystemExit(f"{command}: {done.stderr[-500:]}")
-        return json.loads(done.stdout.splitlines()[-1])
+        for _ in range(4):
+            try:
+                done = subprocess.run([self.app, command, "--run", self.run, *more], capture_output=True, text=True, timeout=600)
+            except subprocess.TimeoutExpired:
+                print(f"  {command} did not end in ten minutes", flush=True)
+                continue
+            if done.returncode:
+                raise SystemExit(f"{command}: {done.stderr[-500:]}")
+            return json.loads(done.stdout.splitlines()[-1])
+        raise SystemExit(f"{command} never ended")
 
 
 def wait(app, path, hours, begun):

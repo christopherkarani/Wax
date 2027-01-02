@@ -124,8 +124,36 @@ func milliseconds(since start: ContinuousClock.Instant) -> Double {
 
 // MARK: - Spotlight
 
+/// For the log at once, also when it is not a terminal.
+func note(_ text: String) { FileHandle.standardError.write(Data("\(text)\n".utf8)) }
+
+/// Spotlight sometimes never answers a request, which would stop a run for good. So this asks again after a while.
+func asking<Value: Sendable>(
+    _ seconds: Double, times: Int = 4, _ work: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    for time in 1...times {
+        let (answers, give) = AsyncThrowingStream<Value?, Error>.makeStream()
+        // Not a task group, which would wait for the one that hangs.
+        let asked = Task {
+            do { give.yield(try await work()) } catch { give.finish(throwing: error) }
+        }
+        let clock = Task {
+            try await Task.sleep(for: .seconds(seconds))
+            give.yield(nil)
+        }
+        defer { asked.cancel(); clock.cancel() }
+        for try await answer in answers {
+            if let answer { return answer }
+            break
+        }
+        note("Spotlight did not answer in \(Int(seconds)) s, time \(time)")
+    }
+    throw Trouble("Spotlight did not answer \(times) times")
+}
+
 enum Spotlight {
-    static var index: CSSearchableIndex { CSSearchableIndex(name: "ondevice-bench") }
+    /// One for the whole run: an index or a query that is let go before its reply is there may never reply.
+    nonisolated(unsafe) static let index = CSSearchableIndex(name: "ondevice-bench")
     static let attributes: [SearchableItemAttribute] = [.contentDescription, .contentCreationDate, .authorNames]
 
     static func item(_ p: Passage) -> CSSearchableItem { item(p, domain: "chats") }
@@ -146,7 +174,8 @@ enum Spotlight {
 
     /// Puts all of them into the index, and the probes evenly among them.
     static func fill(_ passages: [Passage], _ probes: [Probe]) async throws {
-        try await index.deleteAllSearchableItems()
+        try await asking(600) { try await index.deleteAllSearchableItems() }
+        note("the index is empty")
         var items: [CSSearchableItem] = []
         var next = 0
         for (n, passage) in passages.enumerated() {
@@ -158,21 +187,20 @@ enum Spotlight {
             items.append(item(passage))
         }
         for start in stride(from: 0, to: items.count, by: 1000) {
-            try await index.indexSearchableItems(Array(items[start..<min(start + 1000, items.count)]))
+            nonisolated(unsafe) let some = Array(items[start..<min(start + 1000, items.count)])
+            // The same ones again only take the place of the first.
+            try await asking(120) { try await index.indexSearchableItems(some) }
+            if (start / 1000) % 20 == 0 { note("gave \(start + some.count) of \(items.count)") }
         }
     }
 
     /// The numbers of the probes that are in the index.
     static func probesThere() async throws -> [Int] {
-        var all: [Int] = []
-        for try await found in CSSearchQuery(queryString: "domainIdentifier == \"probes\"", queryContext: nil).results {
-            if let n = Int(found.item.uniqueIdentifier.dropFirst("probe-".count)) { all.append(n) }
-        }
-        return all.sorted()
+        try await asking(60) { try await ids(in: "probes") }.compactMap { Int($0.dropFirst("probe-".count)) }.sorted()
     }
 
     static func takeOut(probes: [Int]) async throws {
-        try await index.deleteSearchableItems(withIdentifiers: probes.map { "probe-\($0)" })
+        try await asking(120) { try await index.deleteSearchableItems(withIdentifiers: probes.map { "probe-\($0)" }) }
         for _ in 0..<60 {
             if try await probesThere().allSatisfy({ !probes.contains($0) }) { return }
             try await Task.sleep(for: .seconds(1))
@@ -181,12 +209,14 @@ enum Spotlight {
     }
 
     /// How many of the passages a search for all of them finds.
-    static func count() async throws -> Int {
+    static func count() async throws -> Int { try await asking(300) { try await ids(in: "chats").count } }
+
+    private static func ids(in domain: String) async throws -> Set<String> {
         var all = Set<String>()
-        for try await found in CSSearchQuery(queryString: "domainIdentifier == \"chats\"", queryContext: nil).results {
-            all.insert(found.item.uniqueIdentifier)
-        }
-        return all.count
+        let query = CSSearchQuery(queryString: "domainIdentifier == \"\(domain)\"", queryContext: nil)
+        defer { withExtendedLifetime(query) {} }
+        for try await found in query.results { all.insert(found.item.uniqueIdentifier) }
+        return all
     }
 
     /// The same words that memory.py leaves out for SQLite's search.
@@ -218,13 +248,16 @@ enum Spotlight {
     }
 
     /// The same search that an app does for what somebody types, which also looks for the meaning.
-    static func ranked(_ text: String) async throws -> [String] {
+    static func ranked(_ text: String) async throws -> [String] { try await asking(60) { try await rankedOnce(text) } }
+
+    private static func rankedOnce(_ text: String) async throws -> [String] {
         let context = CSUserQueryContext()
         context.enableRankedResults = true
         context.maxRankedResultCount = 50
         context.maxResultCount = 50
         context.fetchAttributes = ["contentDescription"]
         let query = CSUserQuery(userQueryString: text, userQueryContext: context)
+        defer { withExtendedLifetime(query) {} }
         var items: [CSSearchableItem] = []
         for try await response in query.responses {
             if case .item(let found) = response { items.append(found.item) }
