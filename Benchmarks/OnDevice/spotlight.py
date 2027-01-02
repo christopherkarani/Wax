@@ -5,8 +5,8 @@
 
 The app puts the made-up messages of data/probes.txt among the others when it fills the index. This asks for each in
 other words every five minutes and writes what was found to RUN/spotlight.jsonl. It is ready when the same ones were
-found for half an hour, some of them at the beginning, in the middle and at the end, and the process that reads for
-the meaning is quiet. Then it takes them out: first most of them, to see that the rest is still found, then the rest."""
+found for half an hour, some of them at the beginning, in the middle and at the end, and the processes that read for
+the meaning are quiet. Then it takes them out: first most of them, to see that the rest is still found, then the rest."""
 
 import argparse
 import json
@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 STEP, STABLE, QUIET = 300, 1800, 0.1  # seconds, seconds, share of one processor core
-WORKER = "/spotlightknowledged"
+WORKERS = ("/spotlightknowledged", "/spotlightknowledged.updater")
 
 
 def third(probe, all):
@@ -39,12 +39,14 @@ def all_same(rows):
     return all(r["found"] == rows[0]["found"] for r in rows)
 
 
-def worked():
-    """The processor time in seconds of the process that reads for the meaning."""
+def worked(listing=None):
+    """The processor time in seconds of the processes that read for the meaning."""
     total = 0.0
-    for line in subprocess.run(["ps", "-Axo", "time,comm"], capture_output=True, text=True, check=True).stdout.splitlines():
+    if listing is None:
+        listing = subprocess.run(["ps", "-Axo", "time,comm"], capture_output=True, text=True, check=True).stdout
+    for line in listing.splitlines():
         spent, _, name = line.strip().partition(" ")
-        if name.strip().endswith(WORKER):
+        if name.strip().endswith(WORKERS):
             for part, unit in zip(reversed(spent.split(":")), (1, 60, 3600)):
                 total += float(part) * unit
     return total

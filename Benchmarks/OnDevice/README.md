@@ -75,7 +75,7 @@ in place of 63 and 58 for `spotlight-search`, and no clear change for `spotlight
 So the benchmark waits for it. Each size has a copy of the app of its own, since an app's searches go through all that
 it has indexed. [`data/probes.txt`](data/probes.txt) has 12 made-up messages that are put evenly among the others, only
 in Spotlight, and other words for each. Spotlight is ready when the same ones are found by meaning for half an hour,
-with some at the beginning, in the middle and at the end, and the process is quiet, but after 24 hours at the latest.
+with some at the beginning, in the middle and at the end, and the processes that read are quiet, but after 24 hours at the latest.
 Then they are taken out, and the questions are asked. How long it took is published.
 
 **Who made this.** The makers of Wax wrote the questions, with the help of Claude, and know how Wax works. The

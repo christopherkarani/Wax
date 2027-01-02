@@ -3,7 +3,7 @@ import re
 import unittest
 from pathlib import Path
 
-from spotlight import ready
+from spotlight import ready, worked
 
 
 def rows(found, busy=0.0, minutes=range(0, 61, 5)):
@@ -31,6 +31,17 @@ class Ready(unittest.TestCase):
 
     def test_nothing_measured_yet(self):
         self.assertFalse(ready([], 15))
+
+
+class Worked(unittest.TestCase):
+    def test_both_processes_count(self):
+        listing = (
+            "  0:09.50 /System/Library/Frameworks/CoreSpotlight.framework/spotlightknowledged\n"
+            " 61:30.00 /usr/libexec/spotlightknowledged.updater\n"
+            "  0:04.74 /usr/libexec/spotlightknowledged.importer\n"
+            "  5:00.00 /usr/sbin/other\n"
+        )
+        self.assertAlmostEqual(worked(listing), 9.5 + 61 * 60 + 30)
 
 
 class Probes(unittest.TestCase):
