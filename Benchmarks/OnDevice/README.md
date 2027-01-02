@@ -42,6 +42,7 @@ messages of other, impersonal chats. Then the on-device model gets 200 questions
   best first and shown in the order of time.
 - An answer is right if it matches the patterns in [`data/questions.txt`](data/questions.txt). No model judges. A
   sample of answers is also read without knowing whose they are, to see how often the patterns are wrong.
+- How long an answer takes is measured at the end with 40 of the questions again, when the Mac has nothing else to read.
 - The questions, the chats and the scoring were committed before any system was run on them. Everything was tried out
   with the 84 older questions in [`../Data/fm-recall.json`](../Data/fm-recall.json) instead (`--practice`).
 - Every question, answer and text that the model saw is published, not only the scores.
@@ -60,8 +61,22 @@ All of this was tried with the practice questions only.
 - The tool was tried with 5, 10 and 20 results: 45, 46 and 46 of 84 right, which is no real difference. 10 is kept.
 - The tool puts its columns in another order each time the app starts, so its answers change a little from run to run:
   44 and 46 right in two runs with the same settings. So it runs three times, and all three are published.
-- In our tests searches with other words of the same meaning found nothing, at once and up to an hour after indexing.
-  The Mac was charging but busy. Apple says that indexing can take longer, so this may differ on another Mac.
+- Another instruction was tried last, when Spotlight also found by meaning (below): a short phrase of two or three
+  words in place of one keyword. It had 37 of 84 right, against 45 for one keyword at the same time, which is kept. The
+  tool's guide for similar meaning (`.dynamic` with `similarityMatch`) could not be used: the on-device model wrote
+  the search into its answer and did not call the tool, and gave no answer in two minutes if it had to call it.
+
+**Finding by meaning takes time.** Spotlight finds the words of a message right after indexing, but finds by meaning
+only after another process of macOS has read it. In our first test that had not happened an hour after indexing and had
+two hours after; the process had begun after an hour and a half. We don't know what starts it. Once it was running, new
+messages could be found by meaning in less than a minute. On the practice questions it changed little: 64 and 60 right
+in place of 63 and 58 for `spotlight-search`, and no clear change for `spotlight-tool`, whose searches are for words.
+
+So the benchmark waits for it. Each size has a copy of the app of its own, since an app's searches go through all that
+it has indexed. [`data/probes.txt`](data/probes.txt) has 12 made-up messages that are put evenly among the others, only
+in Spotlight, and other words for each. Spotlight is ready when the same ones are found by meaning for half an hour,
+with some at the beginning, in the middle and at the end, and the process is quiet, but after 24 hours at the latest.
+Then they are taken out, and the questions are asked. How long it took is published.
 
 **Who made this.** The makers of Wax wrote the questions, with the help of Claude, and know how Wax works. The
 questions come from one made-up person and are in English. Add your own system by writing one file, as below, or your
@@ -76,21 +91,16 @@ That is enough for 39,000 messages. The rest of 100,000 comes from the first fil
 [UltraChat](https://huggingface.co/datasets/stingning/ultrachat) (`train_0.jsonl`), by the same rule.
 
 ```sh
-app/build.sh
 swift build -c release --package-path .. --product wax-ondevice-find
-./run.sh runs/10000 10000 path/to/wax longmemeval_s_cleaned.json train_0.jsonl
+for step in index others spotlight times; do
+  ./run.sh $step runs/10000 10000 path/to/wax longmemeval_s_cleaned.json train_0.jsonl
+done
 python3 score.py runs/10000
+python3 score.py runs/10000/times      # only for the times
 ```
 
-Wax 2 is on the branch claude/project-thread-m0jp2f, in `v2/`. These are the steps of `run.sh`, which goes on where it
-was if it is started again:
-
-```sh
-python3 memory.py store ...      # the messages and the questions
-python3 memory.py find ...       # what each system finds
-ondevice-bench index, wait, find # the same for Apple's own searches
-ondevice-bench answer ...        # the model answers, a new session for each question
-```
+Wax 2 is on the branch claude/project-thread-m0jp2f, in `v2/`. [`run.sh`](run.sh) says what each step does, and goes on
+where it was if it is started again. `ondevice-bench clean` in `app/build/10000` takes everything out of Spotlight.
 
 To add a system, write `found.jsonl` with one line for each question,
 `{"id": "when-01", "found": [{"id": "<message id>", "text": "..."}], "ms": 3.1}`, the best first, and pass it to

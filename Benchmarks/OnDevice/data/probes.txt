@@ -1,0 +1,15 @@
+# Made-up messages that only Spotlight gets, and other words for them. They show when it has begun to find by meaning,
+# and are taken out before any question is asked. They were written without the questions, though a few everyday words
+# are in both. Of about 30 pairs tried among the practice messages, these are the 12 that Spotlight found every time.
+The volcano on the island threw ash over the fishing village. | eruption disaster
+The violinist tuned up and the whole symphony began to play. | classical concert
+The baker pulled twelve hot sourdough loaves from the oven. | fresh bread
+The submarine crew mapped the bottom of the trench. | deep sea exploration
+The locomotive pulled forty coal wagons over the viaduct. | freight train
+The penguins huddled together on the Antarctic ice. | polar birds
+The tiger cubs drank their milk at the zoo. | baby animals
+The farmer harvested the wheat before the rain. | agriculture
+The carpenter sanded the oak table and oiled it. | woodworking
+The king was crowned in the cathedral. | royal ceremony
+The magician pulled a rabbit out of his hat. | magic trick
+The soldiers crossed the river under heavy fire. | military battle

@@ -2,6 +2,8 @@
 //
 //   ondevice-bench index  --run RUN                                  puts the passages into Spotlight
 //   ondevice-bench wait   --run RUN                                  waits until Spotlight finds all of them
+//   ondevice-bench probe  --run RUN                                  which made-up messages it finds by meaning
+//   ondevice-bench unprobe --run RUN [--keep 1,2]                    takes those out again
 //   ondevice-bench find   --run RUN --system spotlight-search        what Spotlight finds, for memory.py take
 //   ondevice-bench find   --run RUN --system sentence-embeddings     what Apple's sentence embeddings find
 //   ondevice-bench answer --run RUN --system NAME --budget 1000      asks the model, a new session each time
@@ -24,6 +26,21 @@ struct Passage: Decodable, Sendable {
     let text: String
 
     var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
+}
+
+/// A made-up message and other words for it, from data/probes.txt, to see when Spotlight finds by meaning.
+struct Probe {
+    let text: String
+    let meaning: String
+
+    static func all() throws -> [Probe] {
+        guard let file = Bundle.main.url(forResource: "probes", withExtension: "txt") else { throw Trouble("no probes.txt") }
+        return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").filter { !$0.hasPrefix("#") }.map {
+            let parts = $0.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2 else { throw Trouble("not a probe: \($0)") }
+            return Probe(text: parts[0], meaning: parts[1])
+        }
+    }
 }
 
 struct Asked: Decodable {
@@ -111,7 +128,9 @@ enum Spotlight {
     static var index: CSSearchableIndex { CSSearchableIndex(name: "ondevice-bench") }
     static let attributes: [SearchableItemAttribute] = [.contentDescription, .contentCreationDate, .authorNames]
 
-    static func item(_ p: Passage) -> CSSearchableItem {
+    static func item(_ p: Passage) -> CSSearchableItem { item(p, domain: "chats") }
+
+    static func item(_ p: Passage, domain: String) -> CSSearchableItem {
         let about = CSSearchableItemAttributeSet(contentType: .text)
         // The search tool gives the model only the title and the name of what it found, not the other two.
         about.title = p.text
@@ -120,16 +139,45 @@ enum Spotlight {
         about.textContent = p.text
         about.contentCreationDate = p.date
         about.authorNames = [p.who]
-        let item = CSSearchableItem(uniqueIdentifier: p.id, domainIdentifier: "chats", attributeSet: about)
+        let item = CSSearchableItem(uniqueIdentifier: p.id, domainIdentifier: domain, attributeSet: about)
         item.expirationDate = .distantFuture
         return item
     }
 
-    static func fill(_ passages: [Passage]) async throws {
+    /// Puts all of them into the index, and the probes evenly among them.
+    static func fill(_ passages: [Passage], _ probes: [Probe]) async throws {
         try await index.deleteAllSearchableItems()
-        for start in stride(from: 0, to: passages.count, by: 1000) {
-            try await index.indexSearchableItems(passages[start..<min(start + 1000, passages.count)].map(item))
+        var items: [CSSearchableItem] = []
+        var next = 0
+        for (n, passage) in passages.enumerated() {
+            while next < probes.count, n >= (2 * next + 1) * passages.count / (2 * probes.count) {
+                let text = probes[next].text
+                items.append(item(Passage(id: "probe-\(next)", at: passage.at, who: "user", text: text), domain: "probes"))
+                next += 1
+            }
+            items.append(item(passage))
         }
+        for start in stride(from: 0, to: items.count, by: 1000) {
+            try await index.indexSearchableItems(Array(items[start..<min(start + 1000, items.count)]))
+        }
+    }
+
+    /// The numbers of the probes that are in the index.
+    static func probesThere() async throws -> [Int] {
+        var all: [Int] = []
+        for try await found in CSSearchQuery(queryString: "domainIdentifier == \"probes\"", queryContext: nil).results {
+            if let n = Int(found.item.uniqueIdentifier.dropFirst("probe-".count)) { all.append(n) }
+        }
+        return all.sorted()
+    }
+
+    static func takeOut(probes: [Int]) async throws {
+        try await index.deleteSearchableItems(withIdentifiers: probes.map { "probe-\($0)" })
+        for _ in 0..<60 {
+            if try await probesThere().allSatisfy({ !probes.contains($0) }) { return }
+            try await Task.sleep(for: .seconds(1))
+        }
+        throw Trouble("Spotlight still has probes that were taken out")
     }
 
     /// How many of the passages a search for all of them finds.
@@ -355,7 +403,7 @@ struct Bench {
         case "index":
             let start = ContinuousClock.now
             let all = try passages()
-            try await Spotlight.fill(all)
+            try await Spotlight.fill(all, try Probe.all())
             print("gave \(all.count) passages to Spotlight in \(Int(milliseconds(since: start) / 1000)) s")
         case "wait":
             let start = ContinuousClock.now, all = try passages().count
@@ -367,6 +415,18 @@ struct Bench {
                 if seconds > 3600 { throw Trouble("Spotlight did not finish in an hour") }
                 if found < all { try await Task.sleep(for: .seconds(seconds < 10 ? 0.5 : 10)) }
             }
+        case "probe":
+            CSUserQuery.prepare()
+            let probes = try Probe.all()
+            var found: [Int] = []
+            for (n, probe) in probes.enumerated() where try await Spotlight.ranked(probe.meaning).contains("probe-\(n)") {
+                found.append(n)
+            }
+            print("{\"found\": \(found), \"all\": \(probes.count)}")
+        case "unprobe":
+            let keep = (options["--keep"] ?? "").split(separator: ",").compactMap { Int($0) }
+            try await Spotlight.takeOut(probes: try Probe.all().indices.filter { !keep.contains($0) })
+            print("{\"there\": \(try await Spotlight.probesThere())}")
         case "find":
             let system = try option("--system"), all = try passages()
             let of = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
