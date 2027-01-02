@@ -1,6 +1,7 @@
 // Gives what each memory system found to Apple's on-device model and writes down its answers. See ../README.md.
 //
 //   ondevice-bench index  --run RUN                                  puts the passages into Spotlight
+//   ondevice-bench wait   --run RUN                                  waits until Spotlight finds all of them
 //   ondevice-bench find   --run RUN --system spotlight-search        what Spotlight finds, for memory.py take
 //   ondevice-bench find   --run RUN --system sentence-embeddings     what Apple's sentence embeddings find
 //   ondevice-bench answer --run RUN --system NAME --budget 1000      asks the model, a new session each time
@@ -106,11 +107,14 @@ func milliseconds(since start: ContinuousClock.Instant) -> Double {
 // MARK: - Spotlight
 
 enum Spotlight {
-    static let index = CSSearchableIndex(name: "ondevice-bench")
+    static var index: CSSearchableIndex { CSSearchableIndex(name: "ondevice-bench") }
     static let attributes: [SearchableItemAttribute] = [.contentDescription, .contentCreationDate, .authorNames]
 
     static func item(_ p: Passage) -> CSSearchableItem {
         let about = CSSearchableItemAttributeSet(contentType: .text)
+        // The search tool gives the model only the title and the name of what it found, not the other two.
+        about.title = p.text
+        about.displayName = p.text
         about.contentDescription = p.text
         about.textContent = p.text
         about.contentCreationDate = p.date
@@ -127,14 +131,51 @@ enum Spotlight {
         }
     }
 
-    /// The same search that an app does for what somebody types, which also looks for the meaning.
+    /// How many of the passages a search for all of them finds.
+    static func count() async throws -> Int {
+        var all = Set<String>()
+        for try await found in CSSearchQuery(queryString: "domainIdentifier == \"chats\"", queryContext: nil).results {
+            all.insert(found.item.uniqueIdentifier)
+        }
+        return all.count
+    }
+
+    /// The same words that memory.py leaves out for SQLite's search.
+    static let stop = Set(
+        """
+        a an and are as at be by did do does for from had has have how i in is it its me my of on or that the this to \
+        was we were what when where which who whom whose why will with you your s t m re ve ll am our us
+        """.split(separator: " ").map(String.init))
+
+    /// Spotlight wants every word of a search to match, and a whole question rarely does. So this asks for the whole
+    /// question and then for each of its words: first what the question found, then what the most words found.
     static func search(_ question: String) async throws -> [String] {
+        let whole = try await ranked(question)
+        var words: [String] = []
+        for word in question.lowercased().split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) }) {
+            if !stop.contains(String(word)) && !words.contains(String(word)) { words.append(String(word)) }
+        }
+        var hits: [String: (words: Int, place: Int, first: Int)] = [:]
+        for word in words {
+            for (place, id) in try await ranked(word).enumerated() {
+                let old = hits[id] ?? (0, .max, hits.count)
+                hits[id] = (old.words + 1, min(old.place, place), old.first)
+            }
+        }
+        let rest = hits.filter { !whole.contains($0.key) }.sorted {
+            (-$0.value.words, $0.value.place, $0.value.first) < (-$1.value.words, $1.value.place, $1.value.first)
+        }
+        return Array((whole + rest.map(\.key)).prefix(50))
+    }
+
+    /// The same search that an app does for what somebody types, which also looks for the meaning.
+    static func ranked(_ text: String) async throws -> [String] {
         let context = CSUserQueryContext()
         context.enableRankedResults = true
         context.maxRankedResultCount = 50
         context.maxResultCount = 50
         context.fetchAttributes = ["contentDescription"]
-        let query = CSUserQuery(userQueryString: question, userQueryContext: context)
+        let query = CSUserQuery(userQueryString: text, userQueryContext: context)
         var items: [CSSearchableItem] = []
         for try await response in query.responses {
             if case .item(let found) = response { items.append(found.item) }
@@ -236,20 +277,25 @@ struct Reader {
         return shown(taken)
     }
 
-    func answer(_ asked: Asked, system: String, budget: Int, given: Given?, shelf: Shelf?) async throws -> Answer {
+    func answer(_ asked: Asked, system: String, budget: Int, given: Given?, shelf: Shelf?, results: Int) async throws -> Answer {
         var row = Answer(
             id: asked.id, system: system, budget: budget, model: model.variant.displayName, window: model.contextSize
         )
         var tools: [any Tool] = []
         var rules = instructions
         if let shelf {
-            // As in Apple's sample for the on-device model, which also gets more explicit instructions there.
-            let source = CoreSpotlightSource(searchableIndexDelegate: shelf, fetchAttributes: Spotlight.attributes)
-            tools = [SpotlightSearchTool(configuration: .init(sources: [.coreSpotlight(source)], guide: .focused()))]
+            // As in Apple's sample for the on-device model, which also gets more explicit instructions there. The
+            // complete guide alone is longer than what this model can read.
+            var source = CoreSpotlightSource(searchableIndexDelegate: shelf, fetchAttributes: Spotlight.attributes)
+            source.maximumResultCount = results
+            let guide = SpotlightSearchTool.Guide(level: .focused(.items), format: .compact)
+            tools = [SpotlightSearchTool(configuration: .init(sources: [.coreSpotlight(source)], guide: guide))]
             rules += """
-                 Earlier chats with the user are in the search index, each message as an item: its description is what was \
-                said, its creation date is when, and its author is user or assistant. Always search them before you \
-                answer anything about the user or about what you said earlier.
+                 Earlier chats with the user are in the search index, each message as an item: its title is what was \
+                said and its creation date is when. Always call spotlight_search first, with one keyword from \
+                the question, even if it does not mention a document. An item is found only if it has every keyword in \
+                it, so if nothing is found, call it again with one other word that the user may have used. Then answer \
+                from what it found.
                 """
         } else if let given {
             row.memory = try await pack(given, budget: budget)
@@ -310,6 +356,16 @@ struct Bench {
             let all = try passages()
             try await Spotlight.fill(all)
             print("gave \(all.count) passages to Spotlight in \(Int(milliseconds(since: start) / 1000)) s")
+        case "wait":
+            let start = ContinuousClock.now, all = try passages().count
+            var found = 0
+            while found < all {
+                found = try await Spotlight.count()
+                let seconds = milliseconds(since: start) / 1000
+                print("\(found) of \(all) after \(seconds.formatted(.number.precision(.fractionLength(1)))) s")
+                if seconds > 3600 { throw Trouble("Spotlight did not finish in an hour") }
+                if found < all { try await Task.sleep(for: .seconds(seconds < 10 ? 0.5 : 10)) }
+            }
         case "find":
             let system = try option("--system"), all = try passages()
             let of = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -326,6 +382,7 @@ struct Bench {
             }
         case "answer":
             let system = try option("--system"), budget = Int(options["--budget"] ?? "0") ?? 0
+            let results = Int(options["--results"] ?? "10") ?? 10
             let reader = Reader()
             guard reader.model.isAvailable else { throw Trouble("the model is not there: \(reader.model.availability)") }
             let file = folder.appending(path: "answers-\(system)-\(budget).jsonl")
@@ -343,7 +400,7 @@ struct Bench {
                     try await Task.sleep(for: .seconds(30))
                 }
                 let row = try await reader.answer(
-                    question, system: system, budget: budget, given: given[question.id], shelf: shelf)
+                    question, system: system, budget: budget, given: given[question.id], shelf: shelf, results: results)
                 try out.write(row)
             }
             print("\(system) with \(budget): \(asked.count) answers")
