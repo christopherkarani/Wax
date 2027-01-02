@@ -5,6 +5,7 @@
 //   ondevice-bench find   --run RUN --system spotlight-search        what Spotlight finds, for memory.py take
 //   ondevice-bench find   --run RUN --system sentence-embeddings     what Apple's sentence embeddings find
 //   ondevice-bench answer --run RUN --system NAME --budget 1000      asks the model, a new session each time
+//                                                                    (spotlight-tool-2 and so on for more runs of it)
 //   ondevice-bench clean                                             takes it all out of Spotlight again
 //
 // `answer` goes on where it was if it is started again. The system `none` has no memory, and `spotlight-tool`
@@ -388,7 +389,7 @@ struct Bench {
             let file = folder.appending(path: "answers-\(system)-\(budget).jsonl")
             let done = Set(((try? rows(Answer.self, file)) ?? []).map(\.id))
             let out = try Lines(file, addingTo: true)
-            let isTool = system == "spotlight-tool"
+            let isTool = system.hasPrefix("spotlight-tool")
             let shelf = isTool ? Shelf(try passages()) : nil
             var given: [String: Given] = [:]
             if !isTool && system != "none" {

@@ -1,6 +1,7 @@
 """The questions, the chats they are about, and how an answer is scored."""
 
 import calendar
+import itertools
 import json
 import random
 import re
@@ -144,15 +145,28 @@ def filler(path):
     return {id: turns for id, turns in sorted(chats.items()) if turns}
 
 
-def store(messages, size, longmemeval=None, seed=2026):
+def ultrachat(path):
+    """More chats, from a file of UltraChat (train_0.jsonl), in its order and by the same rule."""
+    with open(path, encoding="utf-8") as lines:
+        for line in lines:
+            chat = json.loads(line)
+            if PERSONAL.search(" ".join(chat["data"][::2])) or not all(t.strip() for t in chat["data"]):
+                continue
+            turns = [{"role": "user" if n % 2 == 0 else "assistant", "content": t} for n, t in enumerate(chat["data"])]
+            yield f"ultrachat-0-{chat['id']}", turns
+
+
+def store(messages, size, longmemeval=None, more=None, seed=2026):
     """The person's messages and as many of others as it takes to have `size`, in the order of time."""
     messages = list(messages)
     if size > len(messages):
         pick = random.Random(seed)
         chats = list(filler(longmemeval).items())
         pick.shuffle(chats)
+        texts = {turns[0]["content"].strip() for _, turns in chats}
+        new = ((id, t) for id, t in (ultrachat(more) if more else ()) if t[0]["content"].strip() not in texts)
         begin = datetime(2026, 1, 2, tzinfo=timezone.utc)
-        for id, turns in chats:
+        for id, turns in itertools.chain(chats, new):
             if len(messages) >= size:
                 break
             at = begin + timedelta(minutes=pick.randrange(361 * 24 * 60))

@@ -59,7 +59,7 @@ All of this was tried with the practice questions only.
   tool's instructions ask for one keyword, and for another search with a different word if nothing is found.
 - The tool was tried with 5, 10 and 20 results: 45, 46 and 46 of 84 right, which is no real difference. 10 is kept.
 - The tool puts its columns in another order each time the app starts, so its answers change a little from run to run:
-  44 and 46 right in two runs with the same settings.
+  44 and 46 right in two runs with the same settings. So it runs three times, and all three are published.
 - In our tests searches with other words of the same meaning found nothing, at once and up to an hour after indexing.
   The Mac was charging but busy. Apple says that indexing can take longer, so this may differ on another Mac.
 
@@ -72,31 +72,24 @@ own questions in `data/`.
 Needs a Mac with macOS 27, Xcode 27 and Apple Intelligence, and Python 3.10 or later. The other chats come from
 [LongMemEval](https://github.com/xiaowu0162/LongMemEval) (`longmemeval_s_cleaned.json`), which is not part of this
 repository. Only its ShareGPT and UltraChat conversations are used, without those in which people speak of themselves.
+That is enough for 39,000 messages. The rest of 100,000 comes from the first file of
+[UltraChat](https://huggingface.co/datasets/stingning/ultrachat) (`train_0.jsonl`), by the same rule.
 
 ```sh
 app/build.sh
-bench=app/build/OnDeviceBench.app/Contents/MacOS/ondevice-bench
-run=runs/10000
-python3 memory.py store --out $run --size 10000 --longmemeval longmemeval_s_cleaned.json
+swift build -c release --package-path .. --product wax-ondevice-find
+./run.sh runs/10000 10000 path/to/wax longmemeval_s_cleaned.json train_0.jsonl
+python3 score.py runs/10000
+```
 
-for s in recent text-search perfect; do python3 memory.py find --out $run --system $s; done
-$bench index --run $run
-$bench wait --run $run       # until Spotlight finds every message
-for s in spotlight-search sentence-embeddings; do
-  $bench find --run $run --system $s
-  python3 memory.py take --out $run --system $s --found $run/found-$s.jsonl
-done
-swift run -c release --package-path .. wax-ondevice-find $run
-python3 memory.py take --out $run --system wax-1 --found $run/found-wax-1.jsonl
-python3 memory.py find --out $run --system wax-2 --wax path/to/wax      # branch claude/project-thread-m0jp2f, v2/
+Wax 2 is on the branch claude/project-thread-m0jp2f, in `v2/`. These are the steps of `run.sh`, which goes on where it
+was if it is started again:
 
-$bench answer --run $run --system none
-$bench answer --run $run --system spotlight-tool
-for s in recent text-search sentence-embeddings spotlight-search wax-1 wax-2 perfect; do
-  for budget in 300 1000; do $bench answer --run $run --system $s --budget $budget; done
-done
-$bench clean
-python3 score.py $run
+```sh
+python3 memory.py store ...      # the messages and the questions
+python3 memory.py find ...       # what each system finds
+ondevice-bench index, wait, find # the same for Apple's own searches
+ondevice-bench answer ...        # the model answers, a new session for each question
 ```
 
 To add a system, write `found.jsonl` with one line for each question,

@@ -72,7 +72,7 @@ def line(message, text):
 
 def make_store(args):
     person, asked = b.practice() if args.practice else (b.persona(), b.questions())
-    messages = b.store(person, args.size, args.longmemeval)
+    messages = b.store(person, args.size, args.longmemeval, args.ultrachat)
     rows = [
         {"id": m.id, "at": int(m.at.timestamp() * 1000), "who": m.who, "chat": m.chat, "text": m.text} for m in messages
     ]
@@ -192,6 +192,7 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--size", type=int, default=0)
     p.add_argument("--longmemeval", type=Path)
+    p.add_argument("--ultrachat", type=Path, help="for more messages than LongMemEval has")
     p.add_argument("--practice", action="store_true")
     p.add_argument("--system")
     p.add_argument("--found", type=Path)
